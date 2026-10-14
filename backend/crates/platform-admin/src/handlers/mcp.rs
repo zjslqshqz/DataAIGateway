@@ -7,16 +7,17 @@
 
 use axum::extract::{Extension, Path, State};
 use axum::Json;
-use platform_core::{Permission, PlatformError, TenantContext};
+use platform_core::{DatabaseType, Permission, PlatformError, TenantContext};
 use platform_gateway::resolve_tool_name;
-use platform_mcp_server::{PromptBody, ResourceBody, BASE_TOOLS};
+use platform_mcp_server::{guard_sql, PromptBody, ResourceBody, BASE_TOOLS};
 use platform_storage::{DataSourceFilter, ExternalTarget, NewExternalTarget, NewToolPolicy};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::dto::{
     ExternalTargetRequest, PromptsDto, ReadResourceRequest, RenderPromptRequest, ResourcesDto,
-    ToolCallRequest, ToolDescriptorDto, ToolPolicyDto, ToolPolicyRequest,
+    SqlPrecheckRequest, SqlPrecheckResult, ToolCallRequest, ToolDescriptorDto, ToolPolicyDto,
+    ToolPolicyRequest,
 };
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
@@ -276,4 +277,96 @@ pub async fn render_prompt(
         .render_prompt(&ctx, &name, &req.arguments)
         .await?;
     Ok(Json(ApiResponse::ok(body)))
+}
+
+// ---------------------------------------------------------------------------
+// SQL read-only precheck (`docs/interfaces.md` §15.1)
+// ---------------------------------------------------------------------------
+
+/// Map a data-source dialect + statement through the shared read-only guard to
+/// the precheck payload. Pure so the verdict contract is unit-tested here
+/// without standing up a full `AdminState`.
+fn precheck_verdict(db_type: DatabaseType, sql: &str) -> SqlPrecheckResult {
+    match guard_sql(db_type, sql) {
+        Ok(()) => SqlPrecheckResult {
+            allowed: true,
+            reason: None,
+        },
+        Err(e) => SqlPrecheckResult {
+            allowed: false,
+            reason: Some(e.to_string()),
+        },
+    }
+}
+
+/// `POST /api/v1/mcp/sql/precheck` — run the read-only guard on a statement
+/// **without executing it**. The call panel uses this as the user types so a
+/// rejected statement turns red immediately.
+///
+/// The verdict comes from the very same [`guard_sql`] the MCP `execute_query`
+/// tool uses (the §11「单一来源」rule applies to the guard too), so a statement
+/// the precheck allows can never be rejected later for a different reason. The
+/// `datasource_id` only selects the SQL dialect; a data source outside the
+/// caller's tenant is a `404`, same as elsewhere.
+pub async fn sql_precheck(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Json(req): Json<SqlPrecheckRequest>,
+) -> ApiResult<SqlPrecheckResult> {
+    state.authorize(&ctx, Permission::ToolCall)?;
+    let SqlPrecheckRequest { datasource_id, sql } = req;
+
+    let record = match state.datasources.get(&datasource_id).await? {
+        Some(record) if record.tenant_id == ctx.tenant_id => record,
+        _ => return Err(PlatformError::DataSourceNotFound(datasource_id).into()),
+    };
+
+    Ok(Json(ApiResponse::ok(precheck_verdict(
+        record.db_type,
+        &sql,
+    ))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verdict_allows_a_read_only_statement() {
+        let r = precheck_verdict(DatabaseType::Sqlite, "SELECT 1");
+        assert!(r.allowed);
+        assert_eq!(r.reason, None);
+    }
+
+    #[test]
+    fn verdict_rejects_a_write_with_the_guard_reason() {
+        let r = precheck_verdict(DatabaseType::Sqlite, "DROP TABLE t");
+        assert!(!r.allowed);
+        assert!(
+            r.reason
+                .as_deref()
+                .is_some_and(|m| m.contains("read-only guard")),
+            "reason should carry the guard wording, got {:?}",
+            r.reason
+        );
+    }
+
+    #[test]
+    fn verdict_rejects_an_empty_statement() {
+        // §15.1 (revised): blank input is a 200 + `allowed:false`, never a 400,
+        // so the panel's debounced calls do not spray error toasts.
+        let r = precheck_verdict(DatabaseType::Sqlite, "   ");
+        assert!(!r.allowed);
+        assert!(r.reason.as_deref().is_some_and(|m| m.contains("empty")));
+    }
+
+    #[test]
+    fn success_payload_omits_reason_on_the_wire() {
+        let ok = serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "SELECT 1")).unwrap();
+        assert_eq!(ok, serde_json::json!({ "allowed": true }));
+        let rejected =
+            serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "DELETE FROM t")).unwrap();
+        assert_eq!(rejected["allowed"], serde_json::json!(false));
+        assert!(rejected["reason"].is_string());
+    }
 }

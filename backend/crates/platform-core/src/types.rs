@@ -224,6 +224,10 @@ pub struct ColumnInfo {
     pub nullable: bool,
     pub default: Option<String>,
     pub primary_key: bool,
+    /// Column comment, when the engine exposes one (SQLite has none, so this is
+    /// `None`). Added by interfaces v2 §15.2; optional for backward compatibility.
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 /// An index defined on a table.
@@ -234,13 +238,32 @@ pub struct IndexInfo {
     pub unique: bool,
 }
 
-/// Full structure of a table (columns + indexes).
+/// A foreign-key constraint on a table (interfaces v2 §15.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignKeyInfo {
+    /// Constraint name, when the engine names it (SQLite does not, so `None`).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Local (referencing) columns, in constraint order.
+    pub columns: Vec<String>,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+}
+
+/// Full structure of a table (columns + indexes + foreign keys).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableSchema {
     pub schema: Option<String>,
     pub name: String,
     pub columns: Vec<ColumnInfo>,
     pub indexes: Vec<IndexInfo>,
+    /// Foreign keys; empty when the engine exposes none (§15.2).
+    #[serde(default)]
+    pub foreign_keys: Vec<ForeignKeyInfo>,
+    /// **Estimated** row count (PG `reltuples` / MySQL `TABLE_ROWS`); `None`
+    /// when the engine cannot estimate it (§15.2).
+    #[serde(default)]
+    pub estimated_rows: Option<i64>,
 }
 
 /// One hit returned by `search_schema`.

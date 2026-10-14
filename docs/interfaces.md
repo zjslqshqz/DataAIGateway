@@ -379,7 +379,7 @@ impl McpCatalog {
 
 | 范围 | owner |
 |---|---|
-| `backend/crates/platform-datasource/**` | be-dsrc |
+| `backend/crates/platform-datasource/**` | be-dsrc（**本批缺位**，2026-10-14 起 §15.2 的自省字段改造临时划给 **be-gateway**） |
 | `backend/crates/platform-storage/**` | be-storage |
 | `backend/crates/platform-mcp-server/**` | be-gateway |
 | `backend/crates/platform-admin/**`、`backend/crates/platform-server/**` | be-admin |
@@ -407,8 +407,68 @@ impl McpCatalog {
 5. **共享 `target/` 下的并发构建不能作为结论依据**。判定「某功能不可用」前必须用
    **当前源码重新构建**再验证；错误码要能区分「方法不存在」与「服务未就绪」——
    否则会把装配错误误读成 SDK/协议缺陷（§12.2 记录了一次此类误判）。
+   同理：**集成方只在全员声明「空闲」后取样评估**——在成员编辑中途取样，会把中间态
+   误判为最终态（本批发生过一次：把「编辑进行中」误读为「未过 rustfmt」）。
 6. **提交权收归集成方**：成员不 `git commit` / `git push`；由集成方在全员空闲（冻结）
    后统一跑门禁并提交，既避免半成品入库，也避免并发构建使门禁结果不可信。
 7. **一个文件一个 owner**：需要两人改同一文件时，串行派发并等待完成事件，不要并行。
 
 > **契约本身**（`platform-core` 对外类型 / 错误 / `authorize` 签名）如需变更，**先在群里提出**，由 CodeBuddy 更新本文件后再动代码。
+
+---
+
+## 15. 调用面板 / Catalog / 调试联调（P2，2026-10-14 冻结）
+
+### 15.1 SQL 只读预检端点（2.3 需要）
+
+```
+POST /api/v1/mcp/sql/precheck
+body:  { "datasource_id": "smoke-sqlite", "sql": "SELECT 1" }
+200 :  { "allowed": true }
+200 :  { "allowed": false, "reason": "SQL rejected by read-only guard: …" }
+404 :  数据源不存在（或不属于调用者租户——不泄露存在性）
+```
+- **判定必须调用 `platform_mcp_server::guard_sql(db_type, sql)`**，禁止前端或 admin 另写一份
+  （§11 的「单一来源」同样适用于守卫）。
+- `datasource_id` 只用于取 `db_type`（从平台元数据读，无需打开连接）。数据源不存在 → **404**。
+- 权限：`tool:call`（与 `execute_query` 一致）。
+- **空 `sql` 与语法错误一律返回 `200 {allowed:false, reason}`**（不是 400）：
+  该端点的语义是「给出裁决」，且调用面板防抖会频繁发送空串，返 400 会把界面刷满错误提示。
+  （2026-10-14 由实现验证后修订：原稿写 400，实测实现为裁决式，判断为更优，故改契约而非改代码。）
+  ⇒ 前端**不要**在 `sql` 为空时调用（§15.3）。
+- 目的：调用面板边输入边预检、被拒即时标红；**不代表执行**。
+
+### 15.2 自省字段扩展（2.4 需要）
+
+`platform-core::types` 增补（**向后兼容：全部为新增可选字段，旧数据序列化不变**）：
+
+```rust
+pub struct ColumnInfo {
+    // 既有: name, data_type, nullable, default, primary_key
+    pub comment: Option<String>,      // 列注释；SQLite 等无注释能力时为 None
+}
+pub struct TableSchema {
+    // 既有: schema, name, columns, indexes
+    pub foreign_keys: Vec<ForeignKeyInfo>,   // 无外键能力时为空数组
+    pub estimated_rows: Option<i64>,         // 行数「估算」（PG reltuples / MySQL TABLE_ROWS）；无法估算时 None
+}
+pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
+                            pub referenced_table: String, pub referenced_columns: Vec<String> }
+```
+- 三个适配器（PG / MySQL / SQLite）各自实现；**SQLite 无列注释**，`comment` 恒 `None`，
+  外键用 `PRAGMA foreign_key_list`；`estimated_rows` 一律是**估算**，界面必须标注「估算」。
+- `describe_table` 的 MCP 工具输出随之带上这些字段；前端按可选字段渲染。
+
+### 15.3 前端约定（本批）
+
+- **不引入新依赖**（§13 仍然有效）⇒ SQL 输入用等宽 `<textarea>` + 服务端预检标红，
+  **不做语法高亮**（无 Monaco/CodeMirror 可用）。若将来要真正的代码编辑器，需先走依赖评审。
+- **调用模板存 `localStorage`**（决策）：2.6 的「保存调用模板」按**浏览器本地**保存，
+  `key` 形如 `dai.toolTemplates.v1`。理由：避免为一个联调便利功能新增表 + 端点 + 迁移；
+  若将来需要团队共享，再按新表方案升级（届时补 15.4）。
+- **预检调用**：仅当 `sql` **非空**时才打 `POST /mcp/sql/precheck`（§15.1 已说明空串会返回裁决式
+  的 `allowed:false`，前端跳过可避免空输入就标红）；输入防抖 ≥300ms，网络错误不阻塞输入。
+- 「生成客户端配置片段」必须提示协议版本约束（`2026-07-28`，见 §6.1）与
+  `resources/read` / `prompts/get` 需要 `Mcp-Name` 头（§12.2）。
+- 2.3 的「错误分类展示」按 HTTP 码分类：400 参数/SQL 拒绝、403 授权、404 不存在、
+  429 限流、5xx 服务端；每类给处置建议。

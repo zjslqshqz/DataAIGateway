@@ -838,12 +838,15 @@ mod tests {
                 nullable: false,
                 default: None,
                 primary_key: true,
+                comment: None,
             }],
             indexes: vec![platform_core::IndexInfo {
                 name: "idx_name".into(),
                 columns: vec!["name".into()],
                 unique: true,
             }],
+            foreign_keys: Vec::new(),
+            estimated_rows: None,
         };
         let pg = render_ddl(DatabaseType::Postgres, &table);
         assert!(pg.contains("CREATE TABLE \"main\".\"users\""));

@@ -304,6 +304,28 @@ pub struct RenderPromptRequest {
     pub arguments: Value,
 }
 
+// ---------------------------------------------------------------------------
+// SQL read-only precheck (`docs/interfaces.md` §15.1)
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/mcp/sql/precheck` body. `datasource_id` only selects the SQL
+/// dialect for the guard; the statement is never executed.
+#[derive(Debug, Deserialize)]
+pub struct SqlPrecheckRequest {
+    pub datasource_id: String,
+    pub sql: String,
+}
+
+/// `POST /api/v1/mcp/sql/precheck` payload. Always HTTP 200 (a missing data
+/// source is the only `404`): the guard either allows the statement
+/// (`allowed: true`, no `reason`) or reports why it was rejected.
+#[derive(Debug, Serialize)]
+pub struct SqlPrecheckResult {
+    pub allowed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ExternalTargetRequest {
     pub name: String,

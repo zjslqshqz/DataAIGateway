@@ -19,6 +19,6 @@ pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};
 pub use hot_reload::HotReloadConfig;
 pub use policy::{PolicyStore, PolicyTable, ToolPolicy};
 pub use types::{
-    ColumnInfo, DataSourceStatus, DatabaseType, HealthReport, HealthStatus, IndexInfo, QueryResult,
-    Role, SearchResult, TableInfo, TableSchema, TenantContext,
+    ColumnInfo, DataSourceStatus, DatabaseType, ForeignKeyInfo, HealthReport, HealthStatus,
+    IndexInfo, QueryResult, Role, SearchResult, TableInfo, TableSchema, TenantContext,
 };

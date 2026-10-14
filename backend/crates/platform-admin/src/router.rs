@@ -62,6 +62,10 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/mcp/prompts/{name}/render",
             post(handlers::mcp::render_prompt),
         )
+        .route(
+            "/api/v1/mcp/sql/precheck",
+            post(handlers::mcp::sql_precheck),
+        )
         .route("/api/v1/audit/logs", get(handlers::audit::query))
         .route("/api/v1/audit/logs/export", get(handlers::audit::export))
         .route(
@@ -101,6 +105,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/mcp/resources/read"),
     ("GET", "/api/v1/mcp/prompts"),
     ("POST", "/api/v1/mcp/prompts/{name}/render"),
+    ("POST", "/api/v1/mcp/sql/precheck"),
     ("GET", "/api/v1/audit/logs"),
     ("GET", "/api/v1/audit/logs/export"),
     ("GET", "/api/v1/settings"),
@@ -125,5 +130,11 @@ mod tests {
         ] {
             assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
         }
+    }
+
+    /// §15.1: the SQL read-only precheck the call panel polls as the user types.
+    #[test]
+    fn sql_precheck_route_is_registered() {
+        assert!(ADMIN_ROUTES.contains(&("POST", "/api/v1/mcp/sql/precheck")));
     }
 }

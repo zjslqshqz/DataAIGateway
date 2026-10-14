@@ -1,9 +1,11 @@
 //! Per-engine database adapters implementing [`DatabaseAdapter`] (BE-02).
 
 use async_trait::async_trait;
+use std::collections::HashMap;
+
 use platform_core::{
-    ColumnInfo, DatabaseType, IndexInfo, PlatformError, QueryResult, SearchResult, TableInfo,
-    TableSchema,
+    ColumnInfo, DatabaseType, ForeignKeyInfo, IndexInfo, PlatformError, QueryResult, SearchResult,
+    TableInfo, TableSchema,
 };
 use sqlx::{AssertSqlSafe, Column, MySqlPool, PgPool, Row, SqlitePool};
 
@@ -273,14 +275,36 @@ impl DatabaseAdapter for PgAdapter {
         .fetch_all(&self.pool)
         .await?;
 
+        // §15.2: column comments live in `pg_description`, not information_schema.
+        let comment_rows = sqlx::query(
+            "SELECT a.attname, col_description(a.attrelid, a.attnum) \
+             FROM pg_attribute a \
+             JOIN pg_class c ON c.oid = a.attrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(&self.pool)
+        .await?;
+        let comments: HashMap<String, Option<String>> = comment_rows
+            .iter()
+            .map(|r| (r.get::<String, _>(0), r.get::<Option<String>, _>(1)))
+            .collect();
+
         let columns = col_rows
             .iter()
-            .map(|r| ColumnInfo {
-                name: r.get::<String, _>(0),
-                data_type: r.get::<String, _>(1),
-                nullable: r.get::<String, _>(2).eq_ignore_ascii_case("YES"),
-                default: r.get::<Option<String>, _>(3),
-                primary_key: r.get::<Option<bool>, _>(4).unwrap_or(false),
+            .map(|r| {
+                let name: String = r.get(0);
+                let comment = comments.get(&name).cloned().flatten();
+                ColumnInfo {
+                    name,
+                    data_type: r.get::<String, _>(1),
+                    nullable: r.get::<String, _>(2).eq_ignore_ascii_case("YES"),
+                    default: r.get::<Option<String>, _>(3),
+                    primary_key: r.get::<Option<bool>, _>(4).unwrap_or(false),
+                    comment,
+                }
             })
             .collect::<Vec<_>>();
 
@@ -315,11 +339,66 @@ impl DatabaseAdapter for PgAdapter {
             }
         }
 
+        // §15.2: foreign keys from pg_constraint.
+        let fk_rows = sqlx::query(
+            "SELECT con.conname, att.attname, fcl.relname, fatt.attname \
+             FROM pg_constraint con \
+             JOIN pg_class cl ON cl.oid = con.conrelid \
+             JOIN pg_namespace n ON n.oid = cl.relnamespace \
+             JOIN pg_class fcl ON fcl.oid = con.confrelid \
+             JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE \
+             JOIN pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = k.attnum \
+             JOIN unnest(con.confkey) WITH ORDINALITY AS fk(attnum, ord) ON fk.ord = k.ord \
+             JOIN pg_attribute fatt ON fatt.attrelid = con.confrelid AND fatt.attnum = fk.attnum \
+             WHERE con.contype = 'f' AND n.nspname = $1 AND cl.relname = $2 \
+             ORDER BY con.conname, k.ord",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut foreign_keys: Vec<ForeignKeyInfo> = Vec::new();
+        for r in &fk_rows {
+            let name: String = r.get(0);
+            let column: String = r.get(1);
+            let referenced_table: String = r.get(2);
+            let referenced_column: String = r.get(3);
+            match foreign_keys.last_mut() {
+                Some(last) if last.name.as_deref() == Some(name.as_str()) => {
+                    last.columns.push(column);
+                    last.referenced_columns.push(referenced_column);
+                }
+                _ => foreign_keys.push(ForeignKeyInfo {
+                    name: Some(name),
+                    columns: vec![column],
+                    referenced_table,
+                    referenced_columns: vec![referenced_column],
+                }),
+            }
+        }
+
+        // §15.2: `reltuples` is an estimate and is -1 when never analysed.
+        let est_rows = sqlx::query(
+            "SELECT reltuples::bigint FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_optional(&self.pool)
+        .await?;
+        let estimated_rows = est_rows
+            .and_then(|r| r.try_get::<i64, _>(0).ok())
+            .filter(|rows| *rows >= 0);
+
         Ok(TableSchema {
             schema: Some(schema.to_string()),
             name: table.to_string(),
             columns,
             indexes,
+            foreign_keys,
+            estimated_rows,
         })
     }
 
@@ -500,7 +579,7 @@ impl DatabaseAdapter for MySqlAdapter {
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
-            "SELECT column_name, column_type, is_nullable, column_default, column_key \
+            "SELECT column_name, column_type, is_nullable, column_default, column_key, column_comment \
              FROM information_schema.columns WHERE table_schema = ? AND table_name = ? \
              ORDER BY ordinal_position",
         )
@@ -517,6 +596,10 @@ impl DatabaseAdapter for MySqlAdapter {
                 nullable: r.get::<String, _>(2).eq_ignore_ascii_case("YES"),
                 default: r.get::<Option<String>, _>(3),
                 primary_key: r.get::<String, _>(4).eq_ignore_ascii_case("PRI"),
+                // MySQL reports '' when a column has no comment.
+                comment: r
+                    .get::<Option<String>, _>(5)
+                    .filter(|comment| !comment.is_empty()),
             })
             .collect::<Vec<_>>();
 
@@ -544,11 +627,61 @@ impl DatabaseAdapter for MySqlAdapter {
             }
         }
 
+        // §15.2: foreign keys from key_column_usage.
+        let fk_rows = sqlx::query(
+            "SELECT constraint_name, column_name, referenced_table_name, referenced_column_name \
+             FROM information_schema.key_column_usage \
+             WHERE table_schema = ? AND table_name = ? AND referenced_table_name IS NOT NULL \
+             ORDER BY constraint_name, ordinal_position",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut foreign_keys: Vec<ForeignKeyInfo> = Vec::new();
+        for r in &fk_rows {
+            let name: String = r.get(0);
+            let column: String = r.get(1);
+            let referenced_table: String = r.get(2);
+            let referenced_column: String = r.get(3);
+            match foreign_keys.last_mut() {
+                Some(last) if last.name.as_deref() == Some(name.as_str()) => {
+                    last.columns.push(column);
+                    last.referenced_columns.push(referenced_column);
+                }
+                _ => foreign_keys.push(ForeignKeyInfo {
+                    name: Some(name),
+                    columns: vec![column],
+                    referenced_table,
+                    referenced_columns: vec![referenced_column],
+                }),
+            }
+        }
+
+        // §15.2: `TABLE_ROWS` is an estimate and may be NULL.
+        let est_row = sqlx::query(
+            "SELECT table_rows FROM information_schema.tables \
+             WHERE table_schema = ? AND table_name = ?",
+        )
+        .bind(schema)
+        .bind(table)
+        .fetch_optional(&self.pool)
+        .await?;
+        let estimated_rows = est_row.and_then(|r| {
+            r.try_get::<Option<u64>, _>(0)
+                .ok()
+                .flatten()
+                .and_then(|rows| i64::try_from(rows).ok())
+        });
+
         Ok(TableSchema {
             schema: Some(schema.to_string()),
             name: table.to_string(),
             columns,
             indexes,
+            foreign_keys,
+            estimated_rows,
         })
     }
 
@@ -703,6 +836,8 @@ impl DatabaseAdapter for SqliteAdapter {
                 nullable: r.get::<i64, _>(3) == 0,
                 default: r.get::<Option<String>, _>(4),
                 primary_key: r.get::<i64, _>(5) > 0,
+                // SQLite has no column-comment facility (§15.2).
+                comment: None,
             })
             .collect::<Vec<_>>();
 
@@ -728,11 +863,46 @@ impl DatabaseAdapter for SqliteAdapter {
             });
         }
 
+        // §15.2: SQLite names no constraints; group `foreign_key_list` rows by id.
+        let fk_rows = sqlx::query(AssertSqlSafe(format!(
+            "PRAGMA foreign_key_list(\"{table}\")"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
+        let mut foreign_keys: Vec<ForeignKeyInfo> = Vec::new();
+        let mut fk_index: HashMap<i64, usize> = HashMap::new();
+        for r in &fk_rows {
+            let id: i64 = r.get(0);
+            let referenced_table: String = r.get(2);
+            let column: String = r.get(3);
+            let referenced_column: String = r.get::<Option<String>, _>(4).unwrap_or_default();
+            match fk_index.get(&id) {
+                Some(&position) => {
+                    foreign_keys[position].columns.push(column);
+                    foreign_keys[position]
+                        .referenced_columns
+                        .push(referenced_column);
+                }
+                None => {
+                    fk_index.insert(id, foreign_keys.len());
+                    foreign_keys.push(ForeignKeyInfo {
+                        name: None,
+                        columns: vec![column],
+                        referenced_table,
+                        referenced_columns: vec![referenced_column],
+                    });
+                }
+            }
+        }
+
         Ok(TableSchema {
             schema: Some(schema.to_string()),
             name: table.to_string(),
             columns,
             indexes,
+            foreign_keys,
+            // SQLite offers no cheap row-count estimate.
+            estimated_rows: None,
         })
     }
 
@@ -819,6 +989,12 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+        sqlx::query(
+            "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO users (name, age) VALUES ('ada', 36), ('grace', 45)")
             .execute(&pool)
             .await
@@ -848,6 +1024,20 @@ mod tests {
                 .unwrap()
                 .nullable
         );
+
+        // §15.2: SQLite has no comments or row estimate, and `users` has no FK.
+        assert!(schema.columns.iter().all(|column| column.comment.is_none()));
+        assert!(schema.foreign_keys.is_empty());
+        assert_eq!(schema.estimated_rows, None);
+
+        let orders = adapter.describe_table(None, "orders").await.unwrap();
+        assert_eq!(orders.foreign_keys.len(), 1);
+        let fk = &orders.foreign_keys[0];
+        assert_eq!(fk.name, None);
+        assert_eq!(fk.columns, vec!["user_id".to_string()]);
+        assert_eq!(fk.referenced_table, "users");
+        assert_eq!(fk.referenced_columns, vec!["id".to_string()]);
+        assert_eq!(orders.estimated_rows, None);
 
         let out = adapter
             .execute_readonly("SELECT name FROM users ORDER BY name", 10)
