@@ -55,8 +55,27 @@ interface Group {
   tools: McpTool[]
 }
 
+// 工具名由后端拼成 `<数据源ID>_<基础工具名>`（见 platform-mcp-server tools.rs）；
+// 列表接口不回传 datasource_id，故按基础工具名后缀反解所属数据源。
+const BASE_TOOLS = [
+  'list_schemas',
+  'list_tables',
+  'describe_table',
+  'execute_query',
+  'sample_data',
+  'search_schema',
+]
+
+function datasourceOf(name: string): string | undefined {
+  for (const base of BASE_TOOLS) {
+    const suffix = `_${base}`
+    if (name.endsWith(suffix)) return name.slice(0, -suffix.length)
+  }
+  return undefined
+}
+
 function groupOf(tool: McpTool): string {
-  return tool.datasource_id || 'default'
+  return datasourceOf(tool.name) ?? 'default'
 }
 
 const groups = computed<Group[]>(() => {
@@ -69,7 +88,9 @@ const groups = computed<Group[]>(() => {
   return [...map.entries()].map(([key, tools]) => ({ key, tools }))
 })
 
-const selectedGroup = computed(() => (selected.value ? groupOf(selected.value) : undefined))
+const selectedGroup = computed(() =>
+  selected.value ? datasourceOf(selected.value.name) : undefined,
+)
 
 function formatTime(at: number): string {
   return new Date(at).toLocaleString()

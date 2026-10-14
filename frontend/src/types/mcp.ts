@@ -15,8 +15,6 @@ export interface JsonSchema {
 export interface McpTool {
   name: string
   description?: string
-  /** 网关返回的带前缀工具名可解析出所属数据源 */
-  datasource_id?: string
   input_schema?: JsonSchema
 }
 
