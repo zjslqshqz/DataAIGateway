@@ -20,6 +20,7 @@ import {
   FileTextOutlined,
   SafetyOutlined,
   SettingOutlined,
+  TeamOutlined,
 } from '@ant-design/icons-vue'
 import { routes } from '@/router/routes'
 import { useUserStore } from '@/stores/user'
@@ -32,6 +33,7 @@ const ICONS: Record<string, Component> = {
   SafetyOutlined,
   FileTextOutlined,
   SettingOutlined,
+  TeamOutlined,
 }
 
 interface MenuItem {
