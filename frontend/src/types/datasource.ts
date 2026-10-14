@@ -37,15 +37,19 @@ export interface DataSource {
   updated_at?: string
 }
 
+/** 后端 `POST /api/v1/datasources/:id/test` 的返回，对应 core 的 `HealthReport`。 */
 export interface TestConnectionResult {
-  success: boolean
-  latency_ms?: number
-  message?: string
+  status: 'healthy' | 'unhealthy'
+  latency_ms?: number | null
+  /** 不健康时的原因（连接失败 / 凭证解析失败等）。 */
+  error?: string | null
+  checked_at?: string
 }
 
 export interface DataSourceHealth {
   datasource_id: string
   healthy: boolean
   latency_ms?: number
+  error?: string
   checked_at?: string
 }

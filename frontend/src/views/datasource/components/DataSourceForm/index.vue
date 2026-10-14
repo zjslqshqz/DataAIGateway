@@ -56,7 +56,15 @@
           <a-select-option value="inline">{{ $t('datasource.credentialInline') }}</a-select-option>
         </a-select>
       </a-form-item>
-      <a-form-item v-if="form.credential_ref.type === 'env'" :label="$t('datasource.credentialEnv')">
+      <a-form-item
+        v-if="form.credential_ref.type === 'env'"
+        :label="$t('datasource.credentialEnv')"
+        name="credentialEnvVar"
+        :rules="[
+          { required: true, message: $t('datasource.credentialEnvRequired') },
+          { validator: envVarValidator },
+        ]"
+      >
         <a-input v-model:value="form.credential_ref.var" placeholder="PROD_PG_PASSWORD" />
       </a-form-item>
       <template v-else-if="form.credential_ref.type === 'vault'">
@@ -139,6 +147,17 @@ const formRef = ref<FormInstance>()
 const saving = ref(false)
 const testing = ref(false)
 
+// 环境变量名必须是合法标识符（字母/下划线开头，仅字母数字下划线），
+// 避免把密码等误填进「变量名」导致后端永远解析不到凭证。
+const ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+function envVarValidator(_rule: unknown, value: unknown) {
+  const v = typeof value === 'string' ? value : ''
+  if (!v) return Promise.resolve()
+  return ENV_VAR_RE.test(v)
+    ? Promise.resolve()
+    : Promise.reject(t('datasource.credentialEnvInvalid'))
+}
+
 function emptyForm(): DataSource {
   return {
     id: '',
@@ -202,8 +221,8 @@ async function onTest() {
   testing.value = true
   try {
     const res = await dsApi.testConnection(props.editing.id)
-    if (res.success) message.success(t('datasource.testSuccess'))
-    else message.error(res.message || t('datasource.testFailed'))
+    if (res.status === 'healthy') message.success(t('datasource.testSuccess'))
+    else message.error(res.error || t('datasource.testFailed'))
   } finally {
     testing.value = false
   }

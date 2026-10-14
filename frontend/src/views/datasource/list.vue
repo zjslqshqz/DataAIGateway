@@ -54,7 +54,14 @@
       <a-table-column key="health" :title="$t('datasource.health')">
         <template #default="{ record }">
           <template v-if="healthMap[record.id]">
+            <a-tooltip v-if="healthMap[record.id].error" :title="healthMap[record.id].error">
+              <a-badge
+                :status="healthMap[record.id].healthy ? 'success' : 'error'"
+                :text="healthMap[record.id].healthy ? $t('dashboard.healthy') : $t('dashboard.unhealthy')"
+              />
+            </a-tooltip>
             <a-badge
+              v-else
               :status="healthMap[record.id].healthy ? 'success' : 'error'"
               :text="healthMap[record.id].healthy ? $t('dashboard.healthy') : $t('dashboard.unhealthy')"
             />
@@ -152,9 +159,15 @@ async function onToggle(record: DataSource) {
 }
 async function onTest(record: DataSource) {
   const res = await dsApi.testConnection(record.id)
-  healthMap[record.id] = { datasource_id: record.id, healthy: res.success, latency_ms: res.latency_ms }
-  if (res.success) message.success(t('datasource.testSuccess'))
-  else message.error(res.message || t('datasource.testFailed'))
+  const healthy = res.status === 'healthy'
+  healthMap[record.id] = {
+    datasource_id: record.id,
+    healthy,
+    latency_ms: res.latency_ms ?? undefined,
+    error: res.error ?? undefined,
+  }
+  if (healthy) message.success(t('datasource.testSuccess'))
+  else message.error(res.error || t('datasource.testFailed'))
 }
 async function onDelete(record: DataSource) {
   await store.remove(record.id)

@@ -70,6 +70,8 @@ export default {
     credentialType: '凭证方式',
     credentialValue: '凭证值',
     credentialEnv: '环境变量名',
+    credentialEnvRequired: '请填写环境变量名',
+    credentialEnvInvalid: '环境变量名只能包含字母、数字和下划线，且不能以数字开头',
     credentialVaultPath: 'Vault 路径',
     credentialVaultKey: 'Vault Key',
     credentialK8sNamespace: '命名空间',

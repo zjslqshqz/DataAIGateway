@@ -70,6 +70,9 @@ export default {
     credentialType: 'Credential type',
     credentialValue: 'Credential value',
     credentialEnv: 'Env var name',
+    credentialEnvRequired: 'Env var name is required',
+    credentialEnvInvalid:
+      'Env var name may only contain letters, digits and underscores, and must not start with a digit',
     credentialVaultPath: 'Vault path',
     credentialVaultKey: 'Vault key',
     credentialK8sNamespace: 'Namespace',

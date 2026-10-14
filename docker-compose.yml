@@ -11,6 +11,11 @@ services:
     ports:
       - "8080:80"                 # SPA + /api、/mcp（容器内 nginx 反代）
       - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
+    # 把 .env 里的所有变量注入容器（可选文件）：
+    # 这样「env」型凭证引用的变量（数据源密码等）只需写在 .env，无需改本文件。
+    env_file:
+      - path: .env
+        required: false
     environment:
       - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
       - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
@@ -19,7 +24,8 @@ services:
       # 容器启动时会创建一个 admin 账号（用户已存在则跳过）。
       - PLATFORM_BOOTSTRAP_ADMIN_USERNAME=${BOOTSTRAP_ADMIN_USERNAME:-admin}
       - PLATFORM_BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD:-}
-      - RUST_LOG=info
+      # 日志级别：调试时在 .env 设 RUST_LOG=debug（或 platform_server=debug）
+      - RUST_LOG=${RUST_LOG:-info}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1"]
       interval: 10s

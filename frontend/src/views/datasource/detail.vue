@@ -77,9 +77,15 @@ async function onTest() {
   testing.value = true
   try {
     const res = await dsApi.testConnection(String(route.params.id))
-    health.value = { datasource_id: String(route.params.id), healthy: res.success, latency_ms: res.latency_ms }
-    if (res.success) message.success(t('datasource.testSuccess'))
-    else message.error(res.message || t('datasource.testFailed'))
+    const healthy = res.status === 'healthy'
+    health.value = {
+      datasource_id: String(route.params.id),
+      healthy,
+      latency_ms: res.latency_ms ?? undefined,
+      error: res.error ?? undefined,
+    }
+    if (healthy) message.success(t('datasource.testSuccess'))
+    else message.error(res.error || t('datasource.testFailed'))
   } finally {
     testing.value = false
   }

@@ -78,6 +78,18 @@ docker run --rm -p 8080:80 \
   dataaigateway/app:latest
 ```
 
+## 调试 / 测试
+
+| 想要 | 做法 |
+|---|---|
+| 更详细的日志 | `.env` 里 `RUST_LOG=debug`（或 `platform_server=debug,platform_admin=debug`），`docker compose up -d` 重建容器 |
+| 看容器日志 | `docker compose logs -f app` |
+| 数据源连不上 | 前端数据源列表点「测试连接」，会显示失败原因；或看 `docker compose logs app` |
+| 用「env」型凭证 | 把密码按**前端表单里填的变量名**写进 `.env`（compose 会把 `.env` 变量注入容器），例如 `PROD_PG_PASSWORD=xxxx`，然后 `docker compose up -d` |
+
+> 「env」型凭证需要变量存在于**平台服务进程**的环境里。容器部署时，写在 `.env` 即可（compose 已注入）。
+> 若变量是在数据源创建**之后**才加进 `.env`，需要 `docker compose up -d` 重建容器让后端重新读取。
+
 ## 端口
 
 | 端口 | 用途 |
