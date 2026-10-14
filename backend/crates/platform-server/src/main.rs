@@ -20,15 +20,15 @@ use axum::routing::get;
 use axum::{Json, Router};
 use clap::Parser;
 use platform_admin::{build_router, AdminState, ApiResponse};
-use platform_auth::AuthService;
-use platform_core::{DataSourceStatus, HotReloadConfig};
+use platform_auth::{hash_password, AuthService};
+use platform_core::{DataSourceStatus, HotReloadConfig, Role};
 use platform_datasource::{CompositeResolver, CredentialResolver, DataSourceRegistry};
 use platform_gateway::{
     serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
     JwtSdkAuthProvider, McpRouter, ToolBackend,
 };
 use platform_mcp_server::Limits;
-use platform_storage::{DataSourceFilter, NewTenant, Storage};
+use platform_storage::{DataSourceFilter, NewTenant, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -69,6 +69,7 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to run migrations")?;
     ensure_default_tenant(&storage).await;
+    ensure_bootstrap_admin(&storage).await;
 
     let auth = AuthService::from_config(&cfg)?;
 
@@ -262,5 +263,55 @@ async fn ensure_default_tenant(storage: &Storage) {
             Err(e) => warn!(error = %e, "could not create default tenant"),
         },
         Err(e) => warn!(error = %e, "could not check default tenant"),
+    }
+}
+
+/// 首次启动时按环境变量创建一个管理员，便于容器开箱即有账号可登录。
+///
+/// 仅当设置了非空的 `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD`、且该用户名在默认租户下
+/// 尚不存在时才创建；用户名可用 `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` 覆盖（默认 admin）。
+/// 生产环境创建完成后建议移除该环境变量。
+async fn ensure_bootstrap_admin(storage: &Storage) {
+    let password = match std::env::var("PLATFORM_BOOTSTRAP_ADMIN_PASSWORD") {
+        Ok(p) if !p.trim().is_empty() => p,
+        _ => return,
+    };
+    let username = std::env::var("PLATFORM_BOOTSTRAP_ADMIN_USERNAME")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "admin".to_string());
+
+    let users = storage.users();
+    match users.get_by_username(DEFAULT_TENANT, &username).await {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(e) => {
+            warn!(error = %e, "could not check bootstrap admin");
+            return;
+        }
+    }
+
+    let password_hash = match hash_password(&password) {
+        Ok(hash) => hash,
+        Err(e) => {
+            warn!(error = %e, "could not hash bootstrap admin password");
+            return;
+        }
+    };
+
+    let new_user = NewUser::new(
+        uuid::Uuid::new_v4().to_string(),
+        DEFAULT_TENANT,
+        username.as_str(),
+        password_hash,
+        Role::Admin,
+    );
+    match users.create(new_user).await {
+        Ok(user) => info!(
+            username = %user.username,
+            tenant = DEFAULT_TENANT,
+            "created bootstrap admin user"
+        ),
+        Err(e) => warn!(error = %e, "could not create bootstrap admin user"),
     }
 }

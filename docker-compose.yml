@@ -15,6 +15,10 @@ services:
       - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
       - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
       - PLATFORM_STATS_ADDR=0.0.0.0:15020
+      # 首次启动自动创建管理员（可选）：设置 BOOTSTRAP_ADMIN_PASSWORD 后，
+      # 容器启动时会创建一个 admin 账号（用户已存在则跳过）。
+      - PLATFORM_BOOTSTRAP_ADMIN_USERNAME=${BOOTSTRAP_ADMIN_USERNAME:-admin}
+      - PLATFORM_BOOTSTRAP_ADMIN_PASSWORD=${BOOTSTRAP_ADMIN_PASSWORD:-}
       - RUST_LOG=info
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1"]
