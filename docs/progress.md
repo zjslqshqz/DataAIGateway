@@ -1,0 +1,217 @@
+# DataAIGateway 开发进度
+
+> 更新日期：2026-10-14 · 对应 `main`（含 PR #1–#10）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
+
+---
+
+## 1. 一句话总览
+
+面向 AI Agent 的数据库接入平台：**在平台上注册数据源 → 自动暴露为 MCP 工具**，Agent 通过统一的 MCP 端点访问数据库；平台提供凭证隔离、只读 SQL 守卫、多租户、限流、审计与可视化管理界面。
+
+**交付形态**：一个**即开即用的多架构镜像**（内置前端静态站点 + 后端 API/MCP + nginx），部署只需 `docker-compose.yml` + `.env`（+ PostgreSQL）。
+
+---
+
+## 2. 架构与模块
+
+```
+backend/  Rust workspace（9 crate）
+├─ platform-core         统一错误 / 领域类型 / 配置模型 / 热重载（对外契约，全平台依赖）
+├─ platform-datasource   凭证解析、PG/MySQL/SQLite 适配器、连接池注册表、健康检查
+├─ platform-mcp-server   只读 SQL 守卫（AST）+ 六个 MCP 工具 + 结果截断
+├─ platform-auth         JWT / Argon2id / RBAC
+├─ platform-storage      平台元数据持久化（PostgreSQL）
+├─ platform-gateway      MCP 传输、鉴权/限流/审计中间件、路由、外部联邦
+├─ platform-admin        管理 REST API（/api/v1/*）
+├─ platform-server       单进程装配：三个监听 + 优雅关闭 + 指标
+└─ platform-cli          运维命令行
+
+frontend/ Vue 3 + TypeScript + Ant Design Vue + Pinia + Vue Router + ECharts + vue-i18n
+deploy/   单镜像制品构建（Dockerfile.allinone / nginx / entrypoint）
+config/   默认配置 default.yaml
+```
+
+运行端口：
+
+| 端口 | 用途 |
+|---|---|
+| 80 | 容器内 nginx：SPA + `/api`、`/mcp` 反向代理（部署映射为 8080） |
+| 3000 | 管理 API `/api/v1/*` |
+| 3001 | MCP Streamable HTTP `/mcp` |
+| 15020 | Prometheus `/metrics`（默认仅回环） |
+
+---
+
+## 3. 后端功能
+
+### 3.1 数据源管理（platform-datasource / platform-admin）
+
+- 支持 **PostgreSQL / MySQL / SQLite**；连接信息、连接池参数、只读开关、允许 schema 列表。
+- **凭据三种引用方式**（禁止明文落库）：`env`（环境变量）、`vault`（HashiCorp Vault，自动识别 KV v1/v2 并按 key 取值）、`k8s`（Kubernetes Secret）；`inline` 明文默认被拒。
+- 连接池**启动时创建一次**（非按请求），注册表为内存 `DashMap`，支持健康检查（不可达返回 unhealthy 而非 panic）。
+- 每次查询设语句级超时（PG `SET LOCAL statement_timeout` / MySQL 只读事务 + `MAX_EXECUTION_TIME` / SQLite tokio 超时）。
+
+### 3.2 MCP 能力（platform-mcp-server / platform-gateway）
+
+- **只读 SQL 守卫**（基于 `sqlparser` AST，非关键字黑名单）：仅放行单条只读语句（`SELECT`/`SHOW`/`EXPLAIN`），**递归检查 CTE/子查询内的写操作**，拒绝 `SELECT ... INTO`、危险函数（`pg_sleep`/`pg_read_file`/`dblink`/`load_extension` 等）。
+- **六个工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
+  对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。
+- 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
+- 传输：**Streamable HTTP（3001，独立监听）** 与 **stdio**；每个 MCP 请求需带 `Mcp-Method` 头与 `params._meta` 协议版本。
+- **外部 MCP 联邦**：可登记外部 MCP 目标并把其工具合并暴露（前缀区分）、远端不可达自动剔除、支持热刷。
+
+### 3.3 认证与权限（platform-auth / platform-gateway）
+
+- 复合鉴权链：**JWT（HS256）→ API Key（SHA-256）→ OAuth2/JWKS**（带 TTL 缓存的 JWKS、按 `kid` 选 key、校验 `iss`/`aud`）。
+- RBAC 三角色：`admin`（全部）、`operator`（读写数据源、看审计）、`viewer`（只读）。
+- 登录 `admin/<密码>` 返回 JWT；口令用 **Argon2id** 哈希存储。
+- 鉴权后注入 `TenantContext`（tenant/role/datasource 白名单），所有工具调用按租户隔离。
+
+### 3.4 限流与审计（platform-gateway / platform-storage）
+
+- 限流：全局 QPS + 按数据源 QPS（`tower_governor` + 令牌桶）。
+- 审计：记录每次工具调用的租户/用户/工具/数据源/参数/行数/耗时/状态；支持分页与按时间、工具名、状态筛选；支持 **CSV 导出**。
+
+### 3.5 管理 API 一览（platform-admin，统一响应 `{code,data,message}`，成功 `code=0`）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/v1/auth/login` | 登录，返回 `{token, role, tenant_id, expires_at}` |
+| GET | `/api/v1/auth/userinfo` | 当前用户（token 会话刷新时使用） |
+| GET | `/api/v1/datasources` | 数据源列表（按 type/status/keyword 筛选，分页 `{items,total,page,page_size}`） |
+| POST | `/api/v1/datasources` | 注册数据源 |
+| GET/PATCH/DELETE | `/api/v1/datasources/{id}` | 详情 / 启停状态 / 删除 |
+| POST | `/api/v1/datasources/{id}/test` | 连通性测试（返回 `status/latency_ms/error`） |
+| GET | `/api/v1/mcp/tools` | 当前租户可见工具列表 |
+| POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`） |
+| GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
+| GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
+| GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
+| GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
+| GET | `/api/v1/health` | 健康检查（由 platform-server 挂载） |
+
+### 3.6 平台存储（platform-storage，PostgreSQL）
+
+4 个迁移，表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`；启动时自动迁移并创建 `default` 租户。
+
+### 3.7 运维命令行（platform-cli）
+
+| 命令 | 说明 |
+|---|---|
+| `datasource add / list / test` | 注册、列出、探测连通性（复用平台的注册表与凭证解析） |
+| `user add / list` | 建用户（Argon2id 哈希）、列用户 |
+| `config validate` | 校验配置文件（无效时非零退出） |
+
+### 3.8 运维与可观测（platform-server）
+
+- 单进程三监听、SIGINT/SIGTERM **优雅关闭**。
+- 配置热重载（文件变更后重新校验并原子切换）。
+- Prometheus 指标（前缀 `platform_`）：`platform_mcp_requests_total`、`platform_mcp_request_duration_seconds`、`platform_datasource_health`、`platform_build_info`。
+- **首个管理员引导**：设置 `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` 且用户不存在时自动创建 admin（幂等，便于开箱登录）。
+
+---
+
+## 4. 前端功能（Vue 3 + TS）
+
+| 路由 | 页面 | 已实现内容 |
+|---|---|---|
+| `/login` | 登录 | 账号密码登录、token 持久化、失败提示 |
+| `/dashboard` | 仪表盘 | 4 个统计卡（数据源总数/活跃连接/今日调用/平均延迟）+ ECharts 近 7 天调用折线 + 健康列表 + 最近审计 |
+| `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 env/vault/k8s/inline + 连接池参数 + schema 白名单，含环境变量名格式校验） |
+| `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
+| `/mcp-tools` | MCP 工具 | 工具按数据源分组、**按 JSON Schema 渲染的动态参数表单**、调用结果展示、Schema 浏览器 |
+| `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
+| `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
+| `/403`、`404` | 错误页 | 无权限 / 未找到 |
+
+基础设施：axios 封装（统一响应解包、401 清 token 跳登录、403 提示）、路由守卫（白名单 + 角色校验 + 刷新时拉 `userinfo`）、Pinia stores（user/datasource/mcp/app/audit）、中英文 i18n（`zh-CN`/`en-US`，可见文本全部走 `$t`）。
+
+> 注：**外部 MCP 目标管理**前端已封装 API（`listExternal/createExternal/removeExternal`），但**暂无对应页面**（后端接口已就绪）。
+
+---
+
+## 5. 部署与 CI/CD
+
+### 5.1 制品
+
+- **单镜像、多架构**（`linux/amd64` + `linux/arm64`，多架构 manifest，`docker pull` 自动选择）：
+  `docker.cnb.cool/scduan/dataaigateway/app:{latest,<commit>}`
+- 镜像内含：后端二进制 + 前端静态资源 + nginx（容器内反代 `/api`→3000、`/mcp`→3001）+ 默认配置。
+
+### 5.2 部署方式
+
+```bash
+# docker-compose.yml：直接拉制品镜像（默认，无需源码）
+cp .env.example .env          # 设置 JWT_SECRET（必填）
+docker compose up -d          # 界面 http://<host>:8080
+```
+- `docker-compose.dev.yml`：从源码构建（需要完整仓库）。
+- `.env` 中所有变量都会注入容器（数据源「env」型凭证变量也写这里）。
+
+### 5.3 流水线（`.cnb.yml`）
+
+| 事件 | 作业 | 内容 |
+|---|---|---|
+| PR | `backend-ci` | `cargo fmt --check` → `clippy -D warnings` → `test --workspace` |
+| PR | `frontend-ci` | `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm build` |
+| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归） |
+| main push | `release-amd64`（原生 amd64 节点） | 全量校验 + 构建推送 `<sha>-amd64` → `cnb:resolve` |
+| main push | `release-arm64`（原生 arm64 节点） | 构建推送 `<sha>-arm64` → `cnb:resolve` |
+| main push | `release-manifest` | `cnb:await` 两架构完成后 `buildx imagetools create` 合成多架构 manifest |
+
+构建缓存：buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）+ Dockerfile 依赖层拆分（第三方依赖编译层可复用）。
+
+---
+
+## 6. 测试与验收状态
+
+| 项 | 状态 |
+|---|---|
+| `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
+| `cargo test --workspace` | ✅ **154 passed / 0 failed**（含 gateway 56+、admin、storage、mcp 等；容器/Vault 类用例默认 `#[ignore]`） |
+| 前端 `pnpm lint` / `pnpm build` | ✅ |
+| `docker compose config`（两种 compose） | ✅ |
+| 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
+| 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
+| CI | ✅ PR 三条作业与 main 发布三条流水线均绿 |
+
+---
+
+## 7. 已知限制与未完成
+
+1. **MCP 协议版本**：`rust-mcp-sdk` 2.0 实测仅支持草稿协议 `2026-07-28`（握手为 **`server/discover`**，没有 `initialize`），会拒绝已发布版本（2024-11-05 / 2025-06-18 等）。**因此使用 2025-06-18 的主流 MCP 客户端目前无法连接**。已确认不兼容旧版；如需兼容需换 SDK 或自研 JSON-RPC 端点。详见 `docs/interfaces.md §6.1`。
+2. **外部 MCP 目标无前端页面**：后端 API 已就绪，前端仅封装了 API 调用。
+3. **inline 明文凭证**：默认被服务端拒绝（合规要求）；目前没有「测试模式」开关；如需本地联调可加显式的 `PLATFORM_ALLOW_INLINE_CREDENTIALS`（默认关闭）。
+4. **前端 lint 为类型闸门**：`pnpm lint` 目前执行 `vue-tsc --noEmit`；**未引入 ESLint**（该环境对 24h 内发布的包有供应链策略，新增依赖需重写 lockfile）。用户/角色管理没有前端页面（仅有 CLI 与登录）。
+5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
+6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
+
+---
+
+## 8. 配置与环境变量
+
+`config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
+
+| 变量 | 作用 |
+|---|---|
+| `DATABASE_URL` | 平台元数据库（覆盖 YAML 中 `database.url`） |
+| `PLATFORM_JWT_SECRET` | JWT 签名密钥，**必填**（缺失 fail-fast） |
+| `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |
+| `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |
+| `RUST_LOG` | 日志级别（如 `debug`） |
+| 任意数据源凭证变量 | 写进 `.env`，compose 会注入容器，供「env」型凭证解析 |
+
+---
+
+## 9. 快速开始
+
+```bash
+cp .env.example .env      # 设置 JWT_SECRET（必填）；可设 BOOTSTRAP_ADMIN_PASSWORD 自动建管理员
+docker compose up -d      # 拉取多架构制品镜像 + PostgreSQL
+# 打开 http://localhost:8080 ，用 admin / <BOOTSTRAP_ADMIN_PASSWORD> 登录
+```
+
+随后在「数据源管理」新增数据源（SQLite 填文件路径即可；PG/MySQL 填连接信息 + 凭证变量名），在「MCP 工具」页试调；Agent 侧通过 `http://<host>:8080/mcp` 使用同名工具。
+
+本地源码开发见 `README.md` 的「B. 本地源码运行 / C. 本地源码编排」。
