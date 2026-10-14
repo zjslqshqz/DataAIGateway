@@ -27,7 +27,7 @@ use crate::error::GatewayError;
 use crate::middleware::governance::ToolGovernor;
 
 /// One MCP tool as advertised to clients. The admin DTO (`ToolDescriptorDto`)
-/// mirrors these three fields 1:1.
+/// mirrors these fields 1:1.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolDescriptor {
     /// Tool name — bare (`list_tables`) for a single target, qualified
@@ -36,6 +36,8 @@ pub struct ToolDescriptor {
     pub description: String,
     /// JSON Schema for the tool arguments.
     pub input_schema: Value,
+    /// JSON Schema for the tool result (`structured_content`), §16.2.
+    pub output_schema: Option<Value>,
 }
 
 impl ToolDescriptor {
@@ -48,7 +50,14 @@ impl ToolDescriptor {
             name: name.into(),
             description: description.into(),
             input_schema,
+            output_schema: None,
         }
+    }
+
+    /// Attach the declared result schema (interfaces v2 §16.2).
+    pub fn with_output_schema(mut self, output_schema: Value) -> Self {
+        self.output_schema = Some(output_schema);
+        self
     }
 }
 

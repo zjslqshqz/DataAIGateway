@@ -254,4 +254,47 @@ impl DataSourceRepo {
             .await?;
         Ok(res.rows_affected() > 0)
     }
+
+    /// Delete a data source **and its dependent rows in one transaction**
+    /// (`docs/interfaces.md` §16.1).
+    ///
+    /// Removes the source's per-tool policies (`tool_policies` keyed by
+    /// `(tenant_id, datasource_id)`) and its `kind = 'datasource'` role grants
+    /// (keyed by `(tenant_id, target)`). `kind = 'tool'` and `'operation'`
+    /// grants are cross-cutting and left untouched. The tables carry no foreign
+    /// keys (§10/§11), so this explicit cleanup is what makes the delete atomic:
+    /// if any statement fails the transaction rolls back and nothing is deleted.
+    ///
+    /// Returns `false` (having deleted nothing) when no such source exists, so
+    /// the caller can surface a `404`.
+    pub async fn delete_cascade(&self, tenant_id: &str, id: &str) -> Result<bool, PlatformError> {
+        let mut tx = self.pool.begin().await?;
+
+        let deleted = sqlx::query("DELETE FROM datasources WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if deleted.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+
+        sqlx::query("DELETE FROM tool_policies WHERE tenant_id = $1 AND datasource_id = $2")
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            "DELETE FROM role_grants \
+             WHERE tenant_id = $1 AND kind = 'datasource' AND target = $2",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(true)
+    }
 }

@@ -262,6 +262,11 @@ pub struct ToolDescriptorDto {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    /// Declared structured-output shape (`docs/interfaces.md` §16.2), mirrored
+    /// from the MCP `tools/list` descriptor. Absent for tools (and federated
+    /// external tools) that declare none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]

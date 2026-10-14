@@ -124,6 +124,8 @@ impl FederationBackend {
                 description: tool.description.unwrap_or_default(),
                 input_schema: serde_json::to_value(&tool.input_schema)
                     .unwrap_or(Value::Object(Default::default())),
+                // External tools' result shape is unknown here.
+                output_schema: None,
             })
             .collect())
     }

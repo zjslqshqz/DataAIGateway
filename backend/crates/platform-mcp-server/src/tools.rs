@@ -36,6 +36,9 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub input_schema: Value,
+    /// JSON Schema for the tool's `structured_content` result (interfaces v2
+    /// §16.2). `None` when no shape is declared.
+    pub output_schema: Option<Value>,
 }
 
 /// Base tool names (without the data source prefix).
@@ -121,6 +124,55 @@ fn schema_for(base: &str) -> Value {
     schema
 }
 
+/// JSON Schema for a tool's result, matching the real `structured_content`
+/// shape (interfaces v2 §16.2). No validation library is involved — this is
+/// declared for agents and asserted structurally in tests.
+fn output_schema_for(base: &str) -> Option<Value> {
+    let schema = match base {
+        "list_schemas" => json!({
+            "type": "array",
+            "items": { "type": "string" }
+        }),
+        "list_tables" => json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": { "schema": {}, "name": {}, "table_type": {} }
+            }
+        }),
+        "search_schema" => json!({
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": { "schema": {}, "table": {}, "column": {}, "match_type": {} }
+            }
+        }),
+        "describe_table" => json!({
+            "type": "object",
+            "properties": {
+                "schema": {},
+                "name": {},
+                "columns": { "type": "array" },
+                "indexes": { "type": "array" },
+                "foreign_keys": { "type": "array" },
+                "estimated_rows": {}
+            }
+        }),
+        "execute_query" | "sample_data" => json!({
+            "type": "object",
+            "properties": {
+                "columns": { "type": "array" },
+                "rows": { "type": "array" },
+                "row_count": { "type": "integer" },
+                "truncated": { "type": "boolean" },
+                "duration_ms": { "type": "integer" }
+            }
+        }),
+        _ => return None,
+    };
+    Some(schema)
+}
+
 /// Registry-backed tool dispatcher shared by the gateway and the admin API.
 ///
 /// Per-tool governance (`docs/interfaces.md` §10) is optional: without
@@ -186,6 +238,7 @@ impl DatabaseTools {
                     name: format!("{id}_{base}"),
                     description: format!("{} (data source `{id}`)", describe_base(base)),
                     input_schema: schema_for(base),
+                    output_schema: output_schema_for(base),
                 });
             }
         }
@@ -495,6 +548,19 @@ mod tests {
                 json!("boolean"),
                 "`{base}` must accept a confirm flag for §10"
             );
+        }
+    }
+
+    #[test]
+    fn every_tool_declares_an_output_schema_type() {
+        for base in BASE_TOOLS {
+            let schema = output_schema_for(base).expect("a declared output schema");
+            let declared = schema["type"].as_str().expect("top-level type");
+            let expected = match base {
+                "list_schemas" | "list_tables" | "search_schema" => "array",
+                _ => "object",
+            };
+            assert_eq!(declared, expected, "`{base}` top-level type");
         }
     }
 

@@ -19,7 +19,7 @@ use rust_mcp_sdk::schema::{
     PromptArgument as McpPromptArgument, PromptMessage, ReadResourceContent,
     ReadResourceRequestParams, ReadResourceResult, ReadResourceResultCacheScope, Resource,
     ResourceTemplate, Role as McpRole, RpcError, ServerResult, TextContent, TextResourceContents,
-    Tool, ToolInputSchema,
+    Tool, ToolInputSchema, ToolOutputSchema,
 };
 use rust_mcp_sdk::{McpServer, RequestContext};
 use serde_json::Value;
@@ -97,6 +97,23 @@ fn to_input_schema(schema: Value) -> ToolInputSchema {
     ToolInputSchema::new(None, extra)
 }
 
+/// `ToolOutputSchema` models `$schema` explicitly; everything else (including
+/// `type` and `properties`) rides in the flattened `extra` object.
+fn to_output_schema(schema: Value) -> ToolOutputSchema {
+    let mut extra = match schema {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    let schema_uri = extra
+        .remove("$schema")
+        .and_then(|value| value.as_str().map(str::to_string));
+    let extra = if extra.is_empty() { None } else { Some(extra) };
+    ToolOutputSchema {
+        schema: schema_uri,
+        extra,
+    }
+}
+
 fn to_tool(descriptor: ToolDescriptor) -> Tool {
     Tool {
         annotations: None,
@@ -105,7 +122,7 @@ fn to_tool(descriptor: ToolDescriptor) -> Tool {
         input_schema: to_input_schema(descriptor.input_schema),
         meta: None,
         name: descriptor.name,
-        output_schema: None,
+        output_schema: descriptor.output_schema.map(to_output_schema),
         title: None,
     }
 }
@@ -536,6 +553,39 @@ mod tests {
         assert_eq!(t.name, "prod-pg_list_tables");
         assert_eq!(t.description.as_deref(), Some("list tables"));
         assert_eq!(t.input_schema.type_(), "object");
+    }
+
+    #[test]
+    fn to_tool_carries_the_output_schema() {
+        let d = ToolDescriptor::new(
+            "prod-pg_list_schemas",
+            "list schemas",
+            serde_json::json!({"type": "object"}),
+        )
+        .with_output_schema(serde_json::json!({
+            "type": "array",
+            "items": { "type": "string" }
+        }));
+        let t = to_tool(d);
+        let out = t.output_schema.expect("output schema mapped through");
+        let extra = out.extra.expect("type/items kept");
+        assert_eq!(extra.get("type"), Some(&serde_json::json!("array")));
+    }
+
+    #[test]
+    fn to_output_schema_lifts_the_dollar_schema_key() {
+        let out = to_output_schema(serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object"
+        }));
+        assert_eq!(
+            out.schema.as_deref(),
+            Some("https://json-schema.org/draft/2020-12/schema")
+        );
+        assert_eq!(
+            out.extra.unwrap().get("type"),
+            Some(&serde_json::json!("object"))
+        );
     }
 
     #[test]

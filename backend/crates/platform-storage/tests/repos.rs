@@ -491,3 +491,131 @@ async fn role_grants_replace_load_and_enforce() {
     store.replace(repo.load_table().await.unwrap());
     assert!(store.authorize(&viewer, GrantKind::Datasource, "prod-pg"));
 }
+
+/// A minimal enabled Postgres source; only `id`/`tenant_id`/`name` vary.
+fn sample_source(id: &str, tenant: &str, name: &str) -> DataSourceRecord {
+    DataSourceRecord {
+        id: id.into(),
+        tenant_id: tenant.into(),
+        name: name.into(),
+        db_type: DatabaseType::Postgres,
+        host: Some("pg.internal".into()),
+        port: Some(5432),
+        database: Some("app".into()),
+        username: Some("readonly".into()),
+        credential_ref: serde_json::json!({ "type": "env", "var": "PG_PASSWORD" }),
+        credential_enc: None,
+        key_version: None,
+        pool_config: serde_json::json!({}),
+        readonly: true,
+        allowed_schemas: vec!["public".into()],
+        status: DataSourceStatus::Enabled,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    }
+}
+
+/// §16.1: deleting a source removes its tool policies and its `datasource`-kind
+/// role grants in one transaction, while `tool` / `operation` grants and other
+/// sources' rows are left alone.
+#[tokio::test]
+async fn delete_datasource_cascades_policies_and_datasource_grants() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "cascade-tenant"))
+        .await
+        .unwrap();
+    let sources = DataSourceRepo::new(pool.clone());
+    let policies = ToolPolicyRepo::new(pool.clone());
+    let grants = RoleGrantRepo::new(pool.clone());
+
+    // Two sources; only the first is deleted.
+    let doomed = uid();
+    let kept = uid();
+    sources
+        .save(&sample_source(&doomed, &tenant.id, "doomed"))
+        .await
+        .unwrap();
+    sources
+        .save(&sample_source(&kept, &tenant.id, "kept"))
+        .await
+        .unwrap();
+
+    policies
+        .upsert(&NewToolPolicy::new(
+            &tenant.id,
+            &doomed,
+            "execute_query",
+            ToolPolicy::default(),
+        ))
+        .await
+        .unwrap();
+    policies
+        .upsert(&NewToolPolicy::new(
+            &tenant.id,
+            &kept,
+            "execute_query",
+            ToolPolicy::default(),
+        ))
+        .await
+        .unwrap();
+
+    grants
+        .replace_for_role(
+            &tenant.id,
+            Role::Viewer,
+            &[
+                Grant::new(GrantKind::Datasource, doomed.clone(), true),
+                Grant::new(GrantKind::Datasource, "prod-pg", true),
+                Grant::new(GrantKind::Tool, "execute_query", true),
+                Grant::new(GrantKind::Operation, "audit:read", true),
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert!(sources.delete_cascade(&tenant.id, &doomed).await.unwrap());
+
+    // The source row and its policy are gone; the sibling source is untouched.
+    assert!(sources.get(&doomed).await.unwrap().is_none());
+    assert!(policies
+        .list_by_datasource(&tenant.id, &doomed)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        policies
+            .list_by_datasource(&tenant.id, &kept)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Exactly the datasource grant for the deleted source was removed.
+    let rows = grants
+        .list_for_role(&tenant.id, Role::Viewer)
+        .await
+        .unwrap();
+    let keys: Vec<(String, String)> = rows
+        .iter()
+        .map(|r| (r.kind.clone(), r.target.clone()))
+        .collect();
+    assert!(keys.contains(&("datasource".into(), "prod-pg".into())));
+    assert!(keys.contains(&("tool".into(), "execute_query".into())));
+    assert!(keys.contains(&("operation".into(), "audit:read".into())));
+    assert!(!keys.iter().any(|(_, target)| target == &doomed));
+
+    // A delete for a source that does not exist is a no-op reporting `false`.
+    assert!(!sources.delete_cascade(&tenant.id, &uid()).await.unwrap());
+    // … and it must not have touched the surviving source or grants.
+    assert!(sources.get(&kept).await.unwrap().is_some());
+    assert_eq!(
+        grants
+            .list_for_role(&tenant.id, Role::Viewer)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+}

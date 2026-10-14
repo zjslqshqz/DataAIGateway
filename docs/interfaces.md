@@ -380,7 +380,7 @@ impl McpCatalog {
 | 范围 | owner |
 |---|---|
 | `backend/crates/platform-datasource/**` | be-dsrc（**本批缺位**，2026-10-14 起 §15.2 的自省字段改造临时划给 **be-gateway**） |
-| `backend/crates/platform-storage/**` | be-storage |
+| `backend/crates/platform-storage/**` | be-storage（**本批缺位**，2026-10-14 起 §16.1 的清理方法临时划给 **be-admin**） |
 | `backend/crates/platform-mcp-server/**` | be-gateway |
 | `backend/crates/platform-admin/**`、`backend/crates/platform-server/**` | be-admin |
 | `backend/crates/platform-gateway/**`、`platform-auth/**`、`platform-core/**` | be-gateway |
@@ -472,3 +472,38 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
   `resources/read` / `prompts/get` 需要 `Mcp-Name` 头（§12.2）。
 - 2.3 的「错误分类展示」按 HTTP 码分类：400 参数/SQL 拒绝、403 授权、404 不存在、
   429 限流、5xx 服务端；每类给处置建议。
+
+---
+
+## 16. 欠账清理 / Agent 可靠性 / 前端基线（2026-10-14 冻结）
+
+### 16.1 删除数据源时级联清理（对应 §7.8 欠账）
+
+- 删除数据源（`DELETE /api/v1/datasources/{id}`）**必须同时清理**该源的：
+  - `tool_policies` 中 `(tenant_id, datasource_id = 该源)` 的全部行；
+  - `role_grants` 中 `kind = 'datasource'` 且 `target = 该源` 的全部行。
+- **同一事务内**完成；清理失败则整个删除回滚并返回错误（不把「清理不干净」当成功）。
+- `role_grants` 里 `kind = 'tool'`（跨源）与 `'operation'` **不清理**。
+- 说明：两张表仍**不设外键**（§10/§11 的理由不变），改用显式清理达成同等效果。
+- 归属：本批 `platform-storage/**` 临时划给 **be-admin**（be-storage 缺位，§14 同步注记）。
+
+### 16.2 工具 `output_schema`（Agent 侧可靠性）
+
+- 六个基础工具在 `tools/list` 中**声明 `output_schema`**，与 `structured_content` 的真实形状一致：
+  - `list_schemas` → 字符串数组
+  - `list_tables` / `search_schema` → 对象数组（字段随各自 DTO）
+  - `describe_table` → 对象（含 §15.2 的 `columns`/`indexes`/`foreign_keys`/`estimated_rows`）
+  - `execute_query` / `sample_data` → 对象（`columns`/`rows`/`row_count`/`truncated`/`duration_ms`）
+- **不引入 JSON Schema 校验依赖**；测试用**结构化断言**（顶层类型一致 + 对象结果的
+  `properties` 覆盖实际出现的键），不做完整校验。
+- 归属：be-gateway。
+
+### 16.3 前端设计基线与组件层（对应 §3.1 / §3.2）
+
+- **设计 token 单层**：统一经 `a-config-provider` 的 `token` 注入，变量集中在
+  **一个** `src/theme/tokens.ts`；`uno.config.ts` 只做映射，**页面里不得散写色值与尺寸**。
+- **共享组件层**：至少抽出并复用——列表页外壳（筛选栏 + 表格 + 分页 + 空态/错误态）、
+  表单抽屉、状态标签（沿用 `utils/auditStatus.ts` 的单一来源模式）、加载/错误占位；
+  **新页面不得再各写一套**。
+- 不引入新依赖（§13），不替换 UI 框架。
+- 归属：fe-dev。

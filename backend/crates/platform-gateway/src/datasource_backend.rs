@@ -47,6 +47,7 @@ fn to_descriptor(spec: ToolSpec) -> ToolDescriptor {
         name: spec.name,
         description: spec.description,
         input_schema: spec.input_schema,
+        output_schema: spec.output_schema,
     }
 }
 
@@ -91,11 +92,13 @@ mod tests {
             name: "prod-pg_list_tables".into(),
             description: "list tables".into(),
             input_schema: serde_json::json!({"type": "object"}),
+            output_schema: Some(serde_json::json!({"type": "array"})),
         };
         let d = to_descriptor(spec);
         assert_eq!(d.name, "prod-pg_list_tables");
         assert_eq!(d.description, "list tables");
         assert_eq!(d.input_schema, serde_json::json!({"type": "object"}));
+        assert_eq!(d.output_schema, Some(serde_json::json!({"type": "array"})));
     }
 
     #[test]

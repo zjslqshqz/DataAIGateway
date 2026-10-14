@@ -124,3 +124,110 @@ async fn end_to_end_sqlite_tool_call() {
         .await
         .is_err());
 }
+
+/// §16.2: a declared `output_schema` must match the real `structured_content` —
+/// top-level type equal, and object results covered by the declared properties.
+fn assert_output_schema_matches(schema: &serde_json::Value, value: &serde_json::Value) {
+    let declared = schema
+        .get("type")
+        .and_then(|t| t.as_str())
+        .expect("output_schema declares a top-level type");
+    let actual = match value {
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Null => "null",
+    };
+    assert_eq!(declared, actual, "top-level type mismatch for {value}");
+
+    match value {
+        serde_json::Value::Object(map) => {
+            let props = schema
+                .get("properties")
+                .and_then(|p| p.as_object())
+                .unwrap_or_else(|| panic!("object output_schema needs properties: {schema}"));
+            for key in map.keys() {
+                assert!(
+                    props.contains_key(key),
+                    "output_schema is missing property `{key}`: {schema}"
+                );
+            }
+        }
+        serde_json::Value::Array(items) => {
+            if let Some(serde_json::Value::Object(map)) = items.iter().find(|item| item.is_object())
+            {
+                let props = schema
+                    .get("items")
+                    .and_then(|i| i.get("properties"))
+                    .and_then(|p| p.as_object())
+                    .unwrap_or_else(|| panic!("array items schema needs properties: {schema}"));
+                for key in map.keys() {
+                    assert!(
+                        props.contains_key(key),
+                        "items schema missing `{key}`: {schema}"
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// §16.2: every tool's declared `output_schema` matches the value it actually
+/// returns from a real SQLite data source.
+#[tokio::test]
+async fn every_tool_output_schema_matches_its_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schema.db");
+    let path_str = path.to_string_lossy().to_string();
+    {
+        let opts = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path_str)
+            .create_if_missing(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .connect_with(opts)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO items (name) VALUES ('alpha'), ('beta')")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let tools = DatabaseTools::new(registry_with_sqlite(&path_str).await, Limits::default());
+    let ctx = TenantContext::new("t1", Role::Viewer);
+    let specs = tools.list(&ctx);
+    assert_eq!(specs.len(), 6);
+
+    let calls: [(&str, serde_json::Value); 6] = [
+        ("list_schemas", serde_json::json!({})),
+        ("list_tables", serde_json::json!({})),
+        ("describe_table", serde_json::json!({"table": "items"})),
+        (
+            "execute_query",
+            serde_json::json!({"sql": "SELECT name FROM items"}),
+        ),
+        ("sample_data", serde_json::json!({"table": "items"})),
+        ("search_schema", serde_json::json!({"keyword": "item"})),
+    ];
+
+    for (base, args) in calls {
+        let name = format!("demo_{base}");
+        let spec = specs
+            .iter()
+            .find(|spec| spec.name == name)
+            .unwrap_or_else(|| panic!("`{name}` should be listed"));
+        let schema = spec
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("`{name}` declares an output_schema"));
+        let value = tools.call(&ctx, &name, &args).await.unwrap();
+        assert_output_schema_matches(schema, &value);
+    }
+}

@@ -38,6 +38,7 @@ pub async fn list_tools(
             name: desc.name,
             description: desc.description,
             input_schema: desc.input_schema,
+            output_schema: desc.output_schema,
         })
         .collect();
 
@@ -368,5 +369,29 @@ mod tests {
             serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "DELETE FROM t")).unwrap();
         assert_eq!(rejected["allowed"], serde_json::json!(false));
         assert!(rejected["reason"].is_string());
+    }
+
+    /// §16.2: the REST mirror carries the tool's declared output shape as an
+    /// optional field — present when the tool declares one, absent otherwise.
+    #[test]
+    fn tool_descriptor_mirrors_output_schema_when_present() {
+        let declared = ToolDescriptorDto {
+            name: "execute_query".into(),
+            description: "run SQL".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            output_schema: Some(serde_json::json!({ "type": "object" })),
+        };
+        assert!(serde_json::to_value(&declared).unwrap()["output_schema"].is_object());
+
+        let undeclared = ToolDescriptorDto {
+            name: "ext_remote_tool".into(),
+            description: "federated".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            output_schema: None,
+        };
+        assert!(serde_json::to_value(&undeclared)
+            .unwrap()
+            .get("output_schema")
+            .is_none());
     }
 }

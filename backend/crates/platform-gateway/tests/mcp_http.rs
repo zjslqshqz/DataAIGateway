@@ -33,7 +33,8 @@ impl ToolBackend for EchoBackend {
             "ds-a_echo",
             "echo the arguments back",
             json!({"type": "object", "properties": {"x": {"type": "string"}}}),
-        )]
+        )
+        .with_output_schema(json!({"type": "object", "properties": {"ok": {"type": "boolean"}}}))]
     }
 
     async fn call(
@@ -161,6 +162,11 @@ async fn mcp_http_lists_and_calls_tools() {
     assert!(
         list.contains("ds-a_echo"),
         "tools/list did not advertise the tool: {list}"
+    );
+    // §16.2: the declared result schema must reach the wire as `outputSchema`.
+    assert!(
+        list.contains("outputSchema"),
+        "tools/list did not carry outputSchema: {list}"
     );
 
     // tools/call

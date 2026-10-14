@@ -132,7 +132,13 @@ pub async fn delete(
 ) -> ApiResult<()> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     tenant_record(&state, &ctx, &id).await?;
-    if !state.datasources.delete(&id).await? {
+    // §16.1: remove the source's tool policies and `datasource`-kind grants in
+    // the same transaction as the row, so a half-cleaned delete can never stand.
+    if !state
+        .datasources
+        .delete_cascade(&ctx.tenant_id, &id)
+        .await?
+    {
         return Err(PlatformError::DataSourceNotFound(id).into());
     }
     state.registry.remove(&id);
