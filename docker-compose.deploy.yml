@@ -6,7 +6,7 @@
 # 打开 http://<host>:8080 即为管理界面；MCP 端点为 http://<host>:8080/mcp 。
 services:
   app:
-    image: ${APP_IMAGE:-cnb.cool/scduan/dataaigateway/app}:${APP_TAG:-latest}
+    image: ${APP_IMAGE:-docker.cnb.cool/scduan/dataaigateway/app}:${APP_TAG:-latest}
     ports:
       - "8080:80"                 # SPA + /api、/mcp（容器内 nginx 反代）
       - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
