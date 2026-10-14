@@ -1,6 +1,8 @@
-# OPS-06: 持续集成
+# OPS-06: 持续集成 + 制品发布
 # - PR（目标分支 main）：全量校验（后端 fmt/clippy/test，前端 install/lint/build）
-# - main push：全量校验 + 构建并推送后端/前端镜像到 CNB Docker 制品库
+# - main push：全量校验 + 构建「单镜像制品」（内置前端静态站点 + 后端 API/MCP + nginx），
+#   推送到 CNB Docker 制品库。部署方无需源码，直接：
+#     docker compose -f docker-compose.deploy.yml up -d
 main:
   pull_request:
     - name: backend-ci
@@ -50,27 +52,34 @@ main:
         - name: build
           script: cd frontend && pnpm build
 
+    # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
+    # 防止 Dockerfile（原生依赖 / glibc / pnpm 策略等）在合并后才发现回归。
+    - name: image-build-ci
+      services:
+        - docker
+      docker:
+        image: rust:1.94-slim
+      stages:
+        - name: build all-in-one image
+          script: docker build -f deploy/Dockerfile.allinone -t local/dataaigateway-app:ci .
+
+  # main 合并后：产出唯一制品镜像（前端+后端+nginx 一体），供直接部署。
   push:
-    - name: backend-release
+    - name: release
       services:
         - docker
       docker:
         image: rust:1.94-slim
         volumes:
-          # 注意：不要挂载 /usr/local/rustup —— 它会遮蔽镜像自带的 rustup home，
-          # 导致 rustup 找不到默认工具链（"no default is configured"）。
           - /usr/local/cargo/registry:copy-on-write
           - /workspace/backend/target:copy-on-write
       env:
-        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/backend
-        # config 加载要求 PLATFORM_JWT_SECRET 非空（fail-fast）；CI 用占位值
+        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
+        # 校验阶段需要非空 JWT secret 才能加载 config（fail-fast）
         PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
       stages:
-        # rust:*-slim 默认不含 clippy / rustfmt，需显式安装
         - name: toolchain
           script: rustup component add clippy rustfmt
-        # 原生构建依赖：openssl-sys(via hashicorp_vault→native-tls) 需要
-        # pkg-config + libssl-dev；aws-lc-sys(via rust-mcp-sdk→jsonwebtoken) 需要 cmake。
         - name: native-deps
           script: >-
             apt-get update && apt-get install -y --no-install-recommends
@@ -83,35 +92,10 @@ main:
           script: cd backend && cargo test --workspace
         - name: docker login
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-        - name: docker build and push
+        # 构建上下文 = 仓库根目录（需要 backend/ + frontend/ + config/ + deploy/）
+        - name: build and push image
           script: |
-            docker build -t "${IMAGE}:${CNB_COMMIT_SHORT}" -t "${IMAGE}:latest" ./backend
-            docker push "${IMAGE}:${CNB_COMMIT_SHORT}"
-            docker push "${IMAGE}:latest"
-
-    - name: frontend-release
-      services:
-        - docker
-      docker:
-        image: node:20-alpine
-        volumes:
-          - /workspace/frontend/node_modules:copy-on-write
-      env:
-        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/frontend
-      stages:
-        - name: install
-          script: |
-            cd frontend
-            corepack enable
-            pnpm install --frozen-lockfile
-        - name: lint
-          script: cd frontend && pnpm lint
-        - name: build
-          script: cd frontend && pnpm build
-        - name: docker login
-          script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-        - name: docker build and push
-          script: |
-            docker build -t "${IMAGE}:${CNB_COMMIT_SHORT}" -t "${IMAGE}:latest" ./frontend
+            docker build -f deploy/Dockerfile.allinone \
+              -t "${IMAGE}:${CNB_COMMIT_SHORT}" -t "${IMAGE}:latest" .
             docker push "${IMAGE}:${CNB_COMMIT_SHORT}"
             docker push "${IMAGE}:latest"

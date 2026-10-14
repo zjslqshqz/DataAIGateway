@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+#
+# 单镜像制品：前端静态站点 + 后端 API/MCP（内置 nginx 反向代理）。
+# 即开即用，无需源码、无需 docker-compose 里的多个容器即可运行本服务。
+#
+# 构建上下文 = 仓库根目录：
+#   docker build -f deploy/Dockerfile.allinone -t <registry>/<repo>/app:latest .
+
+########## 1) 后端二进制 ##########
+FROM rust:1.94-slim AS backend
+WORKDIR /app
+# 原生构建依赖：
+#   pkg-config + libssl-dev : openssl-sys（hashicorp_vault → reqwest/native-tls）
+#   cmake + perl            : aws-lc-sys（rust-mcp-sdk → jsonwebtoken/aws_lc_rs）
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential pkg-config libssl-dev cmake perl \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/ .
+RUN cargo build --release --bin platform-server
+
+########## 2) 前端静态资源 ##########
+FROM node:20-alpine AS frontend
+WORKDIR /app
+RUN corepack enable
+# pnpm-workspace.yaml 承载 minimumReleaseAgeExclude / allowBuilds；
+# 缺少它会让 `pnpm install --frozen-lockfile` 被供应链策略拒绝。
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY frontend/ .
+RUN pnpm build
+
+########## 3) 运行镜像（nginx + 后端进程）##########
+FROM debian:trixie-slim
+# 运行库：libssl3t64 为二进制动态链接的 OpenSSL（openssl-sys/native-tls）。
+# tini 负责 PID 1 收尸与信号转发。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates curl libssl3t64 nginx tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /etc/nginx/sites-enabled/default
+
+COPY --from=backend  /app/target/release/platform-server /usr/local/bin/platform-server
+COPY --from=frontend /app/dist                          /usr/share/nginx/html
+# 内置一份默认配置（可通过挂载 /etc/platform 覆盖；数据库地址等由环境变量覆盖）
+COPY config/ /etc/platform/
+COPY deploy/nginx.allinone.conf /etc/nginx/conf.d/default.conf
+COPY deploy/entrypoint.sh       /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+ENV RUST_LOG=info
+# 80: SPA + /api、/mcp 反向代理   3000: 管理 API   3001: MCP   15020: Prometheus 指标
+EXPOSE 80 3000 3001 15020
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

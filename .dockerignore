@@ -1,0 +1,12 @@
+# 构建上下文 = 仓库根目录（deploy/Dockerfile.allinone）。
+# 排除体积大/与构建无关的内容，避免把整个工作区发给 daemon。
+.git
+.codebuddy
+.github
+**/target
+**/node_modules
+**/dist
+**/*.log
+.env
+.env.*
+!.env.example

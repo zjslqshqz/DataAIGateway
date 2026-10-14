@@ -1,0 +1,42 @@
+# OPS-03b: 从「制品镜像」部署（无需源码、无需本地构建）。
+#
+#   cp .env.example .env      # 设置 JWT_SECRET（可选 APP_IMAGE/APP_TAG）
+#   docker compose -f docker-compose.deploy.yml up -d
+#
+# 打开 http://<host>:8080 即为管理界面；MCP 端点为 http://<host>:8080/mcp 。
+services:
+  app:
+    image: ${APP_IMAGE:-cnb.cool/scduan/dataaigateway/app}:${APP_TAG:-latest}
+    ports:
+      - "8080:80"                 # SPA + /api、/mcp（容器内 nginx 反代）
+      - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
+    environment:
+      - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
+      - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+      - PLATFORM_STATS_ADDR=0.0.0.0:15020
+      - RUST_LOG=info
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=platform
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
