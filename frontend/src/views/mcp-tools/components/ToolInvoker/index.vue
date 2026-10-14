@@ -2,62 +2,265 @@
   <a-card :title="tool ? tool.name : $t('mcp.invoke')" size="small">
     <template v-if="tool">
       <p v-if="tool.description" class="desc">{{ tool.description }}</p>
+
+      <template v-if="templates.length">
+        <div class="template-bar">
+          <a-select
+            :value="undefined"
+            style="width: 240px"
+            :placeholder="$t('mcp.template.load')"
+            data-testid="template-select"
+            @select="onLoadTemplate"
+          >
+            <a-select-option v-for="tpl in templates" :key="tpl.id" :value="tpl.id">
+              {{ tpl.name }}
+            </a-select-option>
+          </a-select>
+        </div>
+      </template>
+
       <a-form layout="vertical">
-        <a-form-item
-          v-for="(prop, key) in properties"
-          :key="key"
-          :label="String(key) + (isRequired(String(key)) ? ' *' : '')"
-        >
-          <a-input
-            v-if="!prop.type || prop.type === 'string'"
-            v-model:value="model[String(key)]"
-            allow-clear
-          />
-          <a-input-number
-            v-else-if="prop.type === 'number' || prop.type === 'integer'"
-            v-model:value="model[String(key)]"
-            style="width: 100%"
-          />
-          <a-switch v-else-if="prop.type === 'boolean'" v-model:checked="model[String(key)]" />
-          <a-input v-else v-model:value="model[String(key)]" allow-clear />
-          <div v-if="prop.description" class="hint">{{ prop.description }}</div>
-        </a-form-item>
-        <a-button type="primary" data-testid="mcp-invoke" :loading="loading" @click="onSubmit">{{
-          $t('mcp.submit')
-        }}</a-button>
+        <template v-for="(prop, key) in properties" :key="key">
+          <a-form-item :label="String(key) + (isRequired(String(key)) ? ' *' : '')">
+            <!-- enum → Select -->
+            <a-select
+              v-if="prop.enum"
+              v-model:value="model[String(key)]"
+              allow-clear
+              :options="enumOptions(prop.enum)"
+            />
+            <!-- sql → 等宽输入 + 只读守卫预检（§15.3：不做语法高亮） -->
+            <template v-else-if="isSqlField(String(key))">
+              <a-textarea
+                v-model:value="model[String(key)]"
+                :rows="4"
+                class="mono"
+                :placeholder="$t('mcp.sqlPlaceholder')"
+                data-testid="sql-input"
+              />
+              <div class="precheck" data-testid="sql-precheck">
+                <a-spin v-if="precheck.loading" size="small" />
+                <a-tag v-else-if="precheck.allowed === true" color="green">
+                  {{ $t('mcp.precheck.ok') }}
+                </a-tag>
+                <a-tag v-else-if="precheck.allowed === false" color="red">
+                  {{ $t('mcp.precheck.rejected') }}
+                </a-tag>
+                <span v-if="precheck.reason" class="precheck-reason">{{ precheck.reason }}</span>
+              </div>
+            </template>
+            <!-- boolean → Switch -->
+            <a-switch v-else-if="prop.type === 'boolean'" v-model:checked="model[String(key)]" />
+            <!-- integer/number：有 min&max 用 Slider，否则数字输入 -->
+            <a-slider
+              v-else-if="isNumber(prop) && prop.minimum != null && prop.maximum != null"
+              v-model:value="model[String(key)]"
+              :min="prop.minimum"
+              :max="prop.maximum"
+            />
+            <a-input-number
+              v-else-if="isNumber(prop)"
+              v-model:value="model[String(key)]"
+              style="width: 100%"
+            />
+            <!-- array → 多值输入 -->
+            <a-select
+              v-else-if="prop.type === 'array'"
+              v-model:value="model[String(key)]"
+              mode="tags"
+              :placeholder="$t('mcp.multiValue')"
+            />
+            <!-- 日期格式 → DatePicker -->
+            <a-date-picker
+              v-else-if="prop.format === 'date' || prop.format === 'date-time'"
+              v-model:value="model[String(key)]"
+              show-time
+              value-format="YYYY-MM-DD HH:mm:ss"
+              style="width: 100%"
+            />
+            <!-- 嵌套对象 → 分组 -->
+            <div v-else-if="prop.type === 'object'" class="group">
+              <a-form-item
+                v-for="(sub, subKey) in prop.properties"
+                :key="subKey"
+                :label="String(subKey)"
+                class="group-item"
+              >
+                <a-input v-model:value="model[String(key)][String(subKey)]" allow-clear />
+                <div v-if="sub.description" class="hint">{{ sub.description }}</div>
+              </a-form-item>
+              <a-empty v-if="!prop.properties" :description="$t('mcp.objectEmpty')" />
+            </div>
+            <a-input v-else v-model:value="model[String(key)]" allow-clear />
+            <div v-if="prop.description" class="hint">{{ prop.description }}</div>
+          </a-form-item>
+        </template>
+
+        <a-space>
+          <a-button type="primary" data-testid="mcp-invoke" :loading="loading" @click="onSubmit">
+            {{ $t('mcp.submit') }}
+          </a-button>
+          <a-button data-testid="template-save" @click="saveOpen = true">
+            {{ $t('mcp.template.save') }}
+          </a-button>
+        </a-space>
       </a-form>
+
+      <a-alert
+        v-if="error"
+        class="error-box"
+        data-testid="mcp-error"
+        type="error"
+        show-icon
+        :message="$t(`mcp.err.${error.kind}.label`)"
+      >
+        <template #description>
+          <div>{{ $t(`mcp.err.${error.kind}.advice`) }}</div>
+          <pre v-if="error.message" class="error-detail">{{ error.message }}</pre>
+        </template>
+      </a-alert>
+
       <template v-if="result">
         <a-divider>{{ $t('mcp.result') }}</a-divider>
         <div class="meta">
-          <a-tag v-if="result.truncated" color="orange">{{ $t('mcp.truncated') }}</a-tag>
-          <span v-if="result.rows != null">{{ $t('mcp.rows') }}: {{ result.rows }}</span>
-          <span v-if="result.duration_ms != null">{{ $t('mcp.duration') }}: {{ result.duration_ms }}ms</span>
+          <a-tag v-if="truncated" color="orange">{{ $t('mcp.truncated') }}</a-tag>
+          <span v-if="rowCount != null">{{ $t('mcp.rows') }}: {{ rowCount }}</span>
+          <span v-if="durationMs != null">{{ $t('mcp.duration') }}: {{ durationMs }}ms</span>
+          <a-button size="small" @click="onCopy">{{ copied ? $t('mcp.copied') : $t('mcp.copy') }}</a-button>
+          <a-button v-if="tableColumns.length" size="small" @click="onExportCsv">
+            {{ $t('mcp.exportCsv') }}
+          </a-button>
         </div>
-        <pre class="result" data-testid="mcp-result">{{ pretty }}</pre>
+        <a-table
+          v-if="tableColumns.length"
+          size="small"
+          :columns="tableColumns"
+          :data-source="tableData"
+          :pagination="false"
+          :scroll="{ x: 'max-content' }"
+          data-testid="mcp-result-table"
+        >
+          <template #bodyCell="{ column, record }">
+            <span v-if="record[String(column.dataIndex)] === null" class="null">NULL</span>
+            <span v-else>{{ record[String(column.dataIndex)] }}</span>
+          </template>
+        </a-table>
+        <pre v-else class="result" data-testid="mcp-result">{{ pretty }}</pre>
       </template>
     </template>
     <a-empty v-else :description="$t('mcp.noTools')" />
+
+    <a-modal
+      v-model:open="saveOpen"
+      :title="$t('mcp.template.save')"
+      :ok-text="$t('common.save')"
+      :cancel-text="$t('common.cancel')"
+      @ok="onSaveTemplate"
+    >
+      <a-input v-model:value="templateName" :placeholder="$t('mcp.template.name')" />
+    </a-modal>
   </a-card>
 </template>
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import * as mcpApi from '@/api/mcp'
 import { useMcpStore } from '@/stores/mcp'
-import type { McpTool, JsonSchemaProperty, ToolCallResult } from '@/types/mcp'
+import { datasourceOf } from '@/utils/mcpTools'
+import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
+import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
+import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
 
-const props = defineProps<{ tool: McpTool | null }>()
+const props = defineProps<{
+  tool: McpTool | null
+  /** 回放 / 复现时预填的参数（父组件保证与 `tool` 匹配）。 */
+  prefill?: Record<string, unknown> | null
+}>()
 const emit = defineEmits<{ (e: 'called'): void }>()
 
+const { t } = useI18n()
 const store = useMcpStore()
 const loading = ref(false)
 const result = ref<ToolCallResult | null>(null)
+const error = ref<ClassifiedMcpError | null>(null)
 const model = reactive<Record<string, any>>({})
+
+const copied = ref(false)
+const saveOpen = ref(false)
+const templateName = ref('')
+const templates = ref<ToolTemplate[]>([])
+
+const precheck = reactive<{ loading: boolean; allowed: boolean | null; reason: string }>({
+  loading: false,
+  allowed: null,
+  reason: '',
+})
+let precheckTimer: ReturnType<typeof setTimeout> | undefined
 
 const properties = computed<Record<string, JsonSchemaProperty>>(
   () => props.tool?.input_schema?.properties ?? {},
 )
 
-const pretty = computed(() => (result.value ? JSON.stringify(result.value, null, 2) : ''))
+const pretty = computed(() => (result.value ? JSON.stringify(payload.value, null, 2) : ''))
+
+const payload = computed<unknown>(() => {
+  const raw = result.value as Record<string, unknown> | null
+  if (!raw) return null
+  let value: unknown = raw.content ?? raw
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      /* 保持原字符串 */
+    }
+  }
+  return value
+})
+
+const colNames = computed<string[]>(() => {
+  const value = payload.value as Record<string, unknown> | null
+  if (!value || !Array.isArray(value.columns)) return []
+  return (value.columns as unknown[]).map((c) =>
+    typeof c === 'string' ? c : String((c as { name?: unknown })?.name ?? c),
+  )
+})
+
+const rows = computed<unknown[]>(() => {
+  const value = payload.value as Record<string, unknown> | null
+  return value && Array.isArray(value.rows) ? (value.rows as unknown[]) : []
+})
+
+const tableColumns = computed(() =>
+  colNames.value.map((name, i) => ({ title: name, dataIndex: `c${i}`, key: `c${i}` })),
+)
+
+const tableData = computed(() =>
+  rows.value.map((r, i) => {
+    const obj: Record<string, unknown> = { __key: i }
+    colNames.value.forEach((_, ci) => {
+      obj[`c${ci}`] = Array.isArray(r) ? r[ci] : (r as Record<string, unknown>)?.[colNames.value[ci]]
+    })
+    return obj
+  }),
+)
+
+const rowCount = computed(() => (rows.value.length ? rows.value.length : undefined))
+const truncated = computed(() => Boolean((payload.value as Record<string, unknown>)?.truncated))
+const durationMs = computed(() => result.value?.duration_ms as number | undefined)
+
+function isNumber(prop: JsonSchemaProperty): boolean {
+  return prop.type === 'integer' || prop.type === 'number'
+}
+
+function isSqlField(key: string): boolean {
+  return key === 'sql'
+}
+
+function enumOptions(values: unknown[]) {
+  return values.map((v) => ({ label: String(v), value: v }))
+}
 
 function isRequired(key: string): boolean {
   return props.tool?.input_schema?.required?.includes(key) ?? false
@@ -67,19 +270,58 @@ watch(
   () => props.tool,
   (tool) => {
     result.value = null
+    error.value = null
+    resetPrecheck()
     for (const k of Object.keys(model)) delete model[k]
     if (tool?.input_schema?.properties) {
       for (const [k, v] of Object.entries(tool.input_schema.properties)) {
         if (v.default !== undefined) model[k] = v.default
+        else if (v.type === 'object') model[k] = {}
       }
     }
+    if (tool && props.prefill) Object.assign(model, props.prefill)
+    templates.value = listTemplates().filter((tpl) => tpl.tool === tool?.name)
   },
   { immediate: true },
 )
 
+// SQL 预检：输入去抖 400ms 后调用后端只读守卫（§15.1），仅判定不执行。
+watch(
+  () => model.sql,
+  (sql: unknown) => {
+    if (typeof sql !== 'string') return
+    if (precheckTimer) clearTimeout(precheckTimer)
+    resetPrecheck()
+    const dsId = props.tool ? datasourceOf(props.tool.name) : undefined
+    if (!dsId || !sql.trim()) return
+    precheckTimer = setTimeout(() => runPrecheck(dsId, sql), 400)
+  },
+)
+
+function resetPrecheck() {
+  precheck.loading = false
+  precheck.allowed = null
+  precheck.reason = ''
+}
+
+async function runPrecheck(dsId: string, sql: string) {
+  precheck.loading = true
+  try {
+    const res = await mcpApi.sqlPrecheck(dsId, sql)
+    precheck.allowed = res.allowed
+    precheck.reason = res.reason ?? ''
+  } catch (e) {
+    precheck.allowed = false
+    precheck.reason = classifyMcpError(e).message
+  } finally {
+    precheck.loading = false
+  }
+}
+
 async function onSubmit() {
   if (!props.tool) return
   loading.value = true
+  error.value = null
   try {
     const args: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(model)) {
@@ -87,9 +329,68 @@ async function onSubmit() {
     }
     result.value = await store.callTool(props.tool.name, args)
     emit('called')
+  } catch (e) {
+    error.value = classifyMcpError(e)
   } finally {
     loading.value = false
   }
+}
+
+function onLoadTemplate(id: string) {
+  const tpl = templates.value.find((x) => x.id === id)
+  if (!tpl) return
+  for (const k of Object.keys(model)) delete model[k]
+  Object.assign(model, tpl.args)
+}
+
+function onSaveTemplate() {
+  if (!props.tool || !templateName.value.trim()) {
+    message.warning(t('mcp.template.nameRequired'))
+    return
+  }
+  const args: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(model)) {
+    if (v !== undefined && v !== null && v !== '') args[k] = v
+  }
+  saveTemplate({ name: templateName.value.trim(), tool: props.tool.name, args })
+  templates.value = listTemplates().filter((tpl) => tpl.tool === props.tool?.name)
+  templateName.value = ''
+  saveOpen.value = false
+  message.success(t('mcp.template.saved'))
+}
+
+async function onCopy() {
+  try {
+    await navigator.clipboard.writeText(pretty.value)
+    copied.value = true
+    setTimeout(() => (copied.value = false), 1500)
+  } catch {
+    message.error(t('mcp.copyFailed'))
+  }
+}
+
+function onExportCsv() {
+  const header = colNames.value.map(csvCell).join(',')
+  const body = rows.value
+    .map((r) =>
+      colNames.value
+        .map((_, i) => csvCell(Array.isArray(r) ? r[i] : (r as Record<string, unknown>)?.[colNames.value[i]]))
+        .join(','),
+    )
+    .join('\n')
+  const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${props.tool?.name ?? 'mcp'}.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+function csvCell(value: unknown): string {
+  if (value == null) return ''
+  const s = String(value)
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 </script>
 
@@ -101,6 +402,27 @@ async function onSubmit() {
 .hint {
   font-size: 12px;
   color: rgb(0 0 0 / 45%);
+}
+
+.template-bar {
+  margin-bottom: 12px;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.precheck {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 4px;
+  min-height: 24px;
+}
+
+.precheck-reason {
+  font-size: 12px;
+  color: #cf1322;
 }
 
 .meta {
@@ -117,5 +439,30 @@ async function onSubmit() {
   max-height: 320px;
   overflow: auto;
   font-size: 12px;
+}
+
+.error-box {
+  margin-top: 16px;
+}
+
+.error-detail {
+  margin: 4px 0 0;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.null {
+  color: rgb(0 0 0 / 25%);
+  font-style: italic;
+}
+
+.group {
+  border: 1px solid rgb(0 0 0 / 8%);
+  border-radius: 4px;
+  padding: 8px 12px 0;
+}
+
+.group-item {
+  margin-bottom: 8px;
 }
 </style>

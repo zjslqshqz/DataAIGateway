@@ -28,6 +28,7 @@ export default {
     mcpTools: 'MCP Tools',
     mcpResources: 'Resources',
     mcpPrompts: 'Prompts',
+    mcpDebug: 'Debug',
     toolPolicies: 'Tool policies',
     audit: 'Audit Logs',
     settings: 'Settings',
@@ -133,6 +134,65 @@ export default {
     historyEmpty: 'No call history',
     loadSchema: 'Load schema',
     sample: 'Sample',
+    sqlPlaceholder: 'SELECT … (read-only; prechecked as you type)',
+    multiValue: 'Multiple values, press Enter',
+    objectEmpty: 'No sub-fields',
+    precheck: {
+      ok: 'Precheck passed',
+      rejected: 'Rejected by read-only guard',
+    },
+    copy: 'Copy',
+    copied: 'Copied',
+    copyFailed: 'Copy failed',
+    exportCsv: 'Export CSV',
+    searchPlaceholder: 'Search tables / columns',
+    searchResults: 'Search results',
+    estimatedRows: 'Estimated rows',
+    indexes: 'Indexes',
+    foreignKeys: 'Foreign keys',
+    template: {
+      load: 'Load call template',
+      save: 'Save as template',
+      name: 'Template name',
+      nameRequired: 'Please enter a template name',
+      saved: 'Template saved (local)',
+    },
+    err: {
+      sql: {
+        label: 'SQL rejected',
+        advice: 'The read-only guard allows only SELECT / SHOW / EXPLAIN; remove write operations and retry.',
+      },
+      param: {
+        label: 'Invalid parameters',
+        advice: 'Check required parameters and value formats, then retry.',
+      },
+      auth: {
+        label: 'Forbidden',
+        advice: 'Your role may not call this tool or reach this data source; ask an admin to grant access.',
+      },
+      notFound: {
+        label: 'Not found',
+        advice:
+          'Tool / data source / table does not exist; verify the name and that the data source is still registered.',
+      },
+      rateLimit: {
+        label: 'Rate limited',
+        advice: 'Too many calls; retry later or raise the tool policy QPS limit.',
+      },
+      server: {
+        label: 'Server error',
+        advice: 'Backend failure; check service logs and report if it persists.',
+      },
+      timeout: {
+        label: 'Timed out',
+        advice: 'The query exceeded the timeout; narrow the SQL or raise the policy timeout.',
+      },
+      network: {
+        label: 'Network error',
+        advice: 'Cannot reach the backend; make sure the service is running and reachable.',
+      },
+      unknown: { label: 'Call failed', advice: 'Unclassified error; see the raw detail below.' },
+    },
   },
   toolPolicy: {
     title: 'Tool policies',
@@ -210,6 +270,25 @@ export default {
     export: 'Export CSV',
     toolPlaceholder: 'Tool name',
     statusPlaceholder: 'All statuses',
+    replay: 'Replay',
+  },
+  mcpDebug: {
+    title: 'Debug & integration',
+    templates: 'Call templates (local)',
+    noTemplates: 'No saved call templates',
+    open: 'Open',
+    replay: 'Audit replay',
+    replayBtn: 'Replay',
+    snippet: 'Client config snippet',
+    host: 'MCP address',
+    protoTitle: 'Protocol version requirement',
+    protoNotice:
+      'The server only supports the MCP draft protocol 2026-07-28, handshaking via server/discover (no initialize). Claude / Cursor use 2025-06-18 and will be rejected as unsupported (decision D4).',
+    mcpNameNotice:
+      'resources/read and prompts/get must carry the Mcp-Name header (SEP-2243); list methods only need Mcp-Method. The stdio entry serve_stdio is currently library-only — no CLI ships with the release.',
+    tplName: 'Name',
+    tplTool: 'Tool',
+    tplArgs: 'Arguments',
   },
   settings: {
     title: 'Settings',

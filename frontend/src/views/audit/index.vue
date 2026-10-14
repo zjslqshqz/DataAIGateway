@@ -52,6 +52,13 @@
           </a-tag>
         </template>
       </a-table-column>
+      <a-table-column key="actions" :title="$t('common.actions')">
+        <template #default="{ record }">
+          <a-button size="small" data-testid="audit-replay" @click="onReplay(record)">
+            {{ $t('audit.replay') }}
+          </a-button>
+        </template>
+      </a-table-column>
       <template #expandedRowRender="{ record }">
         <pre class="params">{{ JSON.stringify(record.params, null, 2) }}</pre>
       </template>
@@ -61,11 +68,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import PageContainer from '@/layout/PageContainer.vue'
 import * as auditApi from '@/api/audit'
 import { useAuditStore } from '@/stores/audit'
 import { AUDIT_STATUSES, auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
+import type { AuditLog } from '@/types/audit'
 
+const router = useRouter()
 const store = useAuditStore()
 const range = ref<any>(null)
 const page = ref(1)
@@ -122,6 +132,15 @@ async function onExport() {
 }
 
 onMounted(load)
+
+/** 一键把审计记录回放到调用面板（§2.6）：带上工具名与参数，由 mcp-tools 预填。 */
+function onReplay(record: AuditLog) {
+  const query: Record<string, string> = { tool: record.tool_name }
+  if (record.params && typeof record.params === 'object') {
+    query.args = JSON.stringify(record.params)
+  }
+  router.push({ path: '/mcp-tools', query })
+}
 </script>
 
 <style scoped>

@@ -50,6 +50,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.mcpPrompts', icon: 'MessageOutlined' },
       },
       {
+        path: 'mcp-debug',
+        name: 'mcp-debug',
+        component: () => import('@/views/mcp-debug/index.vue'),
+        meta: { title: 'menu.mcpDebug', icon: 'BugOutlined' },
+      },
+      {
         path: 'tool-policies',
         name: 'tool-policies',
         component: () => import('@/views/tool-policies/index.vue'),

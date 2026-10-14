@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   ApiOutlined,
+  BugOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   FileTextOutlined,
@@ -34,6 +35,7 @@ const ICONS: Record<string, Component> = {
   ApiOutlined,
   FolderOpenOutlined,
   MessageOutlined,
+  BugOutlined,
   SafetyOutlined,
   FileTextOutlined,
   SettingOutlined,

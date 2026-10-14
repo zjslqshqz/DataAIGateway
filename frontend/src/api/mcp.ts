@@ -6,6 +6,7 @@ import type {
   PromptList,
   ResourceBody,
   ResourceList,
+  SqlPrecheckResult,
   ToolCallResult,
   ToolPolicy,
   ToolPolicyPayload,
@@ -75,5 +76,17 @@ export function renderPrompt(name: string, args: Record<string, unknown>) {
     url: `/mcp/prompts/${encodeURIComponent(name)}/render`,
     method: 'post',
     data: { arguments: args },
+  })
+}
+
+/**
+ * SQL 只读预检（`docs/interfaces.md` §15.1）。仅判定、不执行；守卫与
+ * `execute_query` 共用后端同一份 `guard_sql`。
+ */
+export function sqlPrecheck(datasourceId: string, sql: string) {
+  return request<SqlPrecheckResult>({
+    url: '/mcp/sql/precheck',
+    method: 'post',
+    data: { datasource_id: datasourceId, sql },
   })
 }

@@ -1,0 +1,222 @@
+<template>
+  <PageContainer :title="$t('mcpDebug.title')">
+    <a-row :gutter="16">
+      <a-col :span="12">
+        <a-card :title="$t('mcpDebug.templates')" size="small">
+          <a-empty v-if="!templates.length" :description="$t('mcpDebug.noTemplates')" />
+          <a-table
+            v-else
+            size="small"
+            row-key="id"
+            :columns="templateColumns"
+            :data-source="templates"
+            :pagination="false"
+            data-testid="debug-templates"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'actions'">
+                <a-space>
+                  <a-button size="small" @click="replay(record.tool, record.args)">
+                    {{ $t('mcpDebug.open') }}
+                  </a-button>
+                  <a-button size="small" danger @click="onDeleteTemplate(record.id)">
+                    {{ $t('common.delete') }}
+                  </a-button>
+                </a-space>
+              </template>
+              <template v-else-if="column.dataIndex === 'args'">
+                <code class="args">{{ JSON.stringify(record.args) }}</code>
+              </template>
+            </template>
+          </a-table>
+        </a-card>
+
+        <a-card :title="$t('mcpDebug.replay')" size="small" class="block">
+          <a-button size="small" :loading="auditStore.loading" @click="loadAudit">
+            {{ $t('common.refresh') }}
+          </a-button>
+          <a-table
+            size="small"
+            class="block"
+            row-key="id"
+            :columns="auditColumns"
+            :data-source="auditStore.list"
+            :pagination="false"
+            data-testid="debug-audit"
+          >
+            <template #bodyCell="{ column, record }">
+              <template v-if="column.dataIndex === 'actions'">
+                <a-button size="small" @click="replay(record.tool_name, record.params)">
+                  {{ $t('mcpDebug.replayBtn') }}
+                </a-button>
+              </template>
+            </template>
+          </a-table>
+        </a-card>
+      </a-col>
+
+      <a-col :span="12">
+        <a-card :title="$t('mcpDebug.snippet')" size="small">
+          <a-radio-group v-model:value="transport" button-style="solid" class="block">
+            <a-radio-button value="http">HTTP</a-radio-button>
+            <a-radio-button value="stdio">stdio</a-radio-button>
+          </a-radio-group>
+
+          <a-form-item :label="$t('mcpDebug.host')" class="block">
+            <a-input v-model:value="host" style="max-width: 260px" />
+          </a-form-item>
+
+          <a-alert
+            type="warning"
+            show-icon
+            class="block"
+            :message="$t('mcpDebug.protoTitle')"
+            data-testid="debug-proto-warning"
+          >
+            <template #description>
+              <div>{{ $t('mcpDebug.protoNotice') }}</div>
+              <div>{{ $t('mcpDebug.mcpNameNotice') }}</div>
+            </template>
+          </a-alert>
+
+          <div class="snippet-bar">
+            <a-button size="small" @click="onCopySnippet">
+              {{ snippetCopied ? $t('mcp.copied') : $t('mcp.copy') }}
+            </a-button>
+          </div>
+          <pre class="snippet" data-testid="debug-snippet">{{ snippet }}</pre>
+        </a-card>
+      </a-col>
+    </a-row>
+  </PageContainer>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import PageContainer from '@/layout/PageContainer.vue'
+import { useAuditStore } from '@/stores/audit'
+import { listTemplates, removeTemplate, type ToolTemplate } from '@/utils/toolTemplates'
+
+const { t } = useI18n()
+const router = useRouter()
+const auditStore = useAuditStore()
+
+const templates = ref<ToolTemplate[]>([])
+const transport = ref<'http' | 'stdio'>('http')
+const host = ref('localhost:3001')
+const snippetCopied = ref(false)
+
+const templateColumns = [
+  { title: t('mcpDebug.tplName'), dataIndex: 'name', key: 'name' },
+  { title: t('mcpDebug.tplTool'), dataIndex: 'tool', key: 'tool' },
+  { title: t('mcpDebug.tplArgs'), dataIndex: 'args', key: 'args' },
+  { title: '', dataIndex: 'actions', key: 'actions' },
+]
+
+const auditColumns = [
+  { title: t('audit.toolName'), dataIndex: 'tool_name', key: 'tool_name' },
+  { title: t('audit.status'), dataIndex: 'status', key: 'status' },
+  { title: '', dataIndex: 'actions', key: 'actions' },
+]
+
+const snippet = computed(() => (transport.value === 'http' ? httpSnippet() : stdioSnippet()))
+
+function httpSnippet(): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        dataaigateway: {
+          url: `http://${host.value}/mcp`,
+          headers: {
+            Authorization: 'Bearer <JWT>',
+            'Mcp-Method': '<method>',
+          },
+        },
+      },
+    },
+    null,
+    2,
+  )
+}
+
+function stdioSnippet(): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        dataaigateway: {
+          command: '<平台 stdio 入口>',
+          args: [],
+          env: { PLATFORM_JWT_SECRET: '<secret>' },
+        },
+      },
+    },
+    null,
+    2,
+  )
+}
+
+function refreshTemplates() {
+  templates.value = listTemplates()
+}
+
+function onDeleteTemplate(id: string) {
+  removeTemplate(id)
+  refreshTemplates()
+}
+
+/** 回放到调用面板：带上工具名与参数，由 mcp-tools 预填。 */
+function replay(tool: string, args: unknown) {
+  const query: Record<string, string> = { tool }
+  if (args && typeof args === 'object') query.args = JSON.stringify(args)
+  router.push({ path: '/mcp-tools', query })
+}
+
+async function loadAudit() {
+  await auditStore.fetchList({ page: 1, page_size: 20 }).catch(() => {
+    /* 错误已由拦截器提示 */
+  })
+}
+
+async function onCopySnippet() {
+  try {
+    await navigator.clipboard.writeText(snippet.value)
+    snippetCopied.value = true
+    setTimeout(() => (snippetCopied.value = false), 1500)
+  } catch {
+    message.error(t('mcp.copyFailed'))
+  }
+}
+
+onMounted(() => {
+  refreshTemplates()
+  loadAudit()
+})
+</script>
+
+<style scoped>
+.block {
+  margin-top: 12px;
+}
+
+.snippet-bar {
+  margin-top: 12px;
+}
+
+.snippet {
+  background: rgb(0 0 0 / 4%);
+  border-radius: 4px;
+  padding: 12px;
+  font-size: 12px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.args {
+  font-size: 12px;
+  word-break: break-all;
+}
+</style>

@@ -4,6 +4,13 @@ export interface JsonSchemaProperty {
   enum?: unknown[]
   default?: unknown
   items?: JsonSchemaProperty
+  /** 数值范围（§15 冻结 schema 里的 limit 等）。 */
+  minimum?: number
+  maximum?: number
+  /** 字符串格式，如 `date` / `date-time`。 */
+  format?: string
+  /** 嵌套对象属性（用于分组渲染）。 */
+  properties?: Record<string, JsonSchemaProperty>
 }
 
 export interface JsonSchema {
@@ -123,4 +130,41 @@ export interface PromptMessageBody {
 export interface PromptBody {
   description: string
   messages: PromptMessageBody[]
+}
+
+/** `POST /api/v1/mcp/sql/precheck` 响应（`docs/interfaces.md` §15.1）。 */
+export interface SqlPrecheckResult {
+  allowed: boolean
+  /** 被拒原因；`allowed === true` 时缺省。 */
+  reason?: string
+}
+
+/**
+ * `describe_table` 输出（§15.2 增补字段全部为可选，向后兼容旧数据）。
+ *
+ * SQLite 无列注释（`comment` 恒空）、`estimated_rows` 是估算值，界面须标注「估算」。
+ */
+export interface CatalogColumn {
+  name: string
+  data_type: string
+  nullable: boolean
+  default?: string | null
+  primary_key: boolean
+  comment?: string | null
+}
+
+export interface CatalogForeignKey {
+  name?: string | null
+  columns: string[]
+  referenced_table: string
+  referenced_columns: string[]
+}
+
+export interface CatalogTableSchema {
+  schema: string
+  name: string
+  columns: CatalogColumn[]
+  indexes?: Array<{ name?: string; columns?: string[]; unique?: boolean }>
+  foreign_keys?: CatalogForeignKey[]
+  estimated_rows?: number | null
 }

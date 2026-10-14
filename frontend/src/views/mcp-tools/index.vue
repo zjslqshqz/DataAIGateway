@@ -24,7 +24,7 @@
       </a-col>
 
       <a-col :span="16">
-        <ToolInvoker :tool="selected" @called="onCalled" />
+        <ToolInvoker :tool="selected" :prefill="prefill" @called="onCalled" />
         <a-divider>{{ $t('mcp.history') }}</a-divider>
         <a-timeline v-if="store.callHistory.length">
           <a-timeline-item v-for="h in store.callHistory" :key="h.id" :color="h.error ? 'red' : 'green'">
@@ -40,6 +40,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import PageContainer from '@/layout/PageContainer.vue'
 import ToolInvoker from './components/ToolInvoker/index.vue'
 import SchemaBrowser from './components/SchemaBrowser/index.vue'
@@ -47,9 +48,12 @@ import { useMcpStore } from '@/stores/mcp'
 import type { McpTool } from '@/types/mcp'
 import { datasourceOf } from '@/utils/mcpTools'
 
+const route = useRoute()
 const store = useMcpStore()
 const selected = ref<McpTool | null>(null)
 const activeGroups = ref<string[]>([])
+/** 审计回放 / 模板复现时预填的参数。 */
+const prefill = ref<Record<string, unknown> | null>(null)
 
 interface Group {
   key: string
@@ -84,11 +88,35 @@ function onCalled() {
 
 onMounted(async () => {
   await store.fetchTools()
+
+  // 审计回放 / 模板复现：?tool=<限定名>&args=<JSON>
+  const replayTool = typeof route.query.tool === 'string' ? route.query.tool : ''
+  if (replayTool) {
+    const found = store.tools.find((t) => t.name === replayTool)
+    if (found) {
+      const key = groupOf(found)
+      activeGroups.value = [key]
+      prefill.value = parseArgs(route.query.args)
+      selected.value = found
+      return
+    }
+  }
+
   if (groups.value.length) {
     activeGroups.value = [groups.value[0].key]
     selected.value = groups.value[0].tools[0] ?? null
   }
 })
+
+function parseArgs(raw: unknown): Record<string, unknown> | null {
+  if (typeof raw !== 'string' || !raw) return null
+  try {
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
 </script>
 
 <style scoped>
