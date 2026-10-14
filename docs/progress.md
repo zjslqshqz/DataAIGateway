@@ -66,6 +66,8 @@ config/   默认配置 default.yaml
 
 - 复合鉴权链：**JWT（HS256）→ API Key（SHA-256）→ OAuth2/JWKS**（带 TTL 缓存的 JWKS、按 `kid` 选 key、校验 `iss`/`aud`）。
 - RBAC 三角色：`admin`（全部）、`operator`（读写数据源、看审计）、`viewer`（只读）。
+- **权限判定单一来源**（interfaces v2 §11）：`platform-core::GrantStore::authorize(ctx, kind, target)`；gateway 的 `McpRouter` 与 admin 的所有 handler（统一走 `AdminState::authorize(ctx, Permission)`）调用同一处，不再各自读 `Role::can_*`。
+- **按租户的角色授权覆盖**：表 `role_grants`，`kind ∈ {datasource, tool, operation}`；`allow = false` 可收窄单点权限。`tool` 层同时作用于 `tools/list`（工具消失）与调用（403）。**未配置任何授权的租户行为与三角色矩阵完全一致**（穷举测试锁定）。
 - 登录 `admin/<密码>` 返回 JWT；口令用 **Argon2id** 哈希存储。
 - 鉴权后注入 `TenantContext`（tenant/role/datasource 白名单），所有工具调用按租户隔离。
 
@@ -94,6 +96,7 @@ config/   默认配置 default.yaml
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
 | GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
+| GET/PUT | `/api/v1/roles/{role}/grants` | 角色授权读写（admin；`PUT` 为整体替换，空数组=回到默认矩阵；`admin` 角色不可改写，返回 400） |
 | GET | `/api/v1/health` | 健康检查（由 platform-server 挂载） |
 
 ### 3.6 平台存储（platform-storage，PostgreSQL）
@@ -129,6 +132,7 @@ config/   默认配置 default.yaml
 | `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps` + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
+| `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
 基础设施：axios 封装（统一响应解包、401 清 token 跳登录、403 提示）、路由守卫（白名单 + 角色校验 + 刷新时拉 `userinfo`）、Pinia stores（user/datasource/mcp/app/audit）、中英文 i18n（`zh-CN`/`en-US`，可见文本全部走 `$t`）。
@@ -175,9 +179,10 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **201 passed / 0 failed / 3 ignored**（gateway 78、admin、storage、mcp、core 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
+| `cargo test --workspace` | ✅ **219 passed / 0 failed / 3 ignored**（gateway、admin、storage、mcp、core 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
+| 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
@@ -191,7 +196,8 @@ docker compose up -d          # 界面 http://<host>:8080
 1. **MCP 协议版本**：`rust-mcp-sdk` 2.0 实测仅支持草稿协议 `2026-07-28`（握手为 **`server/discover`**，没有 `initialize`），会拒绝已发布版本（2024-11-05 / 2025-06-18 等）。**因此使用 2025-06-18 的主流 MCP 客户端目前无法连接**。已确认不兼容旧版；如需兼容需换 SDK 或自研 JSON-RPC 端点。详见 `docs/interfaces.md §6.1`。
 2. **外部 MCP 目标无前端页面**：后端 API 已就绪，前端仅封装了 API 调用。
 3. **inline 明文凭证**：默认被服务端拒绝（合规要求）；目前没有「测试模式」开关；如需本地联调可加显式的 `PLATFORM_ALLOW_INLINE_CREDENTIALS`（默认关闭）。
-4. **前端 lint 为类型闸门**：`pnpm lint` 目前执行 `vue-tsc --noEmit`；**未引入 ESLint**（该环境对 24h 内发布的包有供应链策略，新增依赖需重写 lockfile）。用户/角色管理没有前端页面（仅有 CLI 与登录）。
+4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
+   用户管理仍**没有前端页面**（仅 CLI 与登录）；权限矩阵已有编辑页 `/roles`（见 §11）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
 7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。

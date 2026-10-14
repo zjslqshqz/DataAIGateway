@@ -1,0 +1,106 @@
+//! Role-grant handlers (`/api/v1/roles/{role}/grants`, interfaces v2 §11).
+//!
+//! Reading and writing grants is admin-only (`settings:manage`). A successful
+//! `PUT` refreshes the shared `GrantStore`, so the new rule applies to the very
+//! next request — including MCP tool calls, which read the same store.
+
+use std::collections::HashSet;
+use std::str::FromStr;
+
+use axum::extract::{Extension, Path, State};
+use axum::Json;
+use platform_core::{Permission, Role, TenantContext};
+
+use crate::dto::{GrantDto, RoleGrantsDto, RoleGrantsRequest};
+use crate::response::{ApiError, ApiResponse, ApiResult};
+use crate::state::AdminState;
+
+/// Reload the shared grant snapshot from storage.
+async fn refresh_grants(state: &AdminState) -> Result<(), ApiError> {
+    let table = state.role_grants.load_table().await?;
+    state.grants.replace(table);
+    Ok(())
+}
+
+fn parse_role(role: &str) -> Result<Role, ApiError> {
+    Role::from_str(role).map_err(|_| ApiError::bad_request(format!("unknown role: `{role}`")))
+}
+
+async fn grants_of(
+    state: &AdminState,
+    tenant_id: &str,
+    role: Role,
+) -> Result<Vec<GrantDto>, ApiError> {
+    let rows = state.role_grants.list_for_role(tenant_id, role).await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| GrantDto {
+            kind: row.kind,
+            target: row.target,
+            allow: row.allow,
+        })
+        .collect())
+}
+
+/// `GET /api/v1/roles/{role}/grants` — the grants stored for one role.
+pub async fn get_grants(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(role): Path<String>,
+) -> ApiResult<RoleGrantsDto> {
+    state.authorize(&ctx, Permission::SettingsManage)?;
+    let role = parse_role(&role)?;
+
+    Ok(Json(ApiResponse::ok(RoleGrantsDto {
+        role: role.as_str().to_string(),
+        grants: grants_of(&state, &ctx.tenant_id, role).await?,
+    })))
+}
+
+/// `PUT /api/v1/roles/{role}/grants` — replace every grant for one role.
+pub async fn put_grants(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(role): Path<String>,
+    Json(req): Json<RoleGrantsRequest>,
+) -> ApiResult<RoleGrantsDto> {
+    state.authorize(&ctx, Permission::SettingsManage)?;
+    let role = parse_role(&role)?;
+
+    // Narrowing admin could revoke `settings:manage` from the only role that can
+    // edit grants — an unrecoverable lockout with no UI path back.
+    if role == Role::Admin {
+        return Err(ApiError::bad_request(
+            "the `admin` role cannot be narrowed: revoking its grants could lock every administrator out",
+        ));
+    }
+
+    // A duplicate (kind, target) would violate the table's primary key; reject it
+    // as a client error instead of surfacing a 500.
+    let mut seen = HashSet::new();
+    for grant in &req.grants {
+        if !seen.insert((grant.kind.clone(), grant.target.clone())) {
+            return Err(ApiError::bad_request(format!(
+                "duplicate grant for {} `{}`",
+                grant.kind, grant.target
+            )));
+        }
+    }
+
+    let grants = req
+        .grants
+        .iter()
+        .map(GrantDto::to_grant)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    state
+        .role_grants
+        .replace_for_role(&ctx.tenant_id, role, &grants)
+        .await?;
+    refresh_grants(&state).await?;
+
+    Ok(Json(ApiResponse::ok(RoleGrantsDto {
+        role: role.as_str().to_string(),
+        grants: grants_of(&state, &ctx.tenant_id, role).await?,
+    })))
+}

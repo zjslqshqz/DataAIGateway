@@ -1,54 +1,17 @@
 //! Role-based access control (BE-08).
 //!
-//! [`Role`] itself lives in `platform-core` (the frozen permission matrix).
-//! This module layers a named [`Permission`] surface on top so admin handlers
-//! can express checks with a single enum instead of the individual
-//! `can_*` methods.
+//! The named [`Permission`] surface and the per-tenant grant store now live in
+//! `platform-core` (interfaces v2 §11), so the gateway can call the very same
+//! rule the admin API does. This module keeps the historical `platform-auth`
+//! paths working.
 
-pub use platform_core::Role;
+pub use platform_core::{Permission, Role};
 
-/// A single capability that an endpoint may require.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Permission {
-    /// Read data source configuration.
-    DatasourceRead,
-    /// Create / update / delete data sources.
-    DatasourceWrite,
-    /// Invoke MCP tools.
-    ToolCall,
-    /// Query the audit log.
-    AuditRead,
-    /// Manage platform settings.
-    SettingsManage,
-}
-
-impl Permission {
-    /// Whether `role` is granted this permission, per the §BE-08 matrix.
-    pub fn is_granted(self, role: Role) -> bool {
-        match self {
-            Permission::DatasourceRead => role.can_read_datasource(),
-            Permission::DatasourceWrite => role.can_write_datasource(),
-            Permission::ToolCall => role.can_call_tools(),
-            Permission::AuditRead => role.can_view_audit(),
-            Permission::SettingsManage => role.can_manage_settings(),
-        }
-    }
-}
-
-impl std::fmt::Display for Permission {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Permission::DatasourceRead => "datasource:read",
-            Permission::DatasourceWrite => "datasource:write",
-            Permission::ToolCall => "tool:call",
-            Permission::AuditRead => "audit:read",
-            Permission::SettingsManage => "settings:manage",
-        })
-    }
-}
-
-/// Enforce a permission, returning [`platform_core::PlatformError::Forbidden`]
-/// when the role is not allowed.
+/// Enforce a permission against the §BE-08 matrix, without grants.
+///
+/// Prefer `platform_core::GrantStore::authorize_operation`, which additionally
+/// honours per-tenant `role_grants`. This helper remains for callers that have a
+/// bare `Role` and no store.
 pub fn authorize(role: Role, permission: Permission) -> Result<(), platform_core::PlatformError> {
     if permission.is_granted(role) {
         Ok(())

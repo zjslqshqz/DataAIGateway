@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_core::{PlatformError, PolicyStore, TenantContext, ToolPolicy};
+use platform_core::{GrantKind, GrantStore, PlatformError, PolicyStore, TenantContext, ToolPolicy};
 use platform_datasource::DataSourceRegistry;
 use serde_json::{json, Value};
 
@@ -130,6 +130,7 @@ pub struct DatabaseTools {
     registry: Arc<DataSourceRegistry>,
     limits: Limits,
     policies: PolicyStore,
+    grants: GrantStore,
 }
 
 impl DatabaseTools {
@@ -138,6 +139,7 @@ impl DatabaseTools {
             registry,
             limits,
             policies: PolicyStore::new(),
+            grants: GrantStore::new(),
         }
     }
 
@@ -145,6 +147,13 @@ impl DatabaseTools {
     /// v1 constructor keeps its exact behaviour (no policy = no overrides).
     pub fn with_policies(mut self, policies: PolicyStore) -> Self {
         self.policies = policies;
+        self
+    }
+
+    /// Attach the shared authorization rule (interfaces v2 §11). Additive: with
+    /// no grants configured it falls back to the legacy role matrix.
+    pub fn with_grants(mut self, grants: GrantStore) -> Self {
+        self.grants = grants;
         self
     }
 
@@ -163,11 +172,14 @@ impl DatabaseTools {
         ids.sort();
         let mut tools = Vec::new();
         for id in ids {
-            if !ctx.allows_datasource(&id) {
+            if !self.grants.authorize(ctx, GrantKind::Datasource, &id) {
                 continue;
             }
             for base in BASE_TOOLS {
                 if !self.policies.is_enabled(&ctx.tenant_id, &id, base) {
+                    continue;
+                }
+                if !self.grants.authorize(ctx, GrantKind::Tool, base) {
                     continue;
                 }
                 tools.push(ToolSpec {
@@ -188,7 +200,14 @@ impl DatabaseTools {
         args: &Value,
     ) -> Result<Value, PlatformError> {
         let (datasource_id, base) = split_tool_name(tool_name)?;
-        if !ctx.allows_datasource(datasource_id) {
+        // §11: the data source layer and the tool layer both apply, through the
+        // one shared rule (which falls back to the legacy matrix when no grant is
+        // configured).
+        if !self
+            .grants
+            .authorize(ctx, GrantKind::Datasource, datasource_id)
+            || !self.grants.authorize(ctx, GrantKind::Tool, base)
+        {
             return Err(PlatformError::Forbidden);
         }
 
@@ -477,5 +496,37 @@ mod tests {
                 "`{base}` must accept a confirm flag for §10"
             );
         }
+    }
+
+    /// §11: a `tool` grant denies the call through the shared rule, even for a
+    /// caller that reaches `DatabaseTools` directly.
+    #[tokio::test]
+    async fn a_tool_grant_denies_the_direct_call() {
+        let mut table = platform_core::GrantTable::new();
+        table.insert(
+            "t1",
+            Role::Viewer,
+            platform_core::Grant::new(platform_core::GrantKind::Tool, "execute_query", false),
+        );
+        let grants = GrantStore::new();
+        grants.replace(table);
+
+        let tools = DatabaseTools::new(Arc::new(DataSourceRegistry::new()), Limits::default())
+            .with_grants(grants);
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        let err = tools
+            .call(&ctx, "prod-pg_execute_query", &json!({ "sql": "SELECT 1" }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.http_status(), 403);
+
+        // A neighbouring tool is unaffected — it gets past the gate and fails on
+        // the (empty) registry instead.
+        let err = tools
+            .call(&ctx, "prod-pg_list_tables", &json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
     }
 }

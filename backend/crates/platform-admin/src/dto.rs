@@ -5,10 +5,14 @@
 //! defined here only where the wire shape needs enrichment or a request body.
 
 use chrono::{DateTime, Utc};
-use platform_core::{DataSourceStatus, DatabaseType, HealthReport, ToolPolicy};
+use platform_core::{
+    DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, ToolPolicy,
+};
+use platform_mcp_server::BASE_TOOLS;
 use platform_storage::DataSourceRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::str::FromStr;
 
 use crate::response::ApiError;
 
@@ -399,9 +403,116 @@ impl ToolPolicyRequest {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Role grants (`docs/interfaces.md` §11)
+// ---------------------------------------------------------------------------
+
+/// One grant, in both the request body and the response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantDto {
+    /// `datasource` | `tool` | `operation`.
+    pub kind: String,
+    /// Data source id, bare tool name, or permission wire name.
+    pub target: String,
+    pub allow: bool,
+}
+
+impl GrantDto {
+    /// Validate and convert to the shared type.
+    ///
+    /// A bad `kind`, an unknown `operation` target or an unknown tool name is a
+    /// **400**: a typo must never be stored, because an operation typo would
+    /// silently fail closed and a tool typo would silently do nothing.
+    /// `datasource` targets are not existence-checked — a grant may legitimately
+    /// be written before the data source exists.
+    pub fn to_grant(&self) -> Result<Grant, ApiError> {
+        let kind = GrantKind::from_str(&self.kind)
+            .map_err(|_| ApiError::bad_request(format!("unknown grant kind: `{}`", self.kind)))?;
+
+        match kind {
+            GrantKind::Operation => {
+                Permission::from_str(&self.target).map_err(|_| {
+                    ApiError::bad_request(format!(
+                        "unknown operation `{}` (expected one of: {})",
+                        self.target,
+                        Permission::ALL
+                            .iter()
+                            .map(|p| p.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ))
+                })?;
+            }
+            GrantKind::Tool => {
+                if !BASE_TOOLS.contains(&self.target.as_str()) {
+                    return Err(ApiError::bad_request(format!(
+                        "unknown tool `{}` (expected one of: {})",
+                        self.target,
+                        BASE_TOOLS.join(", ")
+                    )));
+                }
+            }
+            GrantKind::Datasource => {}
+        }
+
+        Ok(Grant::new(kind, self.target.clone(), self.allow))
+    }
+}
+
+/// `PUT /api/v1/roles/{role}/grants` body — a **wholesale replacement** of that
+/// role's grants. An empty array clears them (behaviour returns to the §BE-08
+/// matrix).
+#[derive(Debug, Deserialize)]
+pub struct RoleGrantsRequest {
+    #[serde(default)]
+    pub grants: Vec<GrantDto>,
+}
+
+/// Response of `GET`/`PUT /api/v1/roles/{role}/grants`.
+#[derive(Debug, Serialize)]
+pub struct RoleGrantsDto {
+    pub role: String,
+    pub grants: Vec<GrantDto>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grant(kind: &str, target: &str) -> GrantDto {
+        GrantDto {
+            kind: kind.into(),
+            target: target.into(),
+            allow: true,
+        }
+    }
+
+    #[test]
+    fn well_formed_grants_convert() {
+        assert!(grant("datasource", "prod-pg").to_grant().is_ok());
+        assert!(grant("operation", "audit:read").to_grant().is_ok());
+        assert!(grant("tool", "execute_query").to_grant().is_ok());
+
+        let converted = grant("tool", "execute_query").to_grant().unwrap();
+        assert_eq!(converted.kind, GrantKind::Tool);
+        assert_eq!(converted.target, "execute_query");
+    }
+
+    #[test]
+    fn malformed_grants_are_rejected_as_client_errors() {
+        // Unknown kind.
+        assert!(grant("table", "x").to_grant().is_err());
+        // Unknown operation — would silently fail closed if stored.
+        assert!(grant("operation", "audit:write").to_grant().is_err());
+        // Unknown tool — would silently do nothing if stored.
+        assert!(grant("tool", "drop_table").to_grant().is_err());
+    }
+
+    #[test]
+    fn unknown_datasource_targets_are_allowed_forward_compatibility() {
+        // A grant may legitimately be written before the data source exists.
+        assert!(grant("datasource", "not-created-yet").to_grant().is_ok());
+    }
 
     #[test]
     fn paging_is_clamped() {

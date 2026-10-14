@@ -7,12 +7,11 @@
 
 use axum::extract::{Extension, State};
 use axum::Json;
-use platform_core::TenantContext;
+use platform_core::{Permission, TenantContext};
 use platform_storage::is_managed_key;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-use super::authorize;
 use crate::dto::SettingsUpdateRequest;
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
@@ -22,7 +21,7 @@ pub async fn get(
     State(state): State<AdminState>,
     Extension(ctx): Extension<TenantContext>,
 ) -> ApiResult<BTreeMap<String, Value>> {
-    authorize(ctx.role.can_manage_settings())?;
+    state.authorize(&ctx, Permission::SettingsManage)?;
     Ok(Json(ApiResponse::ok(
         state.settings.get_all(&ctx.tenant_id).await?,
     )))
@@ -35,7 +34,7 @@ pub async fn update(
     Extension(ctx): Extension<TenantContext>,
     Json(req): Json<SettingsUpdateRequest>,
 ) -> ApiResult<BTreeMap<String, Value>> {
-    authorize(ctx.role.can_manage_settings())?;
+    state.authorize(&ctx, Permission::SettingsManage)?;
 
     for key in req.settings.keys() {
         if !is_managed_key(key) {

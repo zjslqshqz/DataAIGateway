@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod error;
+pub mod grants;
 pub mod hot_reload;
 pub mod policy;
 pub mod types;
@@ -14,6 +15,7 @@ pub use config::{
     RateLimitConfig, ServerConfig, StatsConfig,
 };
 pub use error::PlatformError;
+pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};
 pub use hot_reload::HotReloadConfig;
 pub use policy::{PolicyStore, PolicyTable, ToolPolicy};
 pub use types::{

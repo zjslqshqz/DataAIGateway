@@ -4,10 +4,9 @@ use axum::extract::{Extension, Query, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use platform_core::TenantContext;
+use platform_core::{Permission, TenantContext};
 use platform_storage::{AuditLog, AuditQuery};
 
-use super::authorize;
 use crate::csv::render_audit_csv;
 use crate::dto::{normalize_paging, AuditQueryParams};
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
@@ -22,7 +21,7 @@ pub async fn query(
     Extension(ctx): Extension<TenantContext>,
     Query(params): Query<AuditQueryParams>,
 ) -> ApiResult<PageResult<AuditLog>> {
-    authorize(ctx.role.can_view_audit())?;
+    state.authorize(&ctx, Permission::AuditRead)?;
     let (page, page_size, offset) = normalize_paging(params.page, params.page_size);
 
     let filter = build_filter(&ctx, &params, i64::from(page_size), offset);
@@ -43,7 +42,7 @@ pub async fn export(
     Extension(ctx): Extension<TenantContext>,
     Query(params): Query<AuditQueryParams>,
 ) -> Result<Response, ApiError> {
-    authorize(ctx.role.can_view_audit())?;
+    state.authorize(&ctx, Permission::AuditRead)?;
 
     let filter = build_filter(&ctx, &params, EXPORT_LIMIT, 0);
     let result = state.audit.query(&filter).await?;

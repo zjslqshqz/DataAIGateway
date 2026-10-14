@@ -1,18 +1,13 @@
 //! HTTP handlers for the admin REST API, grouped by resource.
+//!
+//! Every handler enforces its permission through
+//! [`AdminState::authorize`](crate::state::AdminState::authorize), which delegates
+//! to the shared `platform_core::GrantStore` — the same rule the gateway calls
+//! (`docs/interfaces.md` §11). Do **not** read `Role::can_*` directly here.
 
 pub mod audit;
 pub mod auth;
 pub mod datasource;
 pub mod mcp;
+pub mod roles;
 pub mod settings;
-
-use platform_core::PlatformError;
-
-/// RBAC guard: turn a failed permission check into `403 Forbidden`.
-pub fn authorize(permitted: bool) -> Result<(), PlatformError> {
-    if permitted {
-        Ok(())
-    } else {
-        Err(PlatformError::Forbidden)
-    }
-}

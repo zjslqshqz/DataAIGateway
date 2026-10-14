@@ -21,7 +21,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use platform_core::{PlatformError, TenantContext};
+use platform_core::{GrantKind, GrantStore, PlatformError, TenantContext};
 
 use crate::error::GatewayError;
 use crate::middleware::governance::ToolGovernor;
@@ -142,11 +142,16 @@ pub trait ToolBackend: Send + Sync {
 /// An optional [`ToolGovernor`] adds rate limiting and auditing to every
 /// dispatched call; both entry points (admin API and MCP transports) funnel
 /// through [`McpRouter::dispatch`], so this is the one place those apply.
+///
+/// [`GrantStore`] is the **single** authorization rule (§11) shared with the
+/// admin API. Without grants configured it falls back to the legacy role matrix,
+/// so an unattended deployment behaves exactly as before.
 #[derive(Clone, Default)]
 pub struct McpRouter {
     declared_targets: Vec<String>,
     backends: Vec<Arc<dyn ToolBackend>>,
     governor: Option<Arc<ToolGovernor>>,
+    grants: GrantStore,
 }
 
 impl std::fmt::Debug for McpRouter {
@@ -165,6 +170,7 @@ impl McpRouter {
             declared_targets: normalize(declared_targets),
             backends: Vec::new(),
             governor: None,
+            grants: GrantStore::new(),
         }
     }
 
@@ -175,7 +181,15 @@ impl McpRouter {
             declared_targets: normalize(declared_targets),
             backends: vec![backend],
             governor: None,
+            grants: GrantStore::new(),
         }
+    }
+
+    /// Share the authorization rule with the admin API (§11). Attach the *same*
+    /// store instance so a grant change applies to both surfaces at once.
+    pub fn with_grants(mut self, grants: GrantStore) -> Self {
+        self.grants = grants;
+        self
     }
 
     /// Attach rate limiting + auditing. Without one, calls are neither limited
@@ -226,28 +240,44 @@ impl McpRouter {
 
     /// Resolve and authorize a tool call for `ctx`.
     ///
-    /// A call is rejected with [`GatewayError::Forbidden`] when it targets a
-    /// target the caller cannot see. Bare names are always allowed — there is no
-    /// prefix to scope them.
+    /// Both grant layers apply (§11): the `datasource` layer scopes the target,
+    /// the `tool` layer scopes the bare tool name. With no grants configured the
+    /// store falls back to the legacy rules, so nothing changes for a deployment
+    /// that has never written a grant.
     pub fn authorize(
         &self,
         tool_name: &str,
         ctx: &TenantContext,
     ) -> Result<QualifiedTool, GatewayError> {
         let qualified = self.resolve(tool_name);
-        if let Some(target) = &qualified.target {
-            if !ctx.allows_datasource(target) {
-                return Err(GatewayError::Forbidden);
-            }
+        if !self.descriptor_allowed(&qualified, ctx) {
+            return Err(GatewayError::Forbidden);
         }
         Ok(qualified)
     }
 
+    /// Whether `qualified` passes both grant layers for `ctx`.
+    fn descriptor_allowed(&self, qualified: &QualifiedTool, ctx: &TenantContext) -> bool {
+        if let Some(target) = &qualified.target {
+            if !self.grants.authorize(ctx, GrantKind::Datasource, target) {
+                return false;
+            }
+        }
+        self.grants.authorize(ctx, GrantKind::Tool, &qualified.tool)
+    }
+
     /// Merged tools visible to `ctx` across every backend.
+    ///
+    /// Descriptors the caller may not reach — by data source or by tool — are
+    /// filtered out here, so a denied tool never shows up in `tools/list`.
     pub fn list_tools(&self, ctx: &TenantContext) -> Vec<ToolDescriptor> {
+        let targets = self.targets();
         self.backends
             .iter()
             .flat_map(|backend| backend.list_tools(ctx))
+            .filter(|descriptor| {
+                self.descriptor_allowed(&resolve_tool_name(&descriptor.name, &targets), ctx)
+            })
             .collect()
     }
 
@@ -601,6 +631,89 @@ rate_limit:
                 .await
                 .unwrap();
         }
+    }
+
+    /// A store denying `list_tables` (tool layer) for viewers in `t1`.
+    fn tool_layer_grants() -> GrantStore {
+        let mut table = platform_core::GrantTable::new();
+        table.insert(
+            "t1",
+            Role::Viewer,
+            platform_core::Grant::new(platform_core::GrantKind::Tool, "list_tables", false),
+        );
+        let store = GrantStore::new();
+        store.replace(table);
+        store
+    }
+
+    #[test]
+    fn a_tool_grant_hides_the_tool_from_the_list() {
+        let router = McpRouter::with_backend(
+            vec![],
+            backend(
+                &["prod-pg"],
+                &["prod-pg_list_tables", "prod-pg_describe_table"],
+            ),
+        )
+        .with_grants(tool_layer_grants());
+        let viewer = TenantContext::new("t1", Role::Viewer);
+
+        let names: Vec<String> = router
+            .list_tools(&viewer)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, vec!["prod-pg_describe_table"]);
+
+        // Denied at both entry points, through the one shared rule.
+        assert!(matches!(
+            router.authorize("prod-pg_list_tables", &viewer),
+            Err(GatewayError::Forbidden)
+        ));
+        assert!(router.authorize("prod-pg_describe_table", &viewer).is_ok());
+    }
+
+    #[test]
+    fn a_datasource_grant_hides_every_tool_of_that_source() {
+        let mut table = platform_core::GrantTable::new();
+        table.insert(
+            "t1",
+            Role::Viewer,
+            platform_core::Grant::new(platform_core::GrantKind::Datasource, "mysql-main", false),
+        );
+        let store = GrantStore::new();
+        store.replace(table);
+
+        let router = McpRouter::with_backend(
+            vec![],
+            backend(
+                &["prod-pg", "mysql-main"],
+                &["prod-pg_list_tables", "mysql-main_list_tables"],
+            ),
+        )
+        .with_grants(store);
+        let viewer = TenantContext::new("t1", Role::Viewer);
+
+        let names: Vec<String> = router
+            .list_tools(&viewer)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        // `prod-pg` keeps its tools; `mysql-main` is denied wholesale.
+        assert_eq!(names, vec!["prod-pg_list_tables"]);
+        assert!(matches!(
+            router.authorize("mysql-main_list_tables", &viewer),
+            Err(GatewayError::Forbidden)
+        ));
+    }
+
+    #[test]
+    fn without_grants_both_layers_fall_back_to_the_role_matrix() {
+        let router =
+            McpRouter::with_backend(vec![], backend(&["prod-pg"], &["prod-pg_list_tables"]));
+        let viewer = TenantContext::new("t1", Role::Viewer);
+        assert_eq!(router.list_tools(&viewer).len(), 1);
+        assert!(router.authorize("prod-pg_list_tables", &viewer).is_ok());
     }
 
     #[tokio::test]

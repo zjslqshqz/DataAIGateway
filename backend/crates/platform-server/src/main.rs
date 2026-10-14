@@ -21,7 +21,7 @@ use axum::{Json, Router};
 use clap::Parser;
 use platform_admin::{build_router, AdminState, ApiResponse, StorageAuditSink};
 use platform_auth::{hash_password, AuthService};
-use platform_core::{DataSourceStatus, HotReloadConfig, PolicyStore, Role};
+use platform_core::{DataSourceStatus, GrantStore, HotReloadConfig, PolicyStore, Role};
 use platform_datasource::{
     CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
 };
@@ -116,6 +116,17 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => warn!(error = %e, "could not load tool policies; tools keep their defaults"),
     }
 
+    // --- role grants (interfaces v2 §11) ---------------------------------
+    // One shared store: the admin API and the gateway read the very same rule.
+    let grants = GrantStore::new();
+    match storage.role_grants().load_table().await {
+        Ok(table) => {
+            grants.replace(table);
+            info!(count = grants.configured(), "role grants loaded");
+        }
+        Err(e) => warn!(error = %e, "could not load role grants; the role matrix applies"),
+    }
+
     let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(
         DatabaseTools::new(
             registry.clone(),
@@ -125,7 +136,8 @@ async fn main() -> anyhow::Result<()> {
                 timeout_secs: cfg.mcp.query_timeout_secs,
             },
         )
-        .with_policies(policies.clone()),
+        .with_policies(policies.clone())
+        .with_grants(grants.clone()),
     ));
     // Rate limiting + auditing apply to every dispatched call on both surfaces
     // (admin API and MCP transports). The governor reads `rate_limit.*` and
@@ -136,7 +148,11 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(StorageAuditSink::new(storage.audit())),
         policies.clone(),
     ));
-    let mcp = Arc::new(McpRouter::with_backend(registry.ids(), backend).with_governor(governor));
+    let mcp = Arc::new(
+        McpRouter::with_backend(registry.ids(), backend)
+            .with_governor(governor)
+            .with_grants(grants.clone()),
+    );
 
     // --- admin API ------------------------------------------------------
     let state = AdminState::new(
@@ -153,6 +169,8 @@ async fn main() -> anyhow::Result<()> {
         hot.clone(),
         storage.tool_policies(),
         policies,
+        storage.role_grants(),
+        grants,
         DEFAULT_TENANT,
     );
 

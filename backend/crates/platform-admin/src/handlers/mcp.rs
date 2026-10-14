@@ -7,14 +7,13 @@
 
 use axum::extract::{Extension, Path, State};
 use axum::Json;
-use platform_core::{PlatformError, TenantContext};
+use platform_core::{Permission, PlatformError, TenantContext};
 use platform_gateway::resolve_tool_name;
 use platform_mcp_server::BASE_TOOLS;
 use platform_storage::{DataSourceFilter, ExternalTarget, NewExternalTarget, NewToolPolicy};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::authorize;
 use crate::dto::{
     ExternalTargetRequest, ToolCallRequest, ToolDescriptorDto, ToolPolicyDto, ToolPolicyRequest,
 };
@@ -27,7 +26,7 @@ pub async fn list_tools(
     State(state): State<AdminState>,
     Extension(ctx): Extension<TenantContext>,
 ) -> ApiResult<Vec<ToolDescriptorDto>> {
-    authorize(ctx.role.can_call_tools())?;
+    state.authorize(&ctx, Permission::ToolCall)?;
 
     let tools = state
         .mcp
@@ -53,7 +52,7 @@ pub async fn call_tool(
     Path(name): Path<String>,
     Json(req): Json<ToolCallRequest>,
 ) -> ApiResult<Value> {
-    authorize(ctx.role.can_call_tools())?;
+    state.authorize(&ctx, Permission::ToolCall)?;
 
     let result = state.mcp.dispatch(&name, req.arguments, &ctx).await?;
     Ok(Json(ApiResponse::ok(result)))
@@ -64,7 +63,7 @@ pub async fn list_external(
     State(state): State<AdminState>,
     Extension(ctx): Extension<TenantContext>,
 ) -> ApiResult<Vec<ExternalTarget>> {
-    authorize(ctx.role.can_read_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceRead)?;
     Ok(Json(ApiResponse::ok(
         state.external.list_by_tenant(&ctx.tenant_id).await?,
     )))
@@ -76,7 +75,7 @@ pub async fn create_external(
     Extension(ctx): Extension<TenantContext>,
     Json(req): Json<ExternalTargetRequest>,
 ) -> ApiResult<ExternalTarget> {
-    authorize(ctx.role.can_write_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceWrite)?;
 
     let id = Uuid::new_v4().to_string();
     let target = NewExternalTarget {
@@ -104,7 +103,7 @@ pub async fn delete_external(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<()> {
-    authorize(ctx.role.can_write_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceWrite)?;
 
     match state.external.get(&id).await? {
         Some(target) if target.tenant_id == ctx.tenant_id => {}
@@ -165,7 +164,7 @@ pub async fn get_tool_policy(
     Extension(ctx): Extension<TenantContext>,
     Path(name): Path<String>,
 ) -> ApiResult<ToolPolicyDto> {
-    authorize(ctx.role.can_read_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceRead)?;
     let (datasource_id, tool) = resolve_qualified(&state, &ctx, &name).await?;
 
     let policy = state
@@ -188,7 +187,7 @@ pub async fn put_tool_policy(
     Path(name): Path<String>,
     Json(req): Json<ToolPolicyRequest>,
 ) -> ApiResult<ToolPolicyDto> {
-    authorize(ctx.role.can_manage_settings())?;
+    state.authorize(&ctx, Permission::SettingsManage)?;
     req.validate()?;
     let (datasource_id, tool) = resolve_qualified(&state, &ctx, &name).await?;
 

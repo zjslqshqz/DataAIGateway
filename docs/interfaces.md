@@ -236,6 +236,32 @@ impl DatabaseTools {
 - `GET /api/v1/roles/{role}/grants`、`PUT /api/v1/roles/{role}/grants`
 - **判定单一来源**：由 `platform-core` 提供 `authorize(ctx, kind, target) -> bool`，**gateway 与 admin 必须都调用它**，禁止各自实现（上一轮的重复实现问题不得重演）。
 
+### 11.1 补充约定（2026-10-14 实现时冻结，补齐 §11 未明确项）
+
+- **唯一键**：`(tenant_id, role, kind, target)`。存在记录即以其 `allow` 为准，因此 `allow = false` 可用于**收窄**某角色在某一点的权限。
+- **`PUT` 语义**：整体替换该 `role` 在调用者租户下的**全部**授权（单事务先删后插）。请求体：
+  ```json
+  { "grants": [ { "kind": "datasource", "target": "prod-pg", "allow": true },
+                { "kind": "operation",  "target": "audit:read", "allow": false } ] }
+  ```
+  空数组即清空，行为回到默认矩阵。
+- **`operation` 的 target 词表**（与 `Permission` 的 `Display` 一致，共 5 个）：
+  `datasource:read`、`datasource:write`、`tool:call`、`audit:read`、`settings:manage`。
+- **`tool` 的 target**：**裸工具名**（`execute_query` 等 6 个之一），跨数据源生效。`datasource` 与 `tool` 是两层正交的判定。
+- **判定入口**：`platform-core` 的 `GrantStore::authorize(ctx, kind, target) -> bool`；并额外提供 `authorize_operation(ctx, Permission)` 以便 handler 用枚举表达。
+- **回退语义（保证向后兼容）**——`(tenant, role, kind, target)` 无显式记录时按既有矩阵回退：
+  | kind | 无记录时的结果 |
+  |---|---|
+  | `datasource` | `ctx.allows_datasource(target)`（admin / 空白名单 / 显式清单） |
+  | `tool` | `role.can_call_tools()` |
+  | `operation` | `Permission::is_granted(role)`（即 §BE-08 矩阵） |
+  
+  ⇒ **未配置任何授权的租户，行为与实现前完全一致**（有专门的穷举测试锁住这一点）。
+- **admin 自身不可被改写**：`PUT /api/v1/roles/admin/grants` 返回 **400**。否则一旦把 `settings:manage` 从 admin 摘掉，将没有任何界面能改回来（自锁死）。如需放开需另配恢复通道。
+- **端点权限**：`GET`/`PUT` 均需 `settings:manage`（admin）。
+- 授权表**启动时加载进内存**（`GrantStore`，ArcSwap），`PUT` 成功后即时刷新，请求路径不查库。
+- `Permission` 由 `platform-auth` 迁至 `platform-core`（`platform-auth` 继续 re-export，路径不变）；原先无人调用的 `platform_auth::authorize(role, permission)` 保留为薄封装。
+
 ## 12. resources / prompts（P1，D3 决策：都做）
 
 管理 API：

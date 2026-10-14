@@ -58,6 +58,10 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/settings",
             get(handlers::settings::get).put(handlers::settings::update),
         )
+        .route(
+            "/api/v1/roles/{role}/grants",
+            get(handlers::roles::get_grants).put(handlers::roles::put_grants),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     public.merge(protected).with_state(state)
@@ -87,4 +91,6 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/audit/logs/export"),
     ("GET", "/api/v1/settings"),
     ("PUT", "/api/v1/settings"),
+    ("GET", "/api/v1/roles/{role}/grants"),
+    ("PUT", "/api/v1/roles/{role}/grants"),
 ];

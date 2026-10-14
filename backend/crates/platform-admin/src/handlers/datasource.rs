@@ -8,7 +8,7 @@
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use chrono::Utc;
-use platform_core::{DataSourceStatus, HealthReport, PlatformError, TenantContext};
+use platform_core::{DataSourceStatus, HealthReport, Permission, PlatformError, TenantContext};
 use platform_datasource::{
     parse_credential_ref, CredentialCipher, CredentialRef, DataSourceRegistry, DataSourceSpec,
     PoolConfig,
@@ -18,7 +18,6 @@ use serde_json::json;
 use tracing::warn;
 use uuid::Uuid;
 
-use super::authorize;
 use crate::dto::{
     normalize_paging, DataSourceDto, DataSourceListQuery, DataSourceTestRequest,
     DataSourceUpsertRequest, StatusPatchRequest,
@@ -34,7 +33,7 @@ pub async fn list(
     Extension(ctx): Extension<TenantContext>,
     Query(q): Query<DataSourceListQuery>,
 ) -> ApiResult<PageResult<DataSourceDto>> {
-    authorize(ctx.role.can_read_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceRead)?;
 
     let filter = DataSourceFilter {
         db_type: q.db_type,
@@ -71,7 +70,7 @@ pub async fn create(
     Extension(ctx): Extension<TenantContext>,
     Json(req): Json<DataSourceUpsertRequest>,
 ) -> ApiResult<DataSourceDto> {
-    authorize(ctx.role.can_write_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref()?;
 
     // `save` is an upsert keyed on `id`: refuse to clobber a row owned by another
@@ -96,7 +95,7 @@ pub async fn get(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<DataSourceDto> {
-    authorize(ctx.role.can_read_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceRead)?;
     tenant_record(&state, &ctx, &id).await?;
     Ok(Json(ApiResponse::ok(load_dto(&state, &id).await?)))
 }
@@ -108,7 +107,7 @@ pub async fn update(
     Path(id): Path<String>,
     Json(req): Json<DataSourceUpsertRequest>,
 ) -> ApiResult<DataSourceDto> {
-    authorize(ctx.role.can_write_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref()?;
     if req.id != id {
         return Err(ApiError::bad_request("path id does not match body id"));
@@ -131,7 +130,7 @@ pub async fn delete(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<()> {
-    authorize(ctx.role.can_write_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceWrite)?;
     tenant_record(&state, &ctx, &id).await?;
     if !state.datasources.delete(&id).await? {
         return Err(PlatformError::DataSourceNotFound(id).into());
@@ -147,7 +146,7 @@ pub async fn set_status(
     Path(id): Path<String>,
     Json(req): Json<StatusPatchRequest>,
 ) -> ApiResult<DataSourceDto> {
-    authorize(ctx.role.can_write_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceWrite)?;
     let record = tenant_record(&state, &ctx, &id).await?;
     if !state.datasources.set_status(&id, req.status).await? {
         return Err(PlatformError::DataSourceNotFound(id).into());
@@ -169,7 +168,7 @@ pub async fn test(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<HealthReport> {
-    authorize(ctx.role.can_read_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceRead)?;
     let record = tenant_record(&state, &ctx, &id).await?;
     let timeout = state.hot.current().mcp.query_timeout_secs;
 
@@ -200,7 +199,7 @@ pub async fn test_unsaved(
     Extension(ctx): Extension<TenantContext>,
     Json(req): Json<DataSourceTestRequest>,
 ) -> ApiResult<HealthReport> {
-    authorize(ctx.role.can_read_datasource())?;
+    state.authorize(&ctx, Permission::DatasourceRead)?;
 
     let id = req.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
     let timeout = state.hot.current().mcp.query_timeout_secs;

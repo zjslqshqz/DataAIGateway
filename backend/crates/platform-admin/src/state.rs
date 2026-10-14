@@ -7,11 +7,14 @@ use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::Response;
 use platform_auth::AuthService;
-use platform_core::{HotReloadConfig, PlatformError, PolicyStore};
+use platform_core::{
+    GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, TenantContext,
+};
 use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
 use platform_gateway::McpRouter;
 use platform_storage::{
-    AuditRepo, DataSourceRepo, ExternalTargetRepo, SettingsRepo, ToolPolicyRepo, UserRepo,
+    AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo, ToolPolicyRepo,
+    UserRepo,
 };
 
 use crate::response::ApiError;
@@ -40,6 +43,10 @@ pub struct AdminState {
     /// The live policy snapshot the router and this API both read, so a `PUT`
     /// takes effect on the very next tool call.
     pub policies: PolicyStore,
+    /// Persisted role grants (interfaces v2 §11).
+    pub role_grants: RoleGrantRepo,
+    /// **The** authorization rule (§11) — shared with `platform-gateway`.
+    pub grants: GrantStore,
     /// Tenant the login endpoint resolves usernames against when the request
     /// does not name one (`docs/interfaces.md` §4).
     pub default_tenant: String,
@@ -61,6 +68,8 @@ impl AdminState {
         hot: HotReloadConfig,
         tool_policies: ToolPolicyRepo,
         policies: PolicyStore,
+        role_grants: RoleGrantRepo,
+        grants: GrantStore,
         default_tenant: impl Into<String>,
     ) -> Self {
         Self {
@@ -77,7 +86,25 @@ impl AdminState {
             hot,
             tool_policies,
             policies,
+            role_grants,
+            grants,
             default_tenant: default_tenant.into(),
+        }
+    }
+
+    /// Enforce a permission through the shared grant store (§11).
+    ///
+    /// Handlers must call this instead of reading `Role::can_*` directly, so the
+    /// gateway and the admin API can never disagree about who may do what.
+    pub fn authorize(
+        &self,
+        ctx: &TenantContext,
+        permission: Permission,
+    ) -> Result<(), PlatformError> {
+        if self.grants.authorize_operation(ctx, permission) {
+            Ok(())
+        } else {
+            Err(PlatformError::Forbidden)
         }
     }
 }

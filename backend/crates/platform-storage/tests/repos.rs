@@ -9,12 +9,15 @@
 //!   cargo test -p platform-storage
 //! ```
 
-use platform_core::{DataSourceStatus, DatabaseType, PlatformError, Role, ToolPolicy};
+use platform_core::{
+    DataSourceStatus, DatabaseType, Grant, GrantKind, GrantStore, Permission, PlatformError, Role,
+    TenantContext, ToolPolicy,
+};
 use platform_storage::{
     migrator, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord,
     DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
-    NewExternalTarget, NewTenant, NewToolPolicy, NewUser, SettingsRepo, TenantRepo, ToolPolicyRepo,
-    UserRepo,
+    NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo, TenantRepo,
+    ToolPolicyRepo, UserRepo,
 };
 use sqlx::PgPool;
 
@@ -409,4 +412,82 @@ async fn tool_policy_upsert_scope_and_load_table() {
     assert!(store.is_enabled(&tenant.id, "prod-pg", "execute_query"));
     // Unconfigured tools stay enabled too.
     assert!(store.is_enabled(&tenant.id, "prod-pg", "list_tables"));
+}
+
+#[tokio::test]
+async fn role_grants_replace_load_and_enforce() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "grant-tenant"))
+        .await
+        .unwrap();
+    let repo = RoleGrantRepo::new(pool);
+
+    // Nothing configured for this fresh tenant + role.
+    assert!(repo
+        .list_for_role(&tenant.id, Role::Viewer)
+        .await
+        .unwrap()
+        .is_empty());
+
+    repo.replace_for_role(
+        &tenant.id,
+        Role::Viewer,
+        &[
+            Grant::new(GrantKind::Operation, "settings:manage", true),
+            Grant::new(GrantKind::Tool, "execute_query", false),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        repo.list_for_role(&tenant.id, Role::Viewer)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // `PUT` is a wholesale replacement, not a merge.
+    repo.replace_for_role(
+        &tenant.id,
+        Role::Viewer,
+        &[Grant::new(GrantKind::Datasource, "prod-pg", false)],
+    )
+    .await
+    .unwrap();
+    let rows = repo.list_for_role(&tenant.id, Role::Viewer).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "datasource");
+    assert_eq!(rows[0].target, "prod-pg");
+    assert!(!rows[0].allow);
+
+    // Writing one role leaves the others alone.
+    assert!(repo
+        .list_for_role(&tenant.id, Role::Operator)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // The persisted rows drive the shared authorization rule.
+    let store = GrantStore::new();
+    store.replace(repo.load_table().await.unwrap());
+    let viewer = TenantContext::new(&tenant.id, Role::Viewer);
+    assert!(!store.authorize(&viewer, GrantKind::Datasource, "prod-pg"));
+    // An unconfigured cell still follows the matrix.
+    assert!(store.authorize_operation(&viewer, Permission::ToolCall));
+    assert!(!store.authorize_operation(&viewer, Permission::SettingsManage));
+
+    // Clearing the grants restores pure matrix behaviour.
+    repo.replace_for_role(&tenant.id, Role::Viewer, &[])
+        .await
+        .unwrap();
+    assert!(repo
+        .list_for_role(&tenant.id, Role::Viewer)
+        .await
+        .unwrap()
+        .is_empty());
+    let store = GrantStore::new();
+    store.replace(repo.load_table().await.unwrap());
+    assert!(store.authorize(&viewer, GrantKind::Datasource, "prod-pg"));
 }
