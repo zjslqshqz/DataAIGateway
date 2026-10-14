@@ -5,13 +5,17 @@
 
 pub mod adapter;
 pub mod credential;
+pub mod crypto;
 pub mod registry;
 pub mod spec;
 
 pub use adapter::DatabaseAdapter;
 pub use credential::{
-    parse_credential_ref, CompositeResolver, CredentialRef, CredentialResolver, EnvResolver,
-    K8sSecretResolver, VaultResolver,
+    parse_credential_ref, CompositeResolver, CredentialRef, CredentialResolver, EncryptedResolver,
+    EnvResolver, K8sSecretResolver, VaultResolver,
+};
+pub use crypto::{
+    parse_master_key, CredentialCipher, MasterKey, DEFAULT_KEY_VERSION, MASTER_KEY_ENV,
 };
 pub use registry::{DataSourceHandle, DataSourceRegistry};
 pub use spec::{DataSourceSpec, PoolConfig};

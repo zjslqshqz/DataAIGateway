@@ -6,19 +6,20 @@
     @close="close"
   >
     <a-form ref="formRef" layout="vertical" :model="form">
+      <a-divider orientation="left">{{ $t('datasource.sectionBasic') }}</a-divider>
       <a-form-item
         :label="$t('datasource.id')"
         name="id"
         :rules="[{ required: true, message: $t('datasource.idRequired') }]"
       >
-        <a-input v-model:value="form.id" :disabled="!!editing" />
+        <a-input v-model:value="form.id" data-testid="ds-id" :disabled="!!editing" />
       </a-form-item>
       <a-form-item
         :label="$t('datasource.name')"
         name="name"
         :rules="[{ required: true, message: $t('datasource.nameRequired') }]"
       >
-        <a-input v-model:value="form.name" />
+        <a-input v-model:value="form.name" data-testid="ds-name" />
       </a-form-item>
       <a-form-item :label="$t('datasource.type')" name="db_type">
         <a-select v-model:value="form.db_type">
@@ -26,72 +27,94 @@
         </a-select>
       </a-form-item>
 
+      <a-divider orientation="left">{{ $t('datasource.sectionConnection') }}</a-divider>
       <template v-if="form.db_type !== 'sqlite'">
         <a-row :gutter="12">
           <a-col :span="16">
             <a-form-item :label="$t('datasource.host')" name="host">
-              <a-input v-model:value="form.host" />
+              <a-input v-model:value="form.host" data-testid="ds-host" />
             </a-form-item>
           </a-col>
           <a-col :span="8">
             <a-form-item :label="$t('datasource.port')" name="port">
-              <a-input-number v-model:value="form.port" :min="1" :max="65535" style="width: 100%" />
+              <a-input-number
+                v-model:value="form.port"
+                data-testid="ds-port"
+                :min="1"
+                :max="65535"
+                style="width: 100%"
+              />
             </a-form-item>
           </a-col>
         </a-row>
       </template>
       <a-form-item :label="$t('datasource.database')" name="database">
-        <a-input v-model:value="form.database" />
+        <a-input v-model:value="form.database" data-testid="ds-database" />
       </a-form-item>
       <a-form-item v-if="form.db_type !== 'sqlite'" :label="$t('datasource.username')" name="username">
-        <a-input v-model:value="form.username" />
+        <a-input v-model:value="form.username" data-testid="ds-username" />
       </a-form-item>
 
-      <a-divider orientation="left">{{ $t('datasource.credential') }}</a-divider>
-      <a-form-item :label="$t('datasource.credentialType')">
-        <a-select v-model:value="form.credential_ref.type">
-          <a-select-option value="env">{{ $t('datasource.credentialEnv') }}</a-select-option>
-          <a-select-option value="vault">Vault</a-select-option>
-          <a-select-option value="k8s">Kubernetes Secret</a-select-option>
-          <a-select-option value="inline">{{ $t('datasource.credentialInline') }}</a-select-option>
-        </a-select>
-      </a-form-item>
+      <a-divider orientation="left">{{ $t('datasource.sectionCredential') }}</a-divider>
+      <!-- 默认「账号 + 密码」：明文仅入站，服务端加密落库（v2 §9.3 / D1） -->
       <a-form-item
-        v-if="form.credential_ref.type === 'env'"
-        :label="$t('datasource.credentialEnv')"
-        name="credentialEnvVar"
-        :rules="[
-          { required: true, message: $t('datasource.credentialEnvRequired') },
-          { validator: envVarValidator },
-        ]"
+        v-if="mode === 'password'"
+        :label="$t('datasource.password')"
+        :help="hasStoredPassword ? $t('datasource.passwordKeepHint') : undefined"
       >
-        <a-input v-model:value="form.credential_ref.var" placeholder="PROD_PG_PASSWORD" />
+        <a-input-password
+          v-model:value="password"
+          autocomplete="new-password"
+          data-testid="ds-password"
+          :placeholder="hasStoredPassword ? $t('datasource.passwordKeepPlaceholder') : ''"
+        />
       </a-form-item>
-      <template v-else-if="form.credential_ref.type === 'vault'">
-        <a-form-item :label="$t('datasource.credentialVaultPath')">
-          <a-input v-model:value="form.credential_ref.path" placeholder="secret/data/platform/pg" />
-        </a-form-item>
-        <a-form-item :label="$t('datasource.credentialVaultKey')">
-          <a-input v-model:value="form.credential_ref.key" placeholder="password" />
-        </a-form-item>
-      </template>
-      <template v-else-if="form.credential_ref.type === 'k8s'">
-        <a-form-item :label="$t('datasource.credentialK8sNamespace')">
-          <a-input v-model:value="form.credential_ref.namespace" />
-        </a-form-item>
-        <a-form-item :label="$t('datasource.credentialK8sName')">
-          <a-input v-model:value="form.credential_ref.name" />
-        </a-form-item>
-        <a-form-item :label="$t('datasource.credentialK8sKey')">
-          <a-input v-model:value="form.credential_ref.key" />
-        </a-form-item>
-      </template>
-      <template v-else>
-        <a-alert type="warning" show-icon :message="$t('datasource.credentialInlineWarning')" class="mb-2" />
-        <a-form-item :label="$t('datasource.credentialValue')">
-          <a-input-password v-model:value="form.credential_ref.value" />
-        </a-form-item>
-      </template>
+
+      <!-- env / vault / k8s 收进「高级」（D2） -->
+      <a-collapse v-model:active-key="advancedOpen" :bordered="false">
+        <a-collapse-panel key="advanced" :header="$t('datasource.advanced')">
+          <a-form-item :label="$t('datasource.credentialType')">
+            <a-radio-group v-model:value="mode" button-style="solid" size="small">
+              <a-radio-button value="password">{{ $t('datasource.credentialPassword') }}</a-radio-button>
+              <a-radio-button value="env">{{ $t('datasource.credentialEnvRef') }}</a-radio-button>
+              <a-radio-button value="vault">Vault</a-radio-button>
+              <a-radio-button value="k8s">Kubernetes</a-radio-button>
+            </a-radio-group>
+          </a-form-item>
+
+          <a-form-item
+            v-if="mode === 'env'"
+            :label="$t('datasource.credentialEnv')"
+            name="credentialEnvVar"
+            :rules="[
+              { required: true, message: $t('datasource.credentialEnvRequired') },
+              { validator: envVarValidator },
+            ]"
+          >
+            <a-input v-model:value="cred.var" placeholder="PROD_PG_PASSWORD" />
+          </a-form-item>
+          <template v-else-if="mode === 'vault'">
+            <a-form-item :label="$t('datasource.credentialVaultPath')">
+              <a-input v-model:value="cred.path" placeholder="secret/data/platform/pg" />
+            </a-form-item>
+            <a-form-item :label="$t('datasource.credentialVaultKey')">
+              <a-input v-model:value="cred.key" placeholder="password" />
+            </a-form-item>
+          </template>
+          <template v-else-if="mode === 'k8s'">
+            <a-form-item :label="$t('datasource.credentialK8sNamespace')">
+              <a-input v-model:value="cred.namespace" />
+            </a-form-item>
+            <a-form-item :label="$t('datasource.credentialK8sName')">
+              <a-input v-model:value="cred.name" />
+            </a-form-item>
+            <a-form-item :label="$t('datasource.credentialK8sKey')">
+              <a-input v-model:value="cred.key" />
+            </a-form-item>
+          </template>
+          <a-alert v-else type="info" show-icon :message="$t('datasource.passwordModeHint')" />
+        </a-collapse-panel>
+      </a-collapse>
 
       <a-divider orientation="left">{{ $t('datasource.poolConfig') }}</a-divider>
       <a-row :gutter="12">
@@ -102,7 +125,11 @@
         </a-col>
         <a-col :span="12">
           <a-form-item :label="$t('datasource.acquireTimeout')">
-            <a-input-number v-model:value="form.pool_config.acquire_timeout_secs" :min="1" style="width: 100%" />
+            <a-input-number
+              v-model:value="form.pool_config.acquire_timeout_secs"
+              :min="1"
+              style="width: 100%"
+            />
           </a-form-item>
         </a-col>
       </a-row>
@@ -121,20 +148,31 @@
     </a-form>
     <template #footer>
       <a-button @click="close">{{ $t('common.cancel') }}</a-button>
-      <a-button :loading="testing" @click="onTest">{{ $t('datasource.testConnection') }}</a-button>
-      <a-button type="primary" :loading="saving" @click="onSave">{{ $t('common.save') }}</a-button>
+      <a-button data-testid="ds-test" :loading="testing" @click="onTest">{{
+        $t('datasource.testConnection')
+      }}</a-button>
+      <a-button type="primary" data-testid="ds-save" :loading="saving" @click="onSave">{{
+        $t('common.save')
+      }}</a-button>
     </template>
   </a-drawer>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import type { FormInstance } from 'ant-design-vue'
 import * as dsApi from '@/api/datasource'
 import { useDataSourceStore } from '@/stores/datasource'
-import type { DataSource, DataSourceType } from '@/types/datasource'
+import type {
+  CredentialMode,
+  CredentialRef,
+  DataSource,
+  DataSourcePayload,
+  DataSourceType,
+  TestConnectionResult,
+} from '@/types/datasource'
 
 const TYPES: DataSourceType[] = ['postgres', 'mysql', 'sqlite']
 
@@ -147,15 +185,21 @@ const formRef = ref<FormInstance>()
 const saving = ref(false)
 const testing = ref(false)
 
+const mode = ref<CredentialMode>('password')
+const password = ref('')
+const advancedOpen = ref<string[]>([])
+const cred = reactive({ var: '', path: '', key: '', namespace: '', name: '' })
+
+const isEditing = computed(() => !!props.editing)
+const hasStoredPassword = computed(() => Boolean(props.editing?.has_password))
+
 // 环境变量名必须是合法标识符（字母/下划线开头，仅字母数字下划线），
 // 避免把密码等误填进「变量名」导致后端永远解析不到凭证。
 const ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 function envVarValidator(_rule: unknown, value: unknown) {
   const v = typeof value === 'string' ? value : ''
   if (!v) return Promise.resolve()
-  return ENV_VAR_RE.test(v)
-    ? Promise.resolve()
-    : Promise.reject(t('datasource.credentialEnvInvalid'))
+  return ENV_VAR_RE.test(v) ? Promise.resolve() : Promise.reject(t('datasource.credentialEnvInvalid'))
 }
 
 function emptyForm(): DataSource {
@@ -180,13 +224,65 @@ const form = reactive<DataSource>(emptyForm())
 watch(
   () => props.open,
   (open) => {
-    if (open) {
-      Object.assign(form, emptyForm(), props.editing ?? {})
-      form.credential_ref = { ...(props.editing?.credential_ref ?? { type: 'env', var: '' }) }
-      form.pool_config = { ...(props.editing?.pool_config ?? { max_connections: 10, acquire_timeout_secs: 5 }) }
+    if (!open) return
+    Object.assign(form, emptyForm(), props.editing ?? {})
+    form.pool_config = { ...(props.editing?.pool_config ?? { max_connections: 10, acquire_timeout_secs: 5 }) }
+    form.allowed_schemas = [...(props.editing?.allowed_schemas ?? [])]
+    password.value = ''
+
+    // 编辑存量 env/vault/k8s 数据源时回显对应方式；其余默认「账号密码」（D2）
+    const refType = props.editing?.credential_ref?.type
+    if (refType === 'env' || refType === 'vault' || refType === 'k8s') {
+      mode.value = refType
+      advancedOpen.value = ['advanced']
+    } else {
+      mode.value = 'password'
+      advancedOpen.value = []
     }
+    const r = (props.editing?.credential_ref ?? {}) as unknown as Record<string, unknown>
+    cred.var = (r.var as string) ?? ''
+    cred.path = (r.path as string) ?? ''
+    cred.key = (r.key as string) ?? ''
+    cred.namespace = (r.namespace as string) ?? ''
+    cred.name = (r.name as string) ?? ''
   },
 )
+
+function buildCredentialRef(): CredentialRef {
+  switch (mode.value) {
+    case 'env':
+      return { type: 'env', var: cred.var }
+    case 'vault':
+      return { type: 'vault', path: cred.path, key: cred.key }
+    case 'k8s':
+      return { type: 'k8s', namespace: cred.namespace, name: cred.name, key: cred.key }
+    default:
+      return { type: 'env', var: cred.var }
+  }
+}
+
+function buildPayload(): DataSourcePayload {
+  const payload: DataSourcePayload = {
+    id: form.id,
+    name: form.name,
+    db_type: form.db_type,
+    host: form.host,
+    port: form.port,
+    database: form.database,
+    username: form.username,
+    pool_config: { ...form.pool_config },
+    readonly: form.readonly,
+    allowed_schemas: [...form.allowed_schemas],
+    status: form.status,
+  }
+  if (mode.value === 'password') {
+    // 编辑时留空 ⇒ 不修改已有密码（v2 §9.3）
+    if (password.value) payload.password = password.value
+  } else {
+    payload.credential_ref = buildCredentialRef()
+  }
+  return payload
+}
 
 function close() {
   emit('update:open', false)
@@ -198,12 +294,24 @@ async function onSave() {
   } catch {
     return
   }
+  if (mode.value === 'password' && !isEditing.value && !password.value) {
+    message.error(t('datasource.passwordRequired'))
+    return
+  }
+  if (mode.value !== 'password') {
+    const ref = buildCredentialRef() as unknown as Record<string, unknown>
+    const missing = Object.entries(ref).some(([k, v]) => k !== 'type' && !v)
+    if (missing) {
+      message.error(t('datasource.credentialRequired'))
+      return
+    }
+  }
   saving.value = true
   try {
     if (props.editing) {
-      await store.update(form.id, { ...form })
+      await store.update(form.id, buildPayload())
     } else {
-      await store.create({ ...form })
+      await store.create(buildPayload())
     }
     message.success(t('common.save'))
     emit('saved')
@@ -213,24 +321,35 @@ async function onSave() {
   }
 }
 
+function reportTest(res: TestConnectionResult) {
+  if (res.status === 'healthy') message.success(t('datasource.testSuccess'))
+  else message.error(res.error || t('datasource.testFailed'))
+}
+
 async function onTest() {
-  if (!props.editing) {
-    message.info(t('common.save'))
+  // 密码模式无输入：新建必须先填密码；编辑留空则回退到「按已存凭据」测试
+  if (mode.value === 'password' && !password.value) {
+    if (!isEditing.value) {
+      message.error(t('datasource.passwordRequired'))
+      return
+    }
+    testing.value = true
+    try {
+      reportTest(await dsApi.testConnection(props.editing!.id))
+    } finally {
+      testing.value = false
+    }
     return
   }
+
   testing.value = true
   try {
-    const res = await dsApi.testConnection(props.editing.id)
-    if (res.status === 'healthy') message.success(t('datasource.testSuccess'))
-    else message.error(res.error || t('datasource.testFailed'))
+    const payload = buildPayload()
+    // /datasources/test 无需 id，服务端临时生成
+    delete (payload as { id?: string }).id
+    reportTest(await dsApi.testConnectionPayload(payload))
   } finally {
     testing.value = false
   }
 }
 </script>
-
-<style scoped>
-.mb-2 {
-  margin-bottom: 12px;
-}
-</style>

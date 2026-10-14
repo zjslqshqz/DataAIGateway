@@ -19,6 +19,9 @@ main:
       env:
         # config 加载要求 PLATFORM_JWT_SECRET 非空（fail-fast）；CI 用占位值
         PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
+        # 主密钥在 platform-server 启动时才读取（cargo test 本身不需要）；
+        # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
+        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       stages:
         # rust:*-slim 默认不含 clippy / rustfmt，需显式安装
         - name: toolchain
@@ -47,8 +50,14 @@ main:
             cd frontend
             corepack enable
             pnpm install --frozen-lockfile
+        - name: format-check
+          script: cd frontend && pnpm format:check
         - name: lint
           script: cd frontend && pnpm lint
+        - name: stylelint
+          script: cd frontend && pnpm stylelint
+        - name: type-check
+          script: cd frontend && pnpm type-check
         - name: build
           script: cd frontend && pnpm build
 
@@ -81,6 +90,9 @@ main:
         IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
         # 校验阶段需要非空 JWT secret 才能加载 config（fail-fast）
         PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
+        # 主密钥在 platform-server 启动时才读取（cargo test 本身不需要）；
+        # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
+        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       stages:
         - name: toolchain
           script: rustup component add clippy rustfmt
@@ -104,6 +116,16 @@ main:
               --cache-to type=registry,ref="${IMAGE}:buildcache-amd64",mode=max \
               -f deploy/Dockerfile.allinone \
               -t "${IMAGE}:${CNB_COMMIT_SHORT}-amd64" \
+              --push .
+        # dev 镜像（Vite dev server + 后端）：发布 :dev 标签，开发/联调可直接 docker pull。
+        # 单架构（amd64）即可，dev 场景不需要多架构 manifest。
+        - name: build dev image and push :dev
+          script: |
+            docker buildx build --platform linux/amd64 \
+              --cache-from type=registry,ref="${IMAGE}:buildcache-dev" \
+              --cache-to type=registry,ref="${IMAGE}:buildcache-dev",mode=max \
+              -f deploy/Dockerfile.dev \
+              -t "${IMAGE}:dev" \
               --push .
         - name: resolve amd64
           type: cnb:resolve

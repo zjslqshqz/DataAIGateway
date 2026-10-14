@@ -26,6 +26,16 @@ pub enum CredentialRef {
     },
     /// Plaintext value — rejected outside of tests.
     Inline { value: String },
+    /// AES-256-GCM ciphertext produced by [`crate::crypto::CredentialCipher`]
+    /// (P0, `docs/interfaces.md` §9.2). Never holds a plaintext secret.
+    Encrypted {
+        /// base64 of `ciphertext || GCM tag`.
+        ciphertext: String,
+        /// base64 of the 12-byte nonce.
+        nonce: String,
+        /// Master-key version the ciphertext was produced with.
+        key_version: u32,
+    },
 }
 
 impl std::fmt::Debug for CredentialRef {
@@ -48,6 +58,10 @@ impl std::fmt::Debug for CredentialRef {
             CredentialRef::Inline { .. } => {
                 write!(f, "CredentialRef::Inline {{ value: <redacted> }}")
             }
+            CredentialRef::Encrypted { key_version, .. } => write!(
+                f,
+                "CredentialRef::Encrypted {{ ciphertext: <redacted>, nonce: <redacted>, key_version: {key_version} }}"
+            ),
         }
     }
 }
@@ -62,6 +76,20 @@ pub fn parse_credential_ref(value: &serde_json::Value) -> Result<CredentialRef, 
 #[async_trait]
 pub trait CredentialResolver: Send + Sync {
     async fn resolve(&self, reference: &CredentialRef) -> Result<SecretString, PlatformError>;
+
+    /// Resolve a reference with the owning data source id in scope.
+    ///
+    /// `Encrypted` references need it because their GCM associated data is the
+    /// data source id (`§9.2`); every other variant ignores it, and the default
+    /// implementation simply delegates to [`Self::resolve`].
+    async fn resolve_for(
+        &self,
+        reference: &CredentialRef,
+        datasource_id: &str,
+    ) -> Result<SecretString, PlatformError> {
+        let _ = datasource_id;
+        self.resolve(reference).await
+    }
 }
 
 /// Resolves `Env` references; the only backend usable with no infrastructure.
@@ -239,6 +267,7 @@ pub struct CompositeResolver {
     vault: Option<VaultResolver>,
     k8s: Option<K8sSecretResolver>,
     allow_inline: bool,
+    encrypted: Option<EncryptedResolver>,
 }
 
 impl CompositeResolver {
@@ -253,12 +282,25 @@ impl CompositeResolver {
             vault,
             k8s,
             allow_inline,
+            encrypted: None,
         }
     }
 
     /// Environment-only resolver (inline rejected).
     pub fn environment_only() -> Self {
         Self::new(EnvResolver, None, None, false)
+    }
+
+    /// Attach the master-key cipher so `Encrypted` references resolve (`§9.2`).
+    pub fn with_encrypted(mut self, resolver: EncryptedResolver) -> Self {
+        self.encrypted = Some(resolver);
+        self
+    }
+
+    /// Convenience wrapper: attach a [`CredentialCipher`](crate::crypto::CredentialCipher).
+    pub fn with_cipher(mut self, cipher: crate::crypto::CredentialCipher) -> Self {
+        self.encrypted = Some(EncryptedResolver::new(cipher));
+        self
     }
 }
 
@@ -288,6 +330,69 @@ impl CredentialResolver for CompositeResolver {
                     ))
                 }
             }
+            CredentialRef::Encrypted { .. } => Err(PlatformError::Internal(
+                "encrypted credentials need the data source id; use resolve_for".into(),
+            )),
+        }
+    }
+
+    async fn resolve_for(
+        &self,
+        reference: &CredentialRef,
+        datasource_id: &str,
+    ) -> Result<SecretString, PlatformError> {
+        if matches!(reference, CredentialRef::Encrypted { .. }) {
+            return match &self.encrypted {
+                Some(resolver) => resolver.resolve_for(reference, datasource_id).await,
+                None => Err(PlatformError::CredentialNotFound(
+                    "encrypted credentials are not configured (no master key)".into(),
+                )),
+            };
+        }
+        self.resolve(reference).await
+    }
+}
+
+/// Resolves `Encrypted` references with the platform master key (`§9.2`).
+pub struct EncryptedResolver {
+    cipher: crate::crypto::CredentialCipher,
+}
+
+impl EncryptedResolver {
+    pub fn new(cipher: crate::crypto::CredentialCipher) -> Self {
+        Self { cipher }
+    }
+}
+
+impl std::fmt::Debug for EncryptedResolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EncryptedResolver").finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl CredentialResolver for EncryptedResolver {
+    async fn resolve(&self, reference: &CredentialRef) -> Result<SecretString, PlatformError> {
+        match reference {
+            CredentialRef::Encrypted { .. } => Err(PlatformError::Internal(
+                "encrypted credentials need the data source id; use resolve_for".into(),
+            )),
+            other => Err(PlatformError::CredentialNotFound(format!(
+                "EncryptedResolver cannot resolve {other:?}"
+            ))),
+        }
+    }
+
+    async fn resolve_for(
+        &self,
+        reference: &CredentialRef,
+        datasource_id: &str,
+    ) -> Result<SecretString, PlatformError> {
+        match reference {
+            CredentialRef::Encrypted { .. } => self.cipher.decrypt(datasource_id, reference),
+            other => Err(PlatformError::CredentialNotFound(format!(
+                "EncryptedResolver cannot resolve {other:?}"
+            ))),
         }
     }
 }

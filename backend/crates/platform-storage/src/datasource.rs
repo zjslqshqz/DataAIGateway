@@ -24,6 +24,13 @@ pub struct DataSourceRecord {
     pub username: Option<String>,
     /// Opaque `CredentialRef` JSON — never a plaintext secret.
     pub credential_ref: serde_json::Value,
+    /// AES-256-GCM ciphertext (base64) for `type=encrypted` credentials
+    /// (v2 §9.4). `None` for `env` / `vault` / `k8s` data sources.
+    #[serde(default)]
+    pub credential_enc: Option<String>,
+    /// Master-key version that produced `credential_enc` (v2 §9.4).
+    #[serde(default)]
+    pub key_version: Option<i32>,
     /// Opaque pool configuration JSON.
     pub pool_config: serde_json::Value,
     pub readonly: bool,
@@ -31,6 +38,14 @@ pub struct DataSourceRecord {
     pub status: DataSourceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+}
+
+impl DataSourceRecord {
+    /// Whether an encrypted credential is stored (the wire `has_password`,
+    /// v2 §9.3). `env` / `vault` / `k8s` sources report `false`.
+    pub fn has_password(&self) -> bool {
+        self.credential_enc.is_some()
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -44,6 +59,8 @@ struct DataSourceRow {
     database: Option<String>,
     username: Option<String>,
     credential_ref: serde_json::Value,
+    credential_enc: Option<String>,
+    key_version: Option<i32>,
     pool_config: serde_json::Value,
     readonly: bool,
     allowed_schemas: Json<Vec<String>>,
@@ -64,6 +81,8 @@ impl DataSourceRow {
             database: self.database,
             username: self.username,
             credential_ref: self.credential_ref,
+            credential_enc: self.credential_enc,
+            key_version: self.key_version,
             pool_config: self.pool_config,
             readonly: self.readonly,
             allowed_schemas: self.allowed_schemas.0,
@@ -75,7 +94,8 @@ impl DataSourceRow {
 }
 
 const COLUMNS: &str = "id, tenant_id, name, db_type, host, port, database, username, \
-     credential_ref, pool_config, readonly, allowed_schemas, status, created_at, updated_at";
+     credential_ref, credential_enc, key_version, pool_config, readonly, allowed_schemas, \
+     status, created_at, updated_at";
 
 /// Filter for [`DataSourceRepo::list_by_tenant`]. All fields optional.
 #[derive(Debug, Clone, Default)]
@@ -103,12 +123,13 @@ impl DataSourceRepo {
         sqlx::query(
             "INSERT INTO datasources \
              (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
-              pool_config, readonly, allowed_schemas, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+              credential_enc, key_version, pool_config, readonly, allowed_schemas, status) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
              ON CONFLICT (id) DO UPDATE SET \
               tenant_id = EXCLUDED.tenant_id, name = EXCLUDED.name, db_type = EXCLUDED.db_type, \
               host = EXCLUDED.host, port = EXCLUDED.port, database = EXCLUDED.database, \
               username = EXCLUDED.username, credential_ref = EXCLUDED.credential_ref, \
+              credential_enc = EXCLUDED.credential_enc, key_version = EXCLUDED.key_version, \
               pool_config = EXCLUDED.pool_config, readonly = EXCLUDED.readonly, \
               allowed_schemas = EXCLUDED.allowed_schemas, status = EXCLUDED.status, \
               updated_at = NOW()",
@@ -122,6 +143,8 @@ impl DataSourceRepo {
         .bind(&ds.database)
         .bind(&ds.username)
         .bind(&ds.credential_ref)
+        .bind(&ds.credential_enc)
+        .bind(ds.key_version)
         .bind(&ds.pool_config)
         .bind(ds.readonly)
         .bind(Json(&ds.allowed_schemas))
@@ -185,8 +208,9 @@ impl DataSourceRepo {
     pub async fn update(&self, ds: &DataSourceRecord) -> Result<bool, PlatformError> {
         let res = sqlx::query(
             "UPDATE datasources SET name = $2, db_type = $3, host = $4, port = $5, \
-             database = $6, username = $7, credential_ref = $8, pool_config = $9, \
-             readonly = $10, allowed_schemas = $11, status = $12, updated_at = NOW() \
+             database = $6, username = $7, credential_ref = $8, credential_enc = $9, \
+             key_version = $10, pool_config = $11, readonly = $12, allowed_schemas = $13, \
+             status = $14, updated_at = NOW() \
              WHERE id = $1",
         )
         .bind(&ds.id)
@@ -197,6 +221,8 @@ impl DataSourceRepo {
         .bind(&ds.database)
         .bind(&ds.username)
         .bind(&ds.credential_ref)
+        .bind(&ds.credential_enc)
+        .bind(ds.key_version)
         .bind(&ds.pool_config)
         .bind(ds.readonly)
         .bind(Json(&ds.allowed_schemas))

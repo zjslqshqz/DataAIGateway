@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import * as dsApi from '@/api/datasource'
-import type { DataSource, DataSourceStatus } from '@/types/datasource'
+import type { DataSource, DataSourcePayload, DataSourceStatus } from '@/types/datasource'
 
 export const useDataSourceStore = defineStore('datasource', () => {
   const list = ref<DataSource[]>([])
@@ -20,12 +20,12 @@ export const useDataSourceStore = defineStore('datasource', () => {
     }
   }
 
-  async function create(data: Partial<DataSource>) {
+  async function create(data: DataSourcePayload) {
     const res = await dsApi.create(data)
     return res
   }
 
-  async function update(id: string, data: Partial<DataSource>) {
+  async function update(id: string, data: DataSourcePayload) {
     const res = await dsApi.update(id, data)
     return res
   }

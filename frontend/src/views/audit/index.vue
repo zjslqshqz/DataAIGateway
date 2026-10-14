@@ -12,7 +12,12 @@
         <a-input v-model:value="query.tool" :placeholder="$t('audit.toolPlaceholder')" allow-clear />
       </a-form-item>
       <a-form-item>
-        <a-select v-model:value="query.status" style="width: 140px" :placeholder="$t('audit.statusPlaceholder')" allow-clear>
+        <a-select
+          v-model:value="query.status"
+          style="width: 140px"
+          :placeholder="$t('audit.statusPlaceholder')"
+          allow-clear
+        >
           <a-select-option value="success">success</a-select-option>
           <a-select-option value="error">error</a-select-option>
         </a-select>
@@ -118,8 +123,9 @@ onMounted(load)
 .search-bar {
   margin-bottom: 16px;
 }
+
 .params {
-  background: rgba(0, 0, 0, 0.04);
+  background: rgb(0 0 0 / 4%);
   border-radius: 4px;
   padding: 12px;
   font-size: 12px;

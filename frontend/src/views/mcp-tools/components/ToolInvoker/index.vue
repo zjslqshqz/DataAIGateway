@@ -3,7 +3,11 @@
     <template v-if="tool">
       <p v-if="tool.description" class="desc">{{ tool.description }}</p>
       <a-form layout="vertical">
-        <a-form-item v-for="(prop, key) in properties" :key="key" :label="String(key) + (isRequired(String(key)) ? ' *' : '')">
+        <a-form-item
+          v-for="(prop, key) in properties"
+          :key="key"
+          :label="String(key) + (isRequired(String(key)) ? ' *' : '')"
+        >
           <a-input
             v-if="!prop.type || prop.type === 'string'"
             v-model:value="model[String(key)]"
@@ -18,7 +22,9 @@
           <a-input v-else v-model:value="model[String(key)]" allow-clear />
           <div v-if="prop.description" class="hint">{{ prop.description }}</div>
         </a-form-item>
-        <a-button type="primary" :loading="loading" @click="onSubmit">{{ $t('mcp.submit') }}</a-button>
+        <a-button type="primary" data-testid="mcp-invoke" :loading="loading" @click="onSubmit">{{
+          $t('mcp.submit')
+        }}</a-button>
       </a-form>
       <template v-if="result">
         <a-divider>{{ $t('mcp.result') }}</a-divider>
@@ -27,7 +33,7 @@
           <span v-if="result.rows != null">{{ $t('mcp.rows') }}: {{ result.rows }}</span>
           <span v-if="result.duration_ms != null">{{ $t('mcp.duration') }}: {{ result.duration_ms }}ms</span>
         </div>
-        <pre class="result">{{ pretty }}</pre>
+        <pre class="result" data-testid="mcp-result">{{ pretty }}</pre>
       </template>
     </template>
     <a-empty v-else :description="$t('mcp.noTools')" />
@@ -89,20 +95,23 @@ async function onSubmit() {
 
 <style scoped>
 .desc {
-  color: rgba(0, 0, 0, 0.65);
+  color: rgb(0 0 0 / 65%);
 }
+
 .hint {
   font-size: 12px;
-  color: rgba(0, 0, 0, 0.45);
+  color: rgb(0 0 0 / 45%);
 }
+
 .meta {
   display: flex;
   gap: 12px;
   align-items: center;
   margin-bottom: 8px;
 }
+
 .result {
-  background: rgba(0, 0, 0, 0.04);
+  background: rgb(0 0 0 / 4%);
   border-radius: 4px;
   padding: 12px;
   max-height: 320px;

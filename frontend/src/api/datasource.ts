@@ -2,6 +2,7 @@ import { request } from './request'
 import type { PageResult } from '@/types/api'
 import type {
   DataSource,
+  DataSourcePayload,
   DataSourceStatus,
   DataSourceType,
   TestConnectionResult,
@@ -24,11 +25,11 @@ export function getDetail(id: string) {
   return request<DataSource>({ url: `/datasources/${id}`, method: 'get' })
 }
 
-export function create(data: Partial<DataSource>) {
+export function create(data: DataSourcePayload) {
   return request<DataSource>({ url: '/datasources', method: 'post', data })
 }
 
-export function update(id: string, data: Partial<DataSource>) {
+export function update(id: string, data: DataSourcePayload) {
   return request<DataSource>({ url: `/datasources/${id}`, method: 'put', data })
 }
 
@@ -38,6 +39,14 @@ export function remove(id: string) {
 
 export function testConnection(id: string) {
   return request<TestConnectionResult>({ url: `/datasources/${id}/test`, method: 'post' })
+}
+
+/**
+ * 建源前用「当前表单明文」测试连接，不落库、无副作用（optimization-plan §1.3 / BE-10 新增端点）。
+ * body 同 create；200 即使连不上，前端读 data.status 展示原因。
+ */
+export function testConnectionPayload(data: DataSourcePayload) {
+  return request<TestConnectionResult>({ url: '/datasources/test', method: 'post', data })
 }
 
 export function setStatus(id: string, status: DataSourceStatus) {

@@ -25,7 +25,7 @@
 部署只需两个文件：`docker-compose.yml` 与 `.env.example`（复制为 `.env`）：
 
 ```bash
-cp .env.example .env          # 按需修改 JWT_SECRET（必填）、APP_IMAGE/APP_TAG
+cp .env.example .env          # 必填：JWT_SECRET 与 MASTER_KEY；按需改 APP_IMAGE/APP_TAG
 docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL）
 ```
 
@@ -57,9 +57,21 @@ cd frontend && pnpm install && pnpm dev
 |---|---|
 | `DATABASE_URL` | 平台元数据库（覆盖 `config/default.yaml` 的 `database.url`） |
 | `PLATFORM_JWT_SECRET` | JWT 签名密钥，必填（fail-fast） |
+| `PLATFORM_MASTER_KEY` | 数据源凭证加密主密钥（base64 32B），必填（fail-fast）；`.env` 里写 `MASTER_KEY` 即注入 |
 | `PLATFORM_SERVER_ADDR` | 管理 API 监听地址（默认 `0.0.0.0:3000`） |
 | `PLATFORM_MCP_HTTP_ADDR` | MCP 监听地址（默认 `0.0.0.0:3001`） |
 | `PLATFORM_STATS_ADDR` | 指标监听地址（默认 `127.0.0.1:15020`） |
+
+#### 主密钥 `PLATFORM_MASTER_KEY`（数据源凭证加密）
+
+平台用**一个平台级主密钥**加密所有数据源的账号密码（AES-256-GCM，AAD 绑定数据源 `id`）。
+它不同于数据源密码本身：数据源可以加任意多个，主密钥只需一把，且**不入库**——因此“拖库”不等于业务库密码泄露。
+
+- **格式**：base64 编码的 **32 字节**。生成：`openssl rand -base64 32`
+- **注入**：`.env` 里填 `MASTER_KEY=<值>`，compose 以 `PLATFORM_MASTER_KEY` 注入容器。
+- **fail-fast**：缺失 / base64 非法 / 解码后长度 ≠ 32B 时**拒绝启动**；不自动生成、不降级为明文。
+- **备选来源（拟议，尚未实现）**：`PLATFORM_MASTER_KEY_FILE` 指向密钥文件——需先补入 `docs/interfaces.md` §9 才生效；实现后优先级为 KEY（非空）→ FILE。
+- ⚠️ **切勿提交真实值到仓库**；更换主密钥会使已入库密文无法解密，轮换见 `docs/interfaces.md` §9。
 
 ### C. 本地源码编排（从源码构建镜像，需要完整仓库）
 
@@ -68,6 +80,26 @@ cp .env.example .env
 docker compose -f docker-compose.dev.yml up -d
 ```
 
+### D. 开发镜像（Vite dev server + 后端，含 HMR）
+
+`deploy/Dockerfile.dev` 打出的镜像在**同一容器**内同时跑 Vite dev server 与后端，
+无需本机安装 Rust/Node/pnpm。CI 在 main 上同时发布 `${APP_IMAGE}:dev` 标签，可直接拉取：
+
+```bash
+# 拉 CI 发布的 dev 镜像（或本地构建：docker build -f deploy/Dockerfile.dev -t app:dev .）
+docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
+  -e DATABASE_URL='postgres://postgres:postgres@host.docker.internal:5432/platform' \
+  -e PLATFORM_JWT_SECRET='<secret>' \
+  -e PLATFORM_MASTER_KEY="$(openssl rand -base64 32)" \
+  -e PLATFORM_STATS_ADDR=0.0.0.0:15020 \
+  -v "$PWD/frontend/src:/app/frontend/src" \
+  app:dev
+```
+
+- 界面（Vite + HMR）：`http://localhost:5173`；`vite.config.ts` 已把 `/api`→3000、`/mcp`→3001 代理到**同容器**内的后端。
+- 挂载 `frontend/src` 后改前端代码即时热更新；**改后端源码需重建镜像**（镜像内预编译了 debug 二进制）。
+- 后端源码改动较频繁时，仍建议用下面的「本地源码运行」（原生 toolchain）。
+
 ## 构建制品镜像
 
 ```bash
@@ -75,6 +107,7 @@ docker build -f deploy/Dockerfile.allinone -t dataaigateway/app:latest .
 docker run --rm -p 8080:80 \
   -e DATABASE_URL='postgres://postgres:postgres@host.docker.internal:5432/platform' \
   -e PLATFORM_JWT_SECRET='<secret>' \
+  -e PLATFORM_MASTER_KEY="$(openssl rand -base64 32)" \
   dataaigateway/app:latest
 ```
 

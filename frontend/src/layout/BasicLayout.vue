@@ -25,6 +25,7 @@ const appStore = useAppStore()
 .basic-layout {
   min-height: 100vh;
 }
+
 .logo {
   height: 48px;
   display: flex;
@@ -35,6 +36,7 @@ const appStore = useAppStore()
   overflow: hidden;
   white-space: nowrap;
 }
+
 .content {
   margin: 16px;
 }

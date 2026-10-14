@@ -177,3 +177,84 @@ impl DatabaseTools {
 ```
 
 六个 base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
+
+---
+
+# 冻结接口约定 v2 增补（优化批次）
+
+> 2026-10-14 冻结。**v1 全部条款继续有效**，以下为新增/变更项；实现与本增补不符的以本增补为准。
+> 依据：`docs/optimization-plan.md`（决策 D1/D2/D3/D4/D5 见其 §6）。
+
+## 9. 凭证加密（P0）
+
+### 9.1 主密钥
+- `PLATFORM_MASTER_KEY`：**base64 编码的 32 字节**密钥，**必填**。
+- 缺失、base64 非法、或解码后长度 ≠ 32B ⇒ **启动失败（fail-fast）**，错误信息需含变量名与期望格式。
+- **不自动生成、不降级为明文、不写入仓库。**
+
+### 9.2 `CredentialRef` 新增变体
+```json
+{ "type": "encrypted", "ciphertext": "<base64>", "nonce": "<base64, 12B>", "key_version": 1 }
+```
+- 算法 **AES-256-GCM**；AAD = 数据源 `id` 的 UTF-8 字节（防密文跨数据源挪用）。
+- 每条记录独立随机 nonce；相同密码在不同数据源下必须产生不同密文。
+
+### 9.3 HTTP 请求 / 响应
+- `POST /api/v1/datasources`、`PUT /api/v1/datasources/{id}` 请求体新增 **`password: string`（明文，仅入站）**。
+- 编辑语义：`password` 缺失或空串 ⇒ **不修改**已有密码。
+- 响应**永不**包含 `password`；数据源对象新增 **`has_password: bool`**。
+- 传 `password` 时服务端立即加密，写入 `credential_ref`（`type=encrypted`）与 `credential_enc`。
+
+### 9.4 存储
+- 迁移 `005_encrypted_credentials.sql`：`datasources` 增列 `credential_enc TEXT`、`key_version INT`。
+- `credential_ref`（JSONB）保持 v1 语义；**存量 `env/vault/k8s` 数据源不受影响**。
+
+## 10. 工具治理（P1）
+
+- 表 `tool_policies(tenant_id, datasource_id, tool_name, enabled BOOL, max_rows INT, timeout_secs INT, max_bytes BIGINT, confirm_required BOOL, qps INT, PRIMARY KEY(tenant_id, datasource_id, tool_name))`
+- `GET /api/v1/mcp/tools/{name}/policy`、`PUT /api/v1/mcp/tools/{name}/policy`
+- 生效顺序：**策略 > 全局默认**（`config.mcp.*`）；未配置策略的工具行为不变。
+- `confirm_required = true` 时，调用参数需含 `{"confirm": true}`，否则返回业务错误。
+
+## 11. 权限矩阵（P1）
+
+- 表 `role_grants(tenant_id, role TEXT, kind TEXT CHECK(kind IN ('datasource','tool','operation')), target TEXT, allow BOOL)`
+- `GET /api/v1/roles/{role}/grants`、`PUT /api/v1/roles/{role}/grants`
+- **判定单一来源**：由 `platform-core` 提供 `authorize(ctx, kind, target) -> bool`，**gateway 与 admin 必须都调用它**，禁止各自实现（上一轮的重复实现问题不得重演）。
+
+## 12. resources / prompts（P1，D3 决策：都做）
+
+管理 API：
+- `GET /api/v1/mcp/resources`、`POST /api/v1/mcp/resources/read`（body `{"uri": "..."}`）
+- `GET /api/v1/mcp/prompts`、`POST /api/v1/mcp/prompts/{name}/render`（body `{"arguments": {...}}`）
+
+MCP 侧需支持（协议 `2026-07-28`）：`resources/list`、`resources/read`、`prompts/list`、`prompts/get`。
+
+资源最小集（每个数据源的数据字典）：
+- `db://<datasource_id>/schemas`
+- `db://<datasource_id>/tables`
+- `db://<datasource_id>/table/<schema>/<table>/ddl`
+
+Prompt 模板最小集：`analyze_table`、`explain_query`。
+
+resources / prompts **同样受第 11 节授权矩阵约束**。
+
+## 13. 前端约定
+
+- 数据源表单「凭证」分区**默认「用户名 + 密码」**；`env / vault / k8s` 收进「高级」折叠（D2）。
+- 新增设计 token 层，统一走 `a-config-provider` 的 `token` + `uno.config.ts` 的 theme。
+- **不得引入新的 npm 依赖**：该环境对 24h 内发布的包有供应链策略，新增依赖需重写 lockfile。UI 优化只能用现有 `ant-design-vue` / `unocss` / `echarts` / `@ant-design/icons-vue`。
+
+## 14. 文件归属（本批次，越界即冲突）
+
+| 范围 | owner |
+|---|---|
+| `backend/crates/platform-datasource/**` | be-dsrc |
+| `backend/crates/platform-storage/**` | be-storage |
+| `backend/crates/platform-admin/**`、`backend/crates/platform-server/**` | be-admin |
+| `backend/crates/platform-gateway/**`、`platform-auth/**`、`platform-core/**` | be-gateway |
+| `frontend/**` | fe-dev |
+| `deploy/**`、`.env.example`、`docker-compose*.yml` | ops-dev |
+| `docs/interfaces.md`、`docs/optimization-plan.md`、`docs/dev-spec-v1.1.md`、`docs/progress.md` | CodeBuddy |
+
+> **契约本身**（`platform-core` 对外类型 / 错误 / `authorize` 签名）如需变更，**先在群里提出**，由 CodeBuddy 更新本文件后再动代码。

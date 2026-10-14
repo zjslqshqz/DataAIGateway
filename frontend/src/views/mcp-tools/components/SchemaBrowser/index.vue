@@ -61,7 +61,7 @@ async function loadSchemas() {
   try {
     const res = await mcpApi.callTool(toolName('list_schemas'), {})
     const schemas = extract(res as { content?: unknown }) as string[] | { schemas?: string[] }
-    const list = Array.isArray(schemas) ? schemas : schemas?.schemas ?? []
+    const list = Array.isArray(schemas) ? schemas : (schemas?.schemas ?? [])
     treeData.value = list.map((s) => ({ title: s, key: `schema:${s}`, isLeaf: false }))
   } finally {
     loading.value = false
@@ -73,8 +73,9 @@ async function onLoadData(node: any): Promise<void> {
   if (!key.startsWith('schema:')) return
   const schema = key.slice('schema:'.length)
   const res = await mcpApi.callTool(toolName('list_tables'), { schema })
-  const tables = extract(res as { content?: unknown }) as Array<string | { name: string }> | { tables?: Array<string | { name: string }> }
-  const list = Array.isArray(tables) ? tables : tables?.tables ?? []
+  const tables = extract(res as { content?: unknown }) as
+    Array<string | { name: string }> | { tables?: Array<string | { name: string }> }
+  const list = Array.isArray(tables) ? tables : (tables?.tables ?? [])
   node.dataRef.children = list.map((tb) => {
     const name = typeof tb === 'string' ? tb : tb.name
     return { title: name, key: `table:${schema}.${name}`, isLeaf: true }
@@ -112,8 +113,9 @@ async function onSample() {
 .tree {
   margin-top: 12px;
 }
+
 .result {
-  background: rgba(0, 0, 0, 0.04);
+  background: rgb(0 0 0 / 4%);
   border-radius: 4px;
   padding: 12px;
   max-height: 240px;

@@ -49,6 +49,8 @@ mod tests {
             database: Some("analytics".into()),
             username: Some("reader".into()),
             credential_ref: json!({"type": "env", "var": "PG_PW"}),
+            credential_enc: None,
+            key_version: None,
             pool_config: json!({"max_connections": 7, "acquire_timeout_secs": 3}),
             readonly: true,
             allowed_schemas: vec!["public".into()],

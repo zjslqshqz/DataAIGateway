@@ -10,6 +10,7 @@
                 v-for="tool in g.tools"
                 :key="tool.name"
                 class="tool-item"
+                data-testid="mcp-tool"
                 :class="{ active: selected?.name === tool.name }"
                 @click="selected = tool"
               >
@@ -26,11 +27,7 @@
         <ToolInvoker :tool="selected" @called="onCalled" />
         <a-divider>{{ $t('mcp.history') }}</a-divider>
         <a-timeline v-if="store.callHistory.length">
-          <a-timeline-item
-            v-for="h in store.callHistory"
-            :key="h.id"
-            :color="h.error ? 'red' : 'green'"
-          >
+          <a-timeline-item v-for="h in store.callHistory" :key="h.id" :color="h.error ? 'red' : 'green'">
             <b>{{ h.tool }}</b>
             <div class="time">{{ formatTime(h.at) }}</div>
           </a-timeline-item>
@@ -97,18 +94,22 @@ onMounted(async () => {
   border-radius: 4px;
   cursor: pointer;
 }
+
 .tool-item:hover {
-  background: rgba(22, 119, 255, 0.08);
+  background: rgb(22 119 255 / 8%);
 }
+
 .tool-item.active {
-  background: rgba(22, 119, 255, 0.16);
+  background: rgb(22 119 255 / 16%);
   font-weight: 600;
 }
+
 .schema-browser {
   margin-top: 16px;
 }
+
 .time {
   font-size: 12px;
-  color: rgba(0, 0, 0, 0.45);
+  color: rgb(0 0 0 / 45%);
 }
 </style>

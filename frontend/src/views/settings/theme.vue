@@ -52,10 +52,12 @@ function onColorChange(c: string) {
 .theme-form {
   max-width: 360px;
 }
+
 .colors {
   display: flex;
   gap: 10px;
 }
+
 .swatch {
   width: 28px;
   height: 28px;
@@ -63,7 +65,8 @@ function onColorChange(c: string) {
   cursor: pointer;
   border: 2px solid transparent;
 }
+
 .swatch.active {
-  border-color: rgba(0, 0, 0, 0.6);
+  border-color: rgb(0 0 0 / 60%);
 }
 </style>

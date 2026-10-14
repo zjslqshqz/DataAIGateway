@@ -82,12 +82,14 @@ function onUserMenu({ key }: { key: string | number }) {
   justify-content: space-between;
   padding: 0 16px;
 }
+
 .left,
 .right {
   display: flex;
   align-items: center;
   gap: 12px;
 }
+
 .user {
   cursor: pointer;
   display: inline-flex;

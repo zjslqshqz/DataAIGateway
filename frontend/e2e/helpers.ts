@@ -1,0 +1,56 @@
+import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test'
+
+export const TEST_USER = process.env.E2E_USER ?? 'admin'
+export const TEST_PASSWORD = process.env.E2E_PASSWORD ?? 'admin123'
+export const VIEWER_USER = process.env.E2E_VIEWER_USER
+export const VIEWER_PASSWORD = process.env.E2E_VIEWER_PASSWORD
+
+export const test = base
+export { expect }
+
+/** 管理 API health 探针；后端未起时返回 false（用例据此 skip，避免裸前端环境整体报红）。 */
+export async function hasStack(request: APIRequestContext): Promise<boolean> {
+  try {
+    const res = await request.get('/api/v1/health', { failOnStatusCode: false })
+    return res.ok()
+  } catch {
+    return false
+  }
+}
+
+export const STACK_HINT = '后端未就绪（需 3000/3001/15020）；见 optimization-plan §4.1'
+
+/** 直接调 API 登录，返回 JWT（用于造数/断言）。 */
+export async function apiLogin(
+  request: APIRequestContext,
+  user = TEST_USER,
+  password = TEST_PASSWORD,
+): Promise<string | null> {
+  try {
+    const res = await request.post('/api/v1/auth/login', {
+      data: { username: user, password },
+      failOnStatusCode: false,
+    })
+    if (!res.ok()) return null
+    const body = (await res.json()) as { data?: { token?: string } }
+    return body?.data?.token ?? null
+  } catch {
+    return null
+  }
+}
+
+/** UI 登录（登录页字段带 data-testid）。 */
+export async function uiLogin(page: Page, user = TEST_USER, password = TEST_PASSWORD) {
+  await page.goto('/login')
+  await page.getByTestId('login-username').fill(user)
+  await page.getByTestId('login-password').fill(password)
+  await page.getByTestId('login-submit').click()
+  await expect(page).toHaveURL(/\/dashboard/)
+}
+
+let seq = 0
+/** e2e 专用唯一 id，避免与既有数据源冲突。 */
+export function uniqueId(prefix = 'e2e'): string {
+  seq += 1
+  return `${prefix}-${Date.now().toString(36)}-${seq}`
+}

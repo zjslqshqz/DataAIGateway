@@ -8,7 +8,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use platform_auth::AuthService;
 use platform_core::{HotReloadConfig, PlatformError};
-use platform_datasource::{CredentialResolver, DataSourceRegistry};
+use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
 use platform_gateway::McpRouter;
 use platform_storage::{AuditRepo, DataSourceRepo, ExternalTargetRepo, SettingsRepo, UserRepo};
 
@@ -30,6 +30,8 @@ pub struct AdminState {
     pub registry: Arc<DataSourceRegistry>,
     /// Resolves data-source credentials when opening a pool.
     pub resolver: Arc<dyn CredentialResolver>,
+    /// Encrypts inbound passwords before persistence (v2 §9.2).
+    pub cipher: Arc<CredentialCipher>,
     pub hot: HotReloadConfig,
     /// Tenant the login endpoint resolves usernames against when the request
     /// does not name one (`docs/interfaces.md` §4).
@@ -48,6 +50,7 @@ impl AdminState {
         mcp: Arc<McpRouter>,
         registry: Arc<DataSourceRegistry>,
         resolver: Arc<dyn CredentialResolver>,
+        cipher: Arc<CredentialCipher>,
         hot: HotReloadConfig,
         default_tenant: impl Into<String>,
     ) -> Self {
@@ -61,6 +64,7 @@ impl AdminState {
             mcp,
             registry,
             resolver,
+            cipher,
             hot,
             default_tenant: default_tenant.into(),
         }

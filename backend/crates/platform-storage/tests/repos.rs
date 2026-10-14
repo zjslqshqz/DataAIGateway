@@ -109,6 +109,8 @@ async fn datasource_crud_filter_and_status() {
         database: Some("analytics".into()),
         username: Some("readonly".into()),
         credential_ref: serde_json::json!({ "type": "env", "var": "PG_PASSWORD" }),
+        credential_enc: None,
+        key_version: None,
         pool_config: serde_json::json!({ "max_connections": 10 }),
         readonly: true,
         allowed_schemas: vec!["public".into()],
@@ -264,4 +266,63 @@ async fn external_target_crud() {
         .any(|t| t.id == id));
     assert!(repo.delete(&id).await.unwrap());
     assert!(repo.get(&id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn datasource_encrypted_credential_roundtrip() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "enc-tenant"))
+        .await
+        .unwrap();
+    let repo = DataSourceRepo::new(pool);
+    let id = uid();
+
+    let mut ds = DataSourceRecord {
+        id: id.clone(),
+        tenant_id: tenant.id.clone(),
+        name: "encrypted".into(),
+        db_type: DatabaseType::Postgres,
+        host: Some("pg.internal".into()),
+        port: Some(5432),
+        database: Some("analytics".into()),
+        username: Some("mcp".into()),
+        credential_ref: serde_json::json!({
+            "type": "encrypted",
+            "ciphertext": "AAAA",
+            "nonce": "BBBB",
+            "key_version": 1
+        }),
+        credential_enc: Some("AAAA".into()),
+        key_version: Some(1),
+        pool_config: serde_json::json!({}),
+        readonly: true,
+        allowed_schemas: vec![],
+        status: DataSourceStatus::Enabled,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    assert!(ds.has_password());
+    repo.save(&ds).await.unwrap();
+
+    let fetched = repo.get(&id).await.unwrap().expect("exists");
+    assert_eq!(fetched.credential_enc.as_deref(), Some("AAAA"));
+    assert_eq!(fetched.key_version, Some(1));
+    assert!(fetched.has_password());
+
+    // An update that keeps the credential still round-trips it.
+    ds.host = Some("pg2.internal".into());
+    assert!(repo.update(&ds).await.unwrap());
+    let after = repo.get(&id).await.unwrap().unwrap();
+    assert_eq!(after.host.as_deref(), Some("pg2.internal"));
+    assert_eq!(after.credential_enc.as_deref(), Some("AAAA"));
+
+    // env/vault/k8s sources leave both columns NULL → has_password() == false.
+    let mut plain = ds.clone();
+    plain.id = uid();
+    plain.credential_ref = serde_json::json!({ "type": "env", "var": "PG_PASSWORD" });
+    plain.credential_enc = None;
+    plain.key_version = None;
+    repo.save(&plain).await.unwrap();
+    assert!(!repo.get(&plain.id).await.unwrap().unwrap().has_password());
 }

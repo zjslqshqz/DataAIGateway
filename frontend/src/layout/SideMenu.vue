@@ -1,10 +1,5 @@
 <template>
-  <a-menu
-    theme="dark"
-    mode="inline"
-    :selected-keys="selectedKeys"
-    @click="onClick"
-  >
+  <a-menu theme="dark" mode="inline" :selected-keys="selectedKeys" @click="onClick">
     <a-menu-item v-for="item in menus" :key="item.path">
       <template v-if="item.icon" #icon>
         <component :is="ICONS[item.icon]" />

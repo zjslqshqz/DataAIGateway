@@ -126,7 +126,7 @@ impl DataSourceRegistry {
         // SQLite is a local file: no network credential is involved.
         let password = match spec.db_type {
             DatabaseType::Sqlite => None,
-            _ => Some(resolver.resolve(&spec.credential_ref).await?),
+            _ => Some(resolver.resolve_for(&spec.credential_ref, &spec.id).await?),
         };
         let secret = password.as_ref().map(|p| p.expose_secret()).unwrap_or("");
 

@@ -1,0 +1,72 @@
+# syntax=docker/dockerfile:1
+#
+# 开发镜像：内置 Rust + Node 工具链，在**同一个容器**里同时跑
+#   - Vite dev server（前端 HMR，5173）
+#   - platform-server（管理 API 3000 / MCP 3001 / 指标 15020）
+# 目的：无需本机装 Rust/Node/pnpm，一条命令起一个可热更新的开发环境。
+#
+# 构建上下文 = 仓库根目录：
+#   docker build -f deploy/Dockerfile.dev -t <registry>/<repo>/app:dev .
+#
+# 运行（挂载前端源码即可获得 HMR；后端源码改动需重建镜像）：
+#   docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
+#     -e DATABASE_URL='postgres://postgres:postgres@host.docker.internal:5432/platform' \
+#     -e PLATFORM_JWT_SECRET='<secret>' \
+#     -e PLATFORM_MASTER_KEY="$(openssl rand -base64 32)" \
+#     -e PLATFORM_STATS_ADDR=0.0.0.0:15020 \
+#     -v "$PWD/frontend/src:/app/frontend/src" \
+#     <registry>/<repo>/app:dev
+#
+# 界面： http://localhost:5173 （Vite 代理 /api→3000、/mcp→3001，见 frontend/vite.config.ts）
+
+FROM rust:1.94-slim
+
+WORKDIR /app
+
+# 原生构建依赖（openssl-sys / aws-lc-sys）+ Node 20（Debian 13 自带 20.19）+ pnpm。
+# 说明：trixie 仓库的 nodejs 已是 20.x，且不依赖 NodeSource，CI 网络更稳。
+# pnpm 固定 10：仓库的 frontend/pnpm-workspace.yaml 是「仅配置、无 packages」的 pnpm 10+ 写法，
+# pnpm 9 会报 "packages field missing or empty"（lockfileVersion 9.0 两者通用）。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential pkg-config libssl-dev cmake perl \
+        ca-certificates curl tini nodejs npm \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g pnpm@10 \
+    && npm cache clean --force
+
+########## 后端：依赖层缓存 + debug 构建 ##########
+COPY backend/Cargo.toml backend/Cargo.lock ./
+
+# 依赖层缓存：先放清单 + 占位源码，把「依赖编译」固化成可复用层。
+# 占位 bin 用 `fn main() {}`（不是空文件），使本层能干净编译通过。
+COPY backend/crates ./crates
+RUN find crates -type f ! -name Cargo.toml -delete \
+    && for d in crates/*/; do \
+         mkdir -p "$d/src"; \
+         : > "$d/src/lib.rs"; \
+         if grep -q '^\[\[bin\]\]' "$d/Cargo.toml"; then printf 'fn main() {}\n' > "$d/src/main.rs"; fi; \
+       done
+RUN cargo build --bin platform-server
+
+# 真实源码（覆盖占位文件）。依赖层已缓存，这里只重编工作区成员。
+# COPY 会保留源文件 mtime，可能比占位产物更旧使 cargo 误判「已最新」，故先 touch 强制重编。
+COPY backend/ .
+RUN find crates -name '*.rs' -exec touch {} + \
+    && cargo build --bin platform-server \
+    && cp target/debug/platform-server /usr/local/bin/platform-server
+
+########## 前端：装依赖（由 Vite dev server 直接跑） ##########
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./frontend/
+RUN cd frontend && pnpm install --frozen-lockfile
+COPY frontend/ ./frontend/
+
+# 默认配置（可挂载 /etc/platform 覆盖；数据库地址等由环境变量覆盖）
+COPY config/ /etc/platform/
+COPY deploy/entrypoint.dev.sh /usr/local/bin/entrypoint.dev.sh
+RUN chmod +x /usr/local/bin/entrypoint.dev.sh
+
+ENV RUST_LOG=info
+# 5173: Vite dev server   3000: 管理 API   3001: MCP   15020: Prometheus 指标
+EXPOSE 5173 3000 3001 15020
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.dev.sh"]

@@ -5,9 +5,15 @@
         <a-descriptions-item :label="$t('datasource.id')">{{ data?.id }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.name')">{{ data?.name }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.type')">{{ data?.db_type }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.host')">{{ data?.host }}:{{ data?.port }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('datasource.host')"
+          >{{ data?.host }}:{{ data?.port }}</a-descriptions-item
+        >
         <a-descriptions-item :label="$t('datasource.database')">{{ data?.database }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.username')">{{ data?.username }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('datasource.credential')">
+          <a-tag v-if="data?.has_password" color="green">{{ $t('datasource.credentialPassword') }}</a-tag>
+          <a-tag v-else>{{ data?.credential_ref?.type || '-' }}</a-tag>
+        </a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.readonly')">
           <a-tag :color="data?.readonly ? 'green' : 'red'">
             {{ data?.readonly ? $t('common.yes') : $t('common.no') }}
@@ -23,7 +29,9 @@
           <a-tag v-for="s in data?.allowed_schemas || []" :key="s">{{ s }}</a-tag>
         </a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.poolStatus')" :span="2">
-          max={{ data?.pool_config?.max_connections }} / acquire_timeout={{ data?.pool_config?.acquire_timeout_secs }}s
+          max={{ data?.pool_config?.max_connections }} / acquire_timeout={{
+            data?.pool_config?.acquire_timeout_secs
+          }}s
         </a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.lastHealth')" :span="2">
           <template v-if="health">
@@ -101,8 +109,9 @@ onMounted(load)
   justify-content: flex-end;
   gap: 8px;
 }
+
 .latency {
   margin-left: 8px;
-  color: rgba(0, 0, 0, 0.45);
+  color: rgb(0 0 0 / 45%);
 }
 </style>

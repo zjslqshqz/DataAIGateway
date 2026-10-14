@@ -1,9 +1,10 @@
 export type DataSourceType = 'postgres' | 'mysql' | 'sqlite'
 export type DataSourceStatus = 'enabled' | 'disabled'
 
-/** 凭证引用（见规格书 BE-02 / BE-14），禁止明文存储 */
+/** 凭证引用（见规格书 BE-02 / BE-14 与 interfaces.md v2 §9.2）。
+ *  type=encrypted 时服务端只回「引用形状」；密文/密钥版本不经响应下发。 */
 export interface CredentialRef {
-  type: 'env' | 'vault' | 'k8s' | 'inline'
+  type: 'env' | 'vault' | 'k8s' | 'inline' | 'encrypted'
   var?: string
   path?: string
   key?: string
@@ -33,8 +34,23 @@ export interface DataSource {
   readonly: boolean
   allowed_schemas: string[]
   status: DataSourceStatus
+  /** 见 v2 §9.3：响应永不回传明文密码，仅标识是否已设置 */
+  has_password?: boolean
   created_at?: string
   updated_at?: string
+}
+
+/** 表单凭证方式：默认账号密码，env/vault/k8s 收进「高级」（v2 §13 / 决策 D2） */
+export type CredentialMode = 'password' | 'env' | 'vault' | 'k8s'
+
+/**
+ * create / update 请求体（v2 §9.3）：
+ * - `password` 为明文，仅入站；编辑时缺失或空串表示不修改已有密码
+ * - 传 `password` 时由服务端加密并写入 `credential_ref(type=encrypted)`，前端无需构造
+ */
+export type DataSourcePayload = Partial<Omit<DataSource, 'credential_ref'>> & {
+  credential_ref?: CredentialRef
+  password?: string
 }
 
 /** 后端 `POST /api/v1/datasources/:id/test` 的返回，对应 core 的 `HealthReport`。 */

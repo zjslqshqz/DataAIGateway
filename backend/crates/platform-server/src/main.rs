@@ -22,7 +22,9 @@ use clap::Parser;
 use platform_admin::{build_router, AdminState, ApiResponse};
 use platform_auth::{hash_password, AuthService};
 use platform_core::{DataSourceStatus, HotReloadConfig, Role};
-use platform_datasource::{CompositeResolver, CredentialResolver, DataSourceRegistry};
+use platform_datasource::{
+    CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
+};
 use platform_gateway::{
     serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
     JwtSdkAuthProvider, McpRouter, ToolBackend,
@@ -43,6 +45,12 @@ async fn main() -> anyhow::Result<()> {
     let cfg = config::load(&args.config)?;
     logging::init(&cfg.logging.level, &cfg.logging.format);
     info!(config = %args.config.display(), "starting platform-server");
+
+    // --- master key (v2 §9.1) -------------------------------------------
+    // Required, read straight from the environment (never YAML). A missing or
+    // malformed key is a hard failure — we never fall back to plaintext.
+    let cipher = Arc::new(CredentialCipher::from_env().map_err(|e| anyhow::anyhow!("{e}"))?);
+    info!("credential cipher ready (master key loaded)");
 
     // Hot-reloadable config; the watcher must outlive startup or watching stops.
     let hot = HotReloadConfig::new(cfg.clone());
@@ -78,7 +86,10 @@ async fn main() -> anyhow::Result<()> {
     // from the environment by default; Vault / K8s resolvers are attached here
     // once configured.
     let registry = Arc::new(DataSourceRegistry::new());
-    let resolver: Arc<dyn CredentialResolver> = Arc::new(CompositeResolver::environment_only());
+    let resolver: Arc<dyn CredentialResolver> = Arc::new(
+        CompositeResolver::environment_only()
+            .with_encrypted(EncryptedResolver::new((*cipher).clone())),
+    );
     register_stored_datasources(
         &storage,
         &registry,
@@ -114,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
         mcp.clone(),
         registry.clone(),
         resolver,
+        cipher.clone(),
         hot.clone(),
         DEFAULT_TENANT,
     );

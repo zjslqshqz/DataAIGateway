@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use platform_core::{DataSourceStatus, DatabaseType, HealthReport};
 use platform_storage::DataSourceRecord;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::response::ApiError;
 
@@ -86,10 +86,11 @@ pub struct DataSourceListQuery {
     pub page_size: Option<u32>,
 }
 
-/// Create / update body. `credential_ref` and `pool_config` stay opaque JSON so
-/// the admin API never has to know their full shape — `platform-datasource`
-/// validates them at registration time. A plaintext `inline` credential value
-/// is rejected here (spec: inline is local-test only).
+/// Create / update body.
+///
+/// Credentials arrive either as a plaintext `password` (encrypted server-side,
+/// v2 §9.3) or as an opaque `credential_ref` (`env` / `vault` / `k8s`). A
+/// plaintext `inline` reference is rejected here. `pool_config` stays opaque.
 #[derive(Debug, Deserialize)]
 pub struct DataSourceUpsertRequest {
     pub id: String,
@@ -103,7 +104,13 @@ pub struct DataSourceUpsertRequest {
     pub database: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
-    pub credential_ref: Value,
+    /// Opaque credential reference. Ignored when `password` is supplied.
+    #[serde(default)]
+    pub credential_ref: Option<Value>,
+    /// Plaintext password — **inbound only, never persisted or echoed**. Empty
+    /// or absent leaves any existing password unchanged (§9.3).
+    #[serde(default)]
+    pub password: Option<String>,
     #[serde(default)]
     pub pool_config: Option<Value>,
     #[serde(default = "default_true")]
@@ -113,11 +120,18 @@ pub struct DataSourceUpsertRequest {
 }
 
 impl DataSourceUpsertRequest {
-    /// Reject a plaintext credential reference before it can be persisted.
-    /// A malformed body is a client error, so it maps to HTTP 400.
-    pub fn validate_credential(&self) -> Result<(), ApiError> {
-        let kind = self
-            .credential_ref
+    /// The inbound password to encrypt, or `None` when absent/empty (no-op).
+    pub fn password(&self) -> Option<&str> {
+        self.password.as_deref().filter(|p| !p.is_empty())
+    }
+
+    /// Validate an opaque credential reference, if one was supplied. A
+    /// malformed body is a client error, so it maps to HTTP 400.
+    pub fn validate_credential_ref(&self) -> Result<(), ApiError> {
+        let Some(value) = self.credential_ref.as_ref() else {
+            return Ok(());
+        };
+        let kind = value
             .get("type")
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -133,23 +147,105 @@ impl DataSourceUpsertRequest {
     }
 }
 
+/// `POST /api/v1/datasources/test` — probe an **unsaved** data source using the
+/// form's plaintext (optimization-plan §1.3). Same fields as create; `id` is
+/// optional (generated for the probe when absent).
+#[derive(Debug, Deserialize)]
+pub struct DataSourceTestRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub db_type: DatabaseType,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub port: Option<i32>,
+    #[serde(default)]
+    pub database: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub credential_ref: Option<Value>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub pool_config: Option<Value>,
+    #[serde(default = "default_true")]
+    pub readonly: bool,
+    #[serde(default)]
+    pub allowed_schemas: Vec<String>,
+}
+
 /// Enable / disable body for `PATCH /api/v1/datasources/:id`.
 #[derive(Debug, Deserialize)]
 pub struct StatusPatchRequest {
     pub status: DataSourceStatus,
 }
 
-/// A data source with its live health probe (enriched at read time).
+/// A data source as returned by the API. Fields are listed explicitly (rather
+/// than flattening the storage row) so internal columns such as
+/// `credential_enc` / `key_version` never leak (§9.3).
 #[derive(Debug, Serialize)]
 pub struct DataSourceDto {
-    #[serde(flatten)]
-    pub record: DataSourceRecord,
+    pub id: String,
+    pub tenant_id: String,
+    pub name: String,
+    pub db_type: DatabaseType,
+    pub host: Option<String>,
+    pub port: Option<i32>,
+    pub database: Option<String>,
+    pub username: Option<String>,
+    /// Opaque credential reference. An `encrypted` reference is reduced to its
+    /// type tag — the ciphertext/nonce stay server-side.
+    pub credential_ref: Value,
+    pub pool_config: Value,
+    pub readonly: bool,
+    pub allowed_schemas: Vec<String>,
+    pub status: DataSourceStatus,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    /// Whether an encrypted credential is stored. The plaintext `password` is
+    /// never echoed.
+    pub has_password: bool,
     pub health: Option<HealthReport>,
 }
 
 impl DataSourceDto {
     pub fn from_record(record: DataSourceRecord, health: Option<HealthReport>) -> Self {
-        Self { record, health }
+        let has_password = record.has_password();
+        Self {
+            id: record.id,
+            tenant_id: record.tenant_id,
+            name: record.name,
+            db_type: record.db_type,
+            host: record.host,
+            port: record.port,
+            database: record.database,
+            username: record.username,
+            credential_ref: redact_credential_ref(record.credential_ref),
+            pool_config: record.pool_config,
+            readonly: record.readonly,
+            allowed_schemas: record.allowed_schemas,
+            status: record.status,
+            created_at: record.created_at,
+            updated_at: record.updated_at,
+            has_password,
+            health,
+        }
+    }
+}
+
+/// Reduce an `encrypted` credential reference to `{"type":"encrypted"}` so the
+/// ciphertext/nonce never reach the client. `env`/`vault`/`k8s` references are
+/// non-secret and returned unchanged.
+fn redact_credential_ref(reference: Value) -> Value {
+    let is_encrypted = reference
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t == "encrypted");
+    if is_encrypted {
+        json!({ "type": "encrypted" })
+    } else {
+        reference
     }
 }
 
@@ -233,12 +329,13 @@ mod tests {
             port: None,
             database: None,
             username: None,
-            credential_ref: serde_json::json!({"type": "inline", "value": "hunter2"}),
+            credential_ref: Some(serde_json::json!({"type": "inline", "value": "hunter2"})),
+            password: None,
             pool_config: None,
             readonly: true,
             allowed_schemas: vec![],
         };
-        assert!(req.validate_credential().is_err());
+        assert!(req.validate_credential_ref().is_err());
     }
 
     #[test]
@@ -251,11 +348,121 @@ mod tests {
             port: None,
             database: None,
             username: None,
-            credential_ref: serde_json::json!({"type": "env", "var": "PG_PASSWORD"}),
+            credential_ref: Some(serde_json::json!({"type": "env", "var": "PG_PASSWORD"})),
+            password: None,
             pool_config: None,
             readonly: true,
             allowed_schemas: vec![],
         };
-        assert!(req.validate_credential().is_ok());
+        assert!(req.validate_credential_ref().is_ok());
+    }
+
+    #[test]
+    fn password_presence_ignores_empty_string() {
+        let mut req = DataSourceUpsertRequest {
+            id: "ds".into(),
+            name: "ds".into(),
+            db_type: DatabaseType::Postgres,
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            credential_ref: None,
+            password: None,
+            pool_config: None,
+            readonly: true,
+            allowed_schemas: vec![],
+        };
+        assert_eq!(req.password(), None);
+        req.password = Some(String::new());
+        assert_eq!(req.password(), None, "empty password means 'no change'");
+        req.password = Some("s3cret".into());
+        assert_eq!(req.password(), Some("s3cret"));
+    }
+
+    #[test]
+    fn absent_credential_ref_is_accepted_by_ref_check() {
+        let req = DataSourceUpsertRequest {
+            id: "ds".into(),
+            name: "ds".into(),
+            db_type: DatabaseType::Postgres,
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            credential_ref: None,
+            password: Some("p".into()),
+            pool_config: None,
+            readonly: true,
+            allowed_schemas: vec![],
+        };
+        assert!(req.validate_credential_ref().is_ok());
+    }
+
+    fn record_with(credential_ref: Value, encrypted: bool) -> DataSourceRecord {
+        DataSourceRecord {
+            id: "ds-a".into(),
+            tenant_id: "t1".into(),
+            name: "Analytics".into(),
+            db_type: DatabaseType::Postgres,
+            host: Some("pg.internal".into()),
+            port: Some(5432),
+            database: Some("analytics".into()),
+            username: Some("reader".into()),
+            credential_ref,
+            credential_enc: encrypted.then(|| "cipher".to_string()),
+            key_version: encrypted.then_some(1),
+            pool_config: serde_json::json!({}),
+            readonly: true,
+            allowed_schemas: vec![],
+            status: DataSourceStatus::Enabled,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn dto_redacts_encrypted_credential_and_hides_internal_columns() {
+        let record = record_with(
+            serde_json::json!({
+                "type": "encrypted",
+                "ciphertext": "Y2lwaGVy",
+                "nonce": "bm9uY2U",
+                "key_version": 1
+            }),
+            true,
+        );
+        let dto = DataSourceDto::from_record(record, None);
+        let value = serde_json::to_value(&dto).unwrap();
+
+        assert_eq!(value["has_password"], true);
+        assert_eq!(value["credential_ref"], json!({ "type": "encrypted" }));
+        assert!(
+            value.get("credential_enc").is_none(),
+            "must not expose credential_enc"
+        );
+        assert!(
+            value.get("key_version").is_none(),
+            "must not expose key_version"
+        );
+
+        let text = value.to_string();
+        assert!(!text.contains("ciphertext"), "ciphertext leaked: {text}");
+        assert!(!text.contains("nonce"), "nonce leaked: {text}");
+    }
+
+    #[test]
+    fn dto_keeps_env_ref_and_reports_no_password() {
+        let record = record_with(serde_json::json!({"type": "env", "var": "PG_PW"}), false);
+        let dto = DataSourceDto::from_record(record, None);
+        let value = serde_json::to_value(&dto).unwrap();
+
+        assert_eq!(value["has_password"], false);
+        assert_eq!(
+            value["credential_ref"],
+            json!({"type": "env", "var": "PG_PW"})
+        );
+        assert_eq!(value["host"], "pg.internal");
+        assert_eq!(value["port"], 5432);
     }
 }

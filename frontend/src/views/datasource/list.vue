@@ -1,7 +1,7 @@
 <template>
   <PageContainer :title="$t('datasource.list')">
     <template #extra>
-      <a-button type="primary" @click="openCreate">
+      <a-button type="primary" data-testid="ds-create" @click="openCreate">
         <template #icon><PlusOutlined /></template>
         {{ $t('datasource.create') }}
       </a-button>
@@ -9,12 +9,22 @@
 
     <a-form layout="inline" class="search-bar">
       <a-form-item>
-        <a-select v-model:value="query.type" style="width: 140px" :placeholder="$t('datasource.allTypes')" allow-clear>
+        <a-select
+          v-model:value="query.type"
+          style="width: 140px"
+          :placeholder="$t('datasource.allTypes')"
+          allow-clear
+        >
           <a-select-option v-for="tp in TYPES" :key="tp" :value="tp">{{ tp }}</a-select-option>
         </a-select>
       </a-form-item>
       <a-form-item>
-        <a-select v-model:value="query.status" style="width: 140px" :placeholder="$t('datasource.allStatus')" allow-clear>
+        <a-select
+          v-model:value="query.status"
+          style="width: 140px"
+          :placeholder="$t('datasource.allStatus')"
+          allow-clear
+        >
           <a-select-option value="enabled">{{ $t('common.enabled') }}</a-select-option>
           <a-select-option value="disabled">{{ $t('common.disabled') }}</a-select-option>
         </a-select>
@@ -42,7 +52,9 @@
     >
       <a-table-column key="name" :title="$t('datasource.name')" data-index="name" />
       <a-table-column key="type" :title="$t('datasource.type')">
-        <template #default="{ record }"><a-tag color="blue">{{ record.db_type }}</a-tag></template>
+        <template #default="{ record }"
+          ><a-tag color="blue">{{ record.db_type }}</a-tag></template
+        >
       </a-table-column>
       <a-table-column key="host" :title="$t('datasource.host')" data-index="host" />
       <a-table-column key="database" :title="$t('datasource.database')" data-index="database" />
@@ -80,7 +92,10 @@
           <a-divider type="vertical" />
           <a @click="onTest(record)">{{ $t('datasource.testConnection') }}</a>
           <a-divider type="vertical" />
-          <a-popconfirm :title="$t('datasource.deleteConfirm', { name: record.name })" @confirm="onDelete(record)">
+          <a-popconfirm
+            :title="$t('datasource.deleteConfirm', { name: record.name })"
+            @confirm="onDelete(record)"
+          >
             <a class="danger">{{ $t('common.delete') }}</a>
           </a-popconfirm>
         </template>
@@ -182,10 +197,12 @@ onMounted(load)
 .search-bar {
   margin-bottom: 16px;
 }
+
 .latency {
   margin-left: 8px;
-  color: rgba(0, 0, 0, 0.45);
+  color: rgb(0 0 0 / 45%);
 }
+
 .danger {
   color: #ff4d4f;
 }

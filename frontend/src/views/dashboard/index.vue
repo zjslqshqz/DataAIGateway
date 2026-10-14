@@ -146,6 +146,7 @@ onMounted(async () => {
 .mt-16 {
   margin-top: 16px;
 }
+
 .chart {
   height: 320px;
 }

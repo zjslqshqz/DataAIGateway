@@ -20,6 +20,10 @@ hashicorp_vault = { workspace = true }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 tracing = { workspace = true }
+# P0 credential encryption (interfaces.md §9). `ring` is already in the
+# dependency graph (via rustls) so this adds no new download.
+ring = "0.17"
+base64 = "0.22"
 
 [dev-dependencies]
 testcontainers = { workspace = true }

@@ -21,10 +21,14 @@ export const useAppStore = defineStore('app', () => {
     document.documentElement.classList.toggle('dark', themeMode.value === 'dark')
   }
 
-  watch(themeMode, (v) => {
-    localStorage.setItem(THEME_KEY, v)
-    applyTheme()
-  }, { immediate: true })
+  watch(
+    themeMode,
+    (v) => {
+      localStorage.setItem(THEME_KEY, v)
+      applyTheme()
+    },
+    { immediate: true },
+  )
   watch(locale, (v) => localStorage.setItem(LOCALE_KEY, v), { immediate: true })
   watch(sidebarCollapsed, (v) => localStorage.setItem(SIDEBAR_KEY, String(v)))
   watch(primaryColor, (v) => localStorage.setItem(PRIMARY_KEY, v))

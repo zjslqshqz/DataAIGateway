@@ -22,12 +22,14 @@ defineProps<{ title?: string }>()
   border-radius: 8px;
   padding: 16px;
 }
+
 .page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-bottom: 16px;
 }
+
 .page-title {
   margin: 0;
   font-size: 18px;

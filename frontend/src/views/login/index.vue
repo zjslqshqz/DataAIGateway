@@ -8,7 +8,13 @@
           :label="$t('login.username')"
           :rules="[{ required: true, message: $t('login.usernameRequired') }]"
         >
-          <a-input v-model:value="form.username" size="large" allow-clear :placeholder="$t('login.username')">
+          <a-input
+            v-model:value="form.username"
+            size="large"
+            allow-clear
+            data-testid="login-username"
+            :placeholder="$t('login.username')"
+          >
             <template #prefix><UserOutlined /></template>
           </a-input>
         </a-form-item>
@@ -17,12 +23,24 @@
           :label="$t('login.password')"
           :rules="[{ required: true, message: $t('login.passwordRequired') }]"
         >
-          <a-input-password v-model:value="form.password" size="large" :placeholder="$t('login.password')">
+          <a-input-password
+            v-model:value="form.password"
+            size="large"
+            data-testid="login-password"
+            :placeholder="$t('login.password')"
+          >
             <template #prefix><LockOutlined /></template>
           </a-input-password>
         </a-form-item>
         <a-form-item>
-          <a-button type="primary" html-type="submit" size="large" block :loading="loading">
+          <a-button
+            type="primary"
+            html-type="submit"
+            size="large"
+            block
+            data-testid="login-submit"
+            :loading="loading"
+          >
             {{ $t('login.submit') }}
           </a-button>
         </a-form-item>
@@ -68,12 +86,14 @@ async function onSubmit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, rgba(22, 119, 255, 0.12), rgba(114, 46, 209, 0.12));
+  background: linear-gradient(135deg, rgb(22 119 255 / 12%), rgb(114 46 209 / 12%));
 }
+
 .login-card {
   width: 380px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
 }
+
 .brand {
   text-align: center;
   font-size: 20px;

@@ -28,6 +28,10 @@ pub fn build_router(state: AdminState) -> Router {
                 .delete(handlers::datasource::delete),
         )
         .route(
+            "/api/v1/datasources/test",
+            post(handlers::datasource::test_unsaved),
+        )
+        .route(
             "/api/v1/datasources/{id}/test",
             post(handlers::datasource::test),
         )
@@ -66,6 +70,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/v1/datasources/{id}"),
     ("PATCH", "/api/v1/datasources/{id}"),
     ("DELETE", "/api/v1/datasources/{id}"),
+    ("POST", "/api/v1/datasources/test"),
     ("POST", "/api/v1/datasources/{id}/test"),
     ("GET", "/api/v1/mcp/external"),
     ("POST", "/api/v1/mcp/external"),

@@ -10,12 +10,20 @@ services:
       - "3000:3000"               # 管理 API（/api/v1/*）
       - "3001:3001"               # MCP Streamable HTTP（/mcp）
       - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
+    # 把 .env 里的所有变量注入容器（可选文件），与生产 compose 行为一致：
+    # 「env」型凭证引用的变量（数据源密码等）只需写在 .env。
+    env_file:
+      - path: .env
+        required: false
     environment:
       - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
       - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+      # 数据源凭证加密主密钥（base64 32B）：由 .env 的 MASTER_KEY 注入，缺失/非法即 fail-fast
+      - PLATFORM_MASTER_KEY=${MASTER_KEY:?请在 .env 中设置 MASTER_KEY（base64 32 字节，openssl rand -base64 32）}
       # 容器内需绑 0.0.0.0 才能被 host 端口映射抓到；host 侧仍只映射 127.0.0.1
       - PLATFORM_STATS_ADDR=0.0.0.0:15020
-      - RUST_LOG=info
+      # 日志级别：在 .env 设 RUST_LOG=debug 即生效（与生产 compose 一致）
+      - RUST_LOG=${RUST_LOG:-info}
     volumes:
       - ./config:/etc/platform:ro
     healthcheck:
