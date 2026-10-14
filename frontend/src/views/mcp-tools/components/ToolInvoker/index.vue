@@ -396,12 +396,12 @@ function csvCell(value: unknown): string {
 
 <style scoped>
 .desc {
-  color: rgb(0 0 0 / 65%);
+  color: var(--app-text-secondary);
 }
 
 .hint {
   font-size: 12px;
-  color: rgb(0 0 0 / 45%);
+  color: var(--app-text-tertiary);
 }
 
 .template-bar {
@@ -422,7 +422,7 @@ function csvCell(value: unknown): string {
 
 .precheck-reason {
   font-size: 12px;
-  color: #cf1322;
+  color: var(--app-error);
 }
 
 .meta {
@@ -433,7 +433,7 @@ function csvCell(value: unknown): string {
 }
 
 .result {
-  background: rgb(0 0 0 / 4%);
+  background: var(--app-fill);
   border-radius: 4px;
   padding: 12px;
   max-height: 320px;
@@ -452,12 +452,12 @@ function csvCell(value: unknown): string {
 }
 
 .null {
-  color: rgb(0 0 0 / 25%);
+  color: var(--app-text-quaternary);
   font-style: italic;
 }
 
 .group {
-  border: 1px solid rgb(0 0 0 / 8%);
+  border: 1px solid var(--app-border);
   border-radius: 4px;
   padding: 8px 12px 0;
 }

@@ -18,7 +18,7 @@ defineProps<{ title?: string }>()
 
 <style scoped>
 .page-container {
-  background: var(--ant-color-bg-container, #fff);
+  background: var(--app-bg-container);
   border-radius: 8px;
   padding: 16px;
 }

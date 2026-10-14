@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
+import { DEFAULT_PRIMARY_COLOR } from '@/theme/tokens'
 
 export type ThemeMode = 'light' | 'dark'
 export type Locale = 'zh-CN' | 'en-US'
@@ -14,7 +15,7 @@ export const useAppStore = defineStore('app', () => {
   const themeMode = ref<ThemeMode>((localStorage.getItem(THEME_KEY) as ThemeMode) || 'light')
   const locale = ref<Locale>((localStorage.getItem(LOCALE_KEY) as Locale) || 'zh-CN')
   const sidebarCollapsed = ref<boolean>(localStorage.getItem(SIDEBAR_KEY) === 'true')
-  const primaryColor = ref<string>(localStorage.getItem(PRIMARY_KEY) || '#1677ff')
+  const primaryColor = ref<string>(localStorage.getItem(PRIMARY_KEY) || DEFAULT_PRIMARY_COLOR)
 
   function applyTheme() {
     document.documentElement.dataset.theme = themeMode.value

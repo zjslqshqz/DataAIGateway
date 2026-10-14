@@ -31,7 +31,7 @@ const appStore = useAppStore()
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
+  color: var(--app-on-dark);
   font-weight: 600;
   overflow: hidden;
   white-space: nowrap;

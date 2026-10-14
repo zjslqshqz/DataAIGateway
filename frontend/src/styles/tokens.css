@@ -1,0 +1,50 @@
+/*
+ * 应用级 CSS token（`docs/interfaces.md` §16.3）。
+ *
+ * 与 `src/theme/tokens.ts`（antd theme token，JS 侧）配套：色值/尺寸在这一处定义，
+ * 页面样式只引用 `var(--app-*)`，**不得再散写 rgb()/十六进制色值**。暗色模式经
+ * `html[data-theme='dark']` 覆盖（见 `stores/app.ts` 的 applyTheme）。
+ */
+:root {
+  /* 文本层级 */
+  --app-text-secondary: rgb(0 0 0 / 65%);
+  --app-text-tertiary: rgb(0 0 0 / 45%);
+  --app-text-quaternary: rgb(0 0 0 / 25%);
+  --app-text-strong: rgb(0 0 0 / 60%);
+
+  /* 填充 / 边框 */
+  --app-fill: rgb(0 0 0 / 4%);
+  --app-border: rgb(0 0 0 / 8%);
+
+  /* 容器底色（页面卡片） */
+  --app-bg-container: #fff;
+
+  /* 交互态底色（主色浅色叠加） */
+  --app-hover-bg: rgb(22 119 255 / 8%);
+  --app-active-bg: rgb(22 119 255 / 16%);
+
+  /* 语义色 */
+  --app-error: #cf1322;
+
+  /* 深色底上的前景（侧边栏等） */
+  --app-on-dark: #fff;
+
+  /* 装饰（登录页品牌渐变 / 阴影） */
+  --app-brand-from: rgb(22 119 255 / 12%);
+  --app-brand-to: rgb(114 46 209 / 12%);
+  --app-shadow: 0 8px 24px rgb(0 0 0 / 8%);
+}
+
+html[data-theme='dark'] {
+  --app-text-secondary: rgb(255 255 255 / 75%);
+  --app-text-tertiary: rgb(255 255 255 / 55%);
+  --app-text-quaternary: rgb(255 255 255 / 35%);
+  --app-text-strong: rgb(255 255 255 / 85%);
+  --app-fill: rgb(255 255 255 / 8%);
+  --app-border: rgb(255 255 255 / 14%);
+  --app-bg-container: #141414;
+  --app-hover-bg: rgb(22 119 255 / 20%);
+  --app-active-bg: rgb(22 119 255 / 32%);
+  --app-error: #ff7875;
+  --app-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+}

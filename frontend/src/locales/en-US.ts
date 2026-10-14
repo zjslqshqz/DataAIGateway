@@ -21,6 +21,8 @@ export default {
     yes: 'Yes',
     no: 'No',
     comingSoon: 'Coming soon',
+    empty: 'No data',
+    error: 'Something went wrong',
   },
   menu: {
     dashboard: 'Dashboard',

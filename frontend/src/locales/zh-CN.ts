@@ -21,6 +21,8 @@ export default {
     yes: '是',
     no: '否',
     comingSoon: '功能建设中',
+    empty: '暂无数据',
+    error: '出错了',
   },
   menu: {
     dashboard: '仪表盘',

@@ -2,10 +2,13 @@
   <PageContainer :title="$t('mcpResources.title')">
     <a-row :gutter="16">
       <a-col :span="10">
-        <a-spin :spinning="store.loadingResources">
+        <AsyncState
+          :loading="store.loadingResources"
+          :empty="!store.resources.length"
+          :empty-text="$t('mcpResources.empty')"
+        >
           <a-card :title="$t('mcpResources.items')" size="small">
-            <a-empty v-if="!store.resources.length" :description="$t('mcpResources.empty')" />
-            <div v-else class="uri-list">
+            <div class="uri-list">
               <div
                 v-for="r in store.resources"
                 :key="r.uri"
@@ -40,7 +43,7 @@
               <div v-if="t.description" class="uri-desc">{{ t.description }}</div>
             </div>
           </a-card>
-        </a-spin>
+        </AsyncState>
       </a-col>
 
       <a-col :span="14">
@@ -81,6 +84,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import PageContainer from '@/layout/PageContainer.vue'
+import AsyncState from '@/components/AsyncState.vue'
 import { useMcpStore } from '@/stores/mcp'
 import type { ResourceBody, ResourceSpec } from '@/types/mcp'
 
@@ -131,11 +135,11 @@ onMounted(() => {
 }
 
 .uri-item:hover {
-  background: rgb(22 119 255 / 8%);
+  background: var(--app-hover-bg);
 }
 
 .uri-item.active {
-  background: rgb(22 119 255 / 16%);
+  background: var(--app-active-bg);
   font-weight: 600;
 }
 
@@ -147,7 +151,7 @@ onMounted(() => {
 .uri-desc,
 .uri-echo {
   font-size: 12px;
-  color: rgb(0 0 0 / 45%);
+  color: var(--app-text-tertiary);
   word-break: break-all;
 }
 
@@ -163,7 +167,7 @@ onMounted(() => {
 }
 
 .result {
-  background: rgb(0 0 0 / 4%);
+  background: var(--app-fill);
   border-radius: 4px;
   padding: 12px;
   max-height: 360px;

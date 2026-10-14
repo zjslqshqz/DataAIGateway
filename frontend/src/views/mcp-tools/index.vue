@@ -127,11 +127,11 @@ function parseArgs(raw: unknown): Record<string, unknown> | null {
 }
 
 .tool-item:hover {
-  background: rgb(22 119 255 / 8%);
+  background: var(--app-hover-bg);
 }
 
 .tool-item.active {
-  background: rgb(22 119 255 / 16%);
+  background: var(--app-active-bg);
   font-weight: 600;
 }
 
@@ -141,6 +141,6 @@ function parseArgs(raw: unknown): Record<string, unknown> | null {
 
 .time {
   font-size: 12px;
-  color: rgb(0 0 0 / 45%);
+  color: var(--app-text-tertiary);
 }
 </style>

@@ -1,9 +1,10 @@
 <template>
-  <a-drawer
+  <FormDrawer
     :open="open"
     :title="editing ? $t('datasource.edit') : $t('datasource.create')"
     :width="560"
-    @close="close"
+    @update:open="emit('update:open', $event)"
+    @submit="onSave"
   >
     <a-form ref="formRef" layout="vertical" :model="form">
       <a-divider orientation="left">{{ $t('datasource.sectionBasic') }}</a-divider>
@@ -155,7 +156,7 @@
         $t('common.save')
       }}</a-button>
     </template>
-  </a-drawer>
+  </FormDrawer>
 </template>
 
 <script setup lang="ts">
@@ -163,6 +164,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import type { FormInstance } from 'ant-design-vue'
+import FormDrawer from '@/components/FormDrawer.vue'
 import * as dsApi from '@/api/datasource'
 import { useDataSourceStore } from '@/stores/datasource'
 import type {

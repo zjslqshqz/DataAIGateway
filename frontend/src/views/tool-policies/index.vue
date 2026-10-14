@@ -1,118 +1,120 @@
 <template>
-  <PageContainer :title="$t('toolPolicy.title')">
-    <a-form layout="inline" class="search-bar">
-      <a-form-item :label="$t('toolPolicy.datasource')">
-        <a-select
-          v-model:value="datasourceId"
-          style="width: 260px"
-          :placeholder="$t('toolPolicy.pickDatasource')"
-          :loading="loadingSources"
-          @change="loadPolicies"
+  <AppListPage
+    :title="$t('toolPolicy.title')"
+    :data-source="rows"
+    :loading="loading"
+    row-key="name"
+    size="small"
+    :empty-text="$t('toolPolicy.noRows')"
+  >
+    <template #filters>
+      <a-form layout="inline">
+        <a-form-item :label="$t('toolPolicy.datasource')">
+          <a-select
+            v-model:value="datasourceId"
+            style="width: 260px"
+            :placeholder="$t('toolPolicy.pickDatasource')"
+            :loading="loadingSources"
+            @change="loadPolicies"
+          >
+            <a-select-option v-for="ds in sources" :key="ds.id" :value="ds.id">
+              {{ ds.name }} ({{ ds.id }})
+            </a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item>
+          <a-button :disabled="!datasourceId" :loading="loading" @click="loadPolicies">
+            {{ $t('common.refresh') }}
+          </a-button>
+        </a-form-item>
+      </a-form>
+    </template>
+
+    <template #prepend>
+      <a-alert class="hint" type="info" show-icon :message="$t('toolPolicy.hint')" />
+    </template>
+
+    <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" />
+    <a-table-column key="enabled" :title="$t('toolPolicy.enabled')" :width="90">
+      <template #default="{ record }">
+        <a-switch v-model:checked="record.enabled" />
+      </template>
+    </a-table-column>
+    <a-table-column key="max_rows" :title="$t('toolPolicy.maxRows')" :width="130">
+      <template #default="{ record }">
+        <a-input-number
+          v-model:value="record.max_rows"
+          :min="1"
+          :placeholder="$t('toolPolicy.inherit')"
+          style="width: 100%"
+        />
+      </template>
+    </a-table-column>
+    <a-table-column key="max_bytes" :title="$t('toolPolicy.maxBytes')" :width="140">
+      <template #default="{ record }">
+        <a-input-number
+          v-model:value="record.max_bytes"
+          :min="1"
+          :placeholder="$t('toolPolicy.inherit')"
+          style="width: 100%"
+        />
+      </template>
+    </a-table-column>
+    <a-table-column key="timeout_secs" :title="$t('toolPolicy.timeout')" :width="130">
+      <template #default="{ record }">
+        <a-input-number
+          v-model:value="record.timeout_secs"
+          :min="1"
+          :placeholder="$t('toolPolicy.inherit')"
+          style="width: 100%"
+        />
+      </template>
+    </a-table-column>
+    <a-table-column key="qps" :title="$t('toolPolicy.qps')" :width="110">
+      <template #default="{ record }">
+        <a-input-number
+          v-model:value="record.qps"
+          :min="1"
+          :placeholder="$t('toolPolicy.inherit')"
+          style="width: 100%"
+        />
+      </template>
+    </a-table-column>
+    <a-table-column key="confirm_required" :title="$t('toolPolicy.confirm')" :width="110">
+      <template #default="{ record }">
+        <a-switch v-model:checked="record.confirm_required" />
+      </template>
+    </a-table-column>
+    <a-table-column key="actions" :title="$t('common.actions')" :width="180">
+      <template #default="{ record }">
+        <a-button
+          size="small"
+          type="primary"
+          :disabled="!isDirty(record)"
+          :loading="saving[record.name]"
+          @click="save(record)"
         >
-          <a-select-option v-for="ds in sources" :key="ds.id" :value="ds.id">
-            {{ ds.name }} ({{ ds.id }})
-          </a-select-option>
-        </a-select>
-      </a-form-item>
-      <a-form-item>
-        <a-button :disabled="!datasourceId" :loading="loading" @click="loadPolicies">
-          {{ $t('common.refresh') }}
+          {{ $t('common.save') }}
         </a-button>
-      </a-form-item>
-    </a-form>
-
-    <a-alert class="hint" type="info" show-icon :message="$t('toolPolicy.hint')" />
-
-    <a-table
-      :data-source="rows"
-      :loading="loading"
-      row-key="name"
-      size="small"
-      :pagination="false"
-      :locale="{ emptyText: $t('toolPolicy.noRows') }"
-    >
-      <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" />
-      <a-table-column key="enabled" :title="$t('toolPolicy.enabled')" :width="90">
-        <template #default="{ record }">
-          <a-switch v-model:checked="record.enabled" />
-        </template>
-      </a-table-column>
-      <a-table-column key="max_rows" :title="$t('toolPolicy.maxRows')" :width="130">
-        <template #default="{ record }">
-          <a-input-number
-            v-model:value="record.max_rows"
-            :min="1"
-            :placeholder="$t('toolPolicy.inherit')"
-            style="width: 100%"
-          />
-        </template>
-      </a-table-column>
-      <a-table-column key="max_bytes" :title="$t('toolPolicy.maxBytes')" :width="140">
-        <template #default="{ record }">
-          <a-input-number
-            v-model:value="record.max_bytes"
-            :min="1"
-            :placeholder="$t('toolPolicy.inherit')"
-            style="width: 100%"
-          />
-        </template>
-      </a-table-column>
-      <a-table-column key="timeout_secs" :title="$t('toolPolicy.timeout')" :width="130">
-        <template #default="{ record }">
-          <a-input-number
-            v-model:value="record.timeout_secs"
-            :min="1"
-            :placeholder="$t('toolPolicy.inherit')"
-            style="width: 100%"
-          />
-        </template>
-      </a-table-column>
-      <a-table-column key="qps" :title="$t('toolPolicy.qps')" :width="110">
-        <template #default="{ record }">
-          <a-input-number
-            v-model:value="record.qps"
-            :min="1"
-            :placeholder="$t('toolPolicy.inherit')"
-            style="width: 100%"
-          />
-        </template>
-      </a-table-column>
-      <a-table-column key="confirm_required" :title="$t('toolPolicy.confirm')" :width="110">
-        <template #default="{ record }">
-          <a-switch v-model:checked="record.confirm_required" />
-        </template>
-      </a-table-column>
-      <a-table-column key="actions" :title="$t('common.actions')" :width="180">
-        <template #default="{ record }">
-          <a-button
-            size="small"
-            type="primary"
-            :disabled="!isDirty(record)"
-            :loading="saving[record.name]"
-            @click="save(record)"
-          >
-            {{ $t('common.save') }}
-          </a-button>
-          <a-button
-            size="small"
-            class="reset"
-            :disabled="isDefault(record)"
-            :loading="saving[record.name]"
-            @click="resetRow(record)"
-          >
-            {{ $t('toolPolicy.reset') }}
-          </a-button>
-        </template>
-      </a-table-column>
-    </a-table>
-  </PageContainer>
+        <a-button
+          size="small"
+          class="reset"
+          :disabled="isDefault(record)"
+          :loading="saving[record.name]"
+          @click="resetRow(record)"
+        >
+          {{ $t('toolPolicy.reset') }}
+        </a-button>
+      </template>
+    </a-table-column>
+  </AppListPage>
 </template>
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import PageContainer from '@/layout/PageContainer.vue'
+import AppListPage from '@/components/AppListPage.vue'
 import * as datasourceApi from '@/api/datasource'
 import * as mcpApi from '@/api/mcp'
 import type { DataSource } from '@/types/datasource'
@@ -272,10 +274,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.search-bar {
-  margin-bottom: 16px;
-}
-
 .hint {
   margin-bottom: 16px;
 }

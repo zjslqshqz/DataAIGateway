@@ -112,6 +112,6 @@ onMounted(load)
 
 .latency {
   margin-left: 8px;
-  color: rgb(0 0 0 / 45%);
+  color: var(--app-text-tertiary);
 }
 </style>

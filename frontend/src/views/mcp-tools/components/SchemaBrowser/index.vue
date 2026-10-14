@@ -276,7 +276,7 @@ const sampleData = computed(() =>
 }
 
 .hit:hover {
-  background: rgb(22 119 255 / 8%);
+  background: var(--app-hover-bg);
 }
 
 .hit-table {

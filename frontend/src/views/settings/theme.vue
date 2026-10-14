@@ -26,11 +26,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useAppStore } from '@/stores/app'
+import { PRIMARY_COLORS } from '@/theme/tokens'
 
 const props = defineProps<{ modelValue?: string }>()
 const emit = defineEmits<{ (e: 'change', v: string): void }>()
 
-const COLORS = ['#1677ff', '#722ed1', '#13c2c2', '#52c41a', '#fa8c16', '#eb2f96']
+const COLORS = PRIMARY_COLORS
 
 const appStore = useAppStore()
 const mode = computed(() => appStore.themeMode)
@@ -67,6 +68,6 @@ function onColorChange(c: string) {
 }
 
 .swatch.active {
-  border-color: rgb(0 0 0 / 60%);
+  border-color: var(--app-text-strong);
 }
 </style>

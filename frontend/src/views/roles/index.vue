@@ -1,95 +1,99 @@
 <template>
-  <PageContainer :title="$t('roles.title')">
-    <a-form layout="inline" class="search-bar">
-      <a-form-item :label="$t('roles.role')">
-        <a-select v-model:value="role" style="width: 180px" @change="loadGrants">
-          <a-select-option v-for="r in EDITABLE_ROLES" :key="r" :value="r">{{ r }}</a-select-option>
-        </a-select>
-      </a-form-item>
-      <a-form-item>
-        <a-button :disabled="!role" :loading="loading" @click="loadGrants">
-          {{ $t('common.refresh') }}
-        </a-button>
-      </a-form-item>
-      <a-form-item>
-        <a-button :disabled="!hasGrants" :loading="saving" @click="reset">
-          {{ $t('roles.reset') }}
-        </a-button>
-      </a-form-item>
-    </a-form>
-
-    <a-alert class="hint" type="info" show-icon :message="$t('roles.hint')">
-      <template #description>{{ $t('roles.adminLocked') }}</template>
-    </a-alert>
-
-    <a-table :data-source="rows" :loading="loading" row-key="_key" size="small" :pagination="false">
-      <a-table-column key="kind" :title="$t('roles.kind')" :width="160">
-        <template #default="{ record }">
-          <a-select v-model:value="record.kind" style="width: 100%" @change="onKindChange(record)">
-            <a-select-option v-for="k in GRANT_KINDS" :key="k" :value="k">
-              {{ $t(`roles.kind_${k}`) }}
-            </a-select-option>
+  <AppListPage :title="$t('roles.title')" :data-source="rows" :loading="loading" row-key="_key" size="small">
+    <template #filters>
+      <a-form layout="inline">
+        <a-form-item :label="$t('roles.role')">
+          <a-select v-model:value="role" style="width: 180px" @change="loadGrants">
+            <a-select-option v-for="r in EDITABLE_ROLES" :key="r" :value="r">{{ r }}</a-select-option>
           </a-select>
-        </template>
-      </a-table-column>
-      <a-table-column key="target" :title="$t('roles.target')">
-        <template #default="{ record }">
-          <a-select
-            v-if="record.kind === 'operation'"
-            v-model:value="record.target"
-            style="width: 100%"
-            :placeholder="$t('roles.pickTarget')"
-          >
-            <a-select-option v-for="op in OPERATIONS" :key="op" :value="op">{{ op }}</a-select-option>
-          </a-select>
-          <a-select
-            v-else-if="record.kind === 'tool'"
-            v-model:value="record.target"
-            style="width: 100%"
-            :placeholder="$t('roles.pickTarget')"
-          >
-            <a-select-option v-for="tool in BASE_TOOLS" :key="tool" :value="tool">
-              {{ tool }}
-            </a-select-option>
-          </a-select>
-          <a-auto-complete
-            v-else
-            v-model:value="record.target"
-            style="width: 100%"
-            :options="datasourceOptions"
-            :placeholder="$t('roles.pickDatasource')"
-          />
-        </template>
-      </a-table-column>
-      <a-table-column key="allow" :title="$t('roles.allow')" :width="100">
-        <template #default="{ record }">
-          <a-switch v-model:checked="record.allow" />
-        </template>
-      </a-table-column>
-      <a-table-column key="actions" :title="$t('common.actions')" :width="100">
-        <template #default="{ index }">
-          <a-button size="small" danger @click="removeRow(index)">
-            {{ $t('roles.remove') }}
+        </a-form-item>
+        <a-form-item>
+          <a-button :disabled="!role" :loading="loading" @click="loadGrants">
+            {{ $t('common.refresh') }}
           </a-button>
-        </template>
-      </a-table-column>
-    </a-table>
+        </a-form-item>
+        <a-form-item>
+          <a-button :disabled="!hasGrants" :loading="saving" @click="reset">
+            {{ $t('roles.reset') }}
+          </a-button>
+        </a-form-item>
+      </a-form>
+    </template>
 
-    <div class="footer">
-      <a-button :disabled="!role" @click="addRow">{{ $t('roles.add') }}</a-button>
-      <a-button type="primary" :disabled="!isDirty" :loading="saving" @click="save">
-        {{ $t('common.save') }}
-      </a-button>
-      <span class="note">{{ $t('roles.emptyNote') }}</span>
-    </div>
-  </PageContainer>
+    <template #prepend>
+      <a-alert class="hint" type="info" show-icon :message="$t('roles.hint')">
+        <template #description>{{ $t('roles.adminLocked') }}</template>
+      </a-alert>
+    </template>
+
+    <a-table-column key="kind" :title="$t('roles.kind')" :width="160">
+      <template #default="{ record }">
+        <a-select v-model:value="record.kind" style="width: 100%" @change="onKindChange(record)">
+          <a-select-option v-for="k in GRANT_KINDS" :key="k" :value="k">
+            {{ $t(`roles.kind_${k}`) }}
+          </a-select-option>
+        </a-select>
+      </template>
+    </a-table-column>
+    <a-table-column key="target" :title="$t('roles.target')">
+      <template #default="{ record }">
+        <a-select
+          v-if="record.kind === 'operation'"
+          v-model:value="record.target"
+          style="width: 100%"
+          :placeholder="$t('roles.pickTarget')"
+        >
+          <a-select-option v-for="op in OPERATIONS" :key="op" :value="op">{{ op }}</a-select-option>
+        </a-select>
+        <a-select
+          v-else-if="record.kind === 'tool'"
+          v-model:value="record.target"
+          style="width: 100%"
+          :placeholder="$t('roles.pickTarget')"
+        >
+          <a-select-option v-for="tool in BASE_TOOLS" :key="tool" :value="tool">
+            {{ tool }}
+          </a-select-option>
+        </a-select>
+        <a-auto-complete
+          v-else
+          v-model:value="record.target"
+          style="width: 100%"
+          :options="datasourceOptions"
+          :placeholder="$t('roles.pickDatasource')"
+        />
+      </template>
+    </a-table-column>
+    <a-table-column key="allow" :title="$t('roles.allow')" :width="100">
+      <template #default="{ record }">
+        <a-switch v-model:checked="record.allow" />
+      </template>
+    </a-table-column>
+    <a-table-column key="actions" :title="$t('common.actions')" :width="100">
+      <template #default="{ index }">
+        <a-button size="small" danger @click="removeRow(index)">
+          {{ $t('roles.remove') }}
+        </a-button>
+      </template>
+    </a-table-column>
+
+    <template #append>
+      <div class="footer">
+        <a-button :disabled="!role" @click="addRow">{{ $t('roles.add') }}</a-button>
+        <a-button type="primary" :disabled="!isDirty" :loading="saving" @click="save">
+          {{ $t('common.save') }}
+        </a-button>
+        <span class="note">{{ $t('roles.emptyNote') }}</span>
+      </div>
+    </template>
+  </AppListPage>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import PageContainer from '@/layout/PageContainer.vue'
+import AppListPage from '@/components/AppListPage.vue'
 import * as datasourceApi from '@/api/datasource'
 import * as rolesApi from '@/api/roles'
 import { EDITABLE_ROLES, GRANT_KINDS, OPERATIONS, type GrantKind } from '@/types/roles'
@@ -198,10 +202,6 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.search-bar {
-  margin-bottom: 16px;
-}
-
 .hint {
   margin-bottom: 16px;
 }
@@ -214,7 +214,7 @@ onMounted(async () => {
 }
 
 .note {
-  color: rgb(0 0 0 / 45%);
+  color: var(--app-text-tertiary);
   font-size: 12px;
 }
 </style>

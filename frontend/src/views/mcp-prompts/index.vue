@@ -2,10 +2,13 @@
   <PageContainer :title="$t('mcpPrompts.title')">
     <a-row :gutter="16">
       <a-col :span="10">
-        <a-spin :spinning="store.loadingPrompts">
+        <AsyncState
+          :loading="store.loadingPrompts"
+          :empty="!store.prompts.length"
+          :empty-text="$t('mcpPrompts.empty')"
+        >
           <a-card :title="$t('mcpPrompts.list')" size="small">
-            <a-empty v-if="!store.prompts.length" :description="$t('mcpPrompts.empty')" />
-            <div v-else class="prompt-list">
+            <div class="prompt-list">
               <div
                 v-for="p in store.prompts"
                 :key="p.name"
@@ -19,7 +22,7 @@
               </div>
             </div>
           </a-card>
-        </a-spin>
+        </AsyncState>
       </a-col>
 
       <a-col :span="14">
@@ -60,6 +63,7 @@ import { onMounted, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
+import AsyncState from '@/components/AsyncState.vue'
 import { useMcpStore } from '@/stores/mcp'
 import type { PromptBody, PromptSpec } from '@/types/mcp'
 
@@ -116,11 +120,11 @@ onMounted(async () => {
 }
 
 .prompt-item:hover {
-  background: rgb(22 119 255 / 8%);
+  background: var(--app-hover-bg);
 }
 
 .prompt-item.active {
-  background: rgb(22 119 255 / 16%);
+  background: var(--app-active-bg);
   font-weight: 600;
 }
 
@@ -131,12 +135,12 @@ onMounted(async () => {
 .prompt-desc,
 .desc {
   font-size: 12px;
-  color: rgb(0 0 0 / 65%);
+  color: var(--app-text-secondary);
 }
 
 .hint {
   font-size: 12px;
-  color: rgb(0 0 0 / 45%);
+  color: var(--app-text-tertiary);
 }
 
 .message {
@@ -144,7 +148,7 @@ onMounted(async () => {
 }
 
 .result {
-  background: rgb(0 0 0 / 4%);
+  background: var(--app-fill);
   border-radius: 4px;
   padding: 12px;
   max-height: 360px;

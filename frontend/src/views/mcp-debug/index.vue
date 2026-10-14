@@ -206,7 +206,7 @@ onMounted(() => {
 }
 
 .snippet {
-  background: rgb(0 0 0 / 4%);
+  background: var(--app-fill);
   border-radius: 4px;
   padding: 12px;
   font-size: 12px;
