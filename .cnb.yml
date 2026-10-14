@@ -63,9 +63,13 @@ main:
         - name: build all-in-one image
           script: docker build -f deploy/Dockerfile.allinone -t local/dataaigateway-app:ci .
 
-  # main 合并后：产出唯一制品镜像（前端+后端+nginx 一体），供直接部署。
+  # main 合并后：分架构在「原生节点」构建 → 合成多架构 manifest（arm64 不再走 QEMU 模拟）
   push:
-    - name: release
+    # 1) amd64：全量校验 + 原生构建并推送 <sha>-amd64
+    - name: release-amd64
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 8
       services:
         - docker
       docker:
@@ -92,17 +96,70 @@ main:
           script: cd backend && cargo test --workspace
         - name: docker login
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-        # 多架构（amd64 + arm64）+ 制品库构建缓存：
-        #   --platform      : CNB 默认支持 buildx 多架构构建（arm64 走内置模拟）
-        #   --cache-*       : buildx registry 缓存，复用依赖层，显著缩短重复构建
-        #   image-manifest  : 规避旧版 buildx 导出多架构缓存的 404（见 CNB 制品库文档）
-        - name: buildx build (amd64+arm64) and push
+        # 单架构（原生）构建 + 制品库缓存（依赖层可复用）
+        - name: build amd64 (native) and push
           script: |
-            docker buildx build \
-              --platform linux/amd64,linux/arm64 \
-              --cache-from type=registry,ref="${IMAGE}:buildcache" \
-              --cache-to type=registry,ref="${IMAGE}:buildcache",mode=max,image-manifest=true,oci-mediatypes=true \
+            docker buildx build --platform linux/amd64 \
+              --cache-from type=registry,ref="${IMAGE}:buildcache-amd64" \
+              --cache-to type=registry,ref="${IMAGE}:buildcache-amd64",mode=max \
               -f deploy/Dockerfile.allinone \
+              -t "${IMAGE}:${CNB_COMMIT_SHORT}-amd64" \
+              --push .
+        - name: resolve amd64
+          type: cnb:resolve
+          options:
+            key: built-amd64
+
+    # 2) arm64：原生 arm64/v8 节点构建并推送 <sha>-arm64（比模拟快很多）
+    - name: release-arm64
+      runner:
+        tags: cnb:arch:arm64:v8
+        cpus: 8
+      services:
+        - docker
+      docker:
+        image: debian:trixie-slim
+      env:
+        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
+      stages:
+        - name: docker login
+          script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+        - name: build arm64 (native) and push
+          script: |
+            docker buildx build --platform linux/arm64 \
+              --cache-from type=registry,ref="${IMAGE}:buildcache-arm64" \
+              --cache-to type=registry,ref="${IMAGE}:buildcache-arm64",mode=max \
+              -f deploy/Dockerfile.allinone \
+              -t "${IMAGE}:${CNB_COMMIT_SHORT}-arm64" \
+              --push .
+        - name: resolve arm64
+          type: cnb:resolve
+          options:
+            key: built-arm64
+
+    # 3) 等两个架构都完成，用 imagetools 合成多架构 manifest（:latest 与提交号 tag）
+    - name: release-manifest
+      services:
+        - docker
+      docker:
+        image: debian:trixie-slim
+      env:
+        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
+      stages:
+        - name: await amd64
+          type: cnb:await
+          options:
+            key: built-amd64
+        - name: await arm64
+          type: cnb:await
+          options:
+            key: built-arm64
+        - name: docker login
+          script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
+        - name: create and push multi-arch manifest
+          script: |
+            docker buildx imagetools create \
               -t "${IMAGE}:${CNB_COMMIT_SHORT}" \
               -t "${IMAGE}:latest" \
-              --push .
+              "${IMAGE}:${CNB_COMMIT_SHORT}-amd64" \
+              "${IMAGE}:${CNB_COMMIT_SHORT}-arm64"
