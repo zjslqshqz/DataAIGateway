@@ -52,6 +52,16 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/mcp/tools/{name}/policy",
             get(handlers::mcp::get_tool_policy).put(handlers::mcp::put_tool_policy),
         )
+        .route("/api/v1/mcp/resources", get(handlers::mcp::list_resources))
+        .route(
+            "/api/v1/mcp/resources/read",
+            post(handlers::mcp::read_resource),
+        )
+        .route("/api/v1/mcp/prompts", get(handlers::mcp::list_prompts))
+        .route(
+            "/api/v1/mcp/prompts/{name}/render",
+            post(handlers::mcp::render_prompt),
+        )
         .route("/api/v1/audit/logs", get(handlers::audit::query))
         .route("/api/v1/audit/logs/export", get(handlers::audit::export))
         .route(
@@ -87,6 +97,10 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/mcp/tools/{name}/call"),
     ("GET", "/api/v1/mcp/tools/{name}/policy"),
     ("PUT", "/api/v1/mcp/tools/{name}/policy"),
+    ("GET", "/api/v1/mcp/resources"),
+    ("POST", "/api/v1/mcp/resources/read"),
+    ("GET", "/api/v1/mcp/prompts"),
+    ("POST", "/api/v1/mcp/prompts/{name}/render"),
     ("GET", "/api/v1/audit/logs"),
     ("GET", "/api/v1/audit/logs/export"),
     ("GET", "/api/v1/settings"),
@@ -94,3 +108,22 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/roles/{role}/grants"),
     ("PUT", "/api/v1/roles/{role}/grants"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::ADMIN_ROUTES;
+
+    /// The resources / prompts mirror (§12 / §12.1) must stay registered; the
+    /// frontend and the e2e suite address these exact paths.
+    #[test]
+    fn resources_and_prompts_routes_are_registered() {
+        for route in [
+            ("GET", "/api/v1/mcp/resources"),
+            ("POST", "/api/v1/mcp/resources/read"),
+            ("GET", "/api/v1/mcp/prompts"),
+            ("POST", "/api/v1/mcp/prompts/{name}/render"),
+        ] {
+            assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
+        }
+    }
+}

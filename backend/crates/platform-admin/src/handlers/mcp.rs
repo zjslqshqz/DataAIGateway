@@ -9,13 +9,14 @@ use axum::extract::{Extension, Path, State};
 use axum::Json;
 use platform_core::{Permission, PlatformError, TenantContext};
 use platform_gateway::resolve_tool_name;
-use platform_mcp_server::BASE_TOOLS;
+use platform_mcp_server::{PromptBody, ResourceBody, BASE_TOOLS};
 use platform_storage::{DataSourceFilter, ExternalTarget, NewExternalTarget, NewToolPolicy};
 use serde_json::Value;
 use uuid::Uuid;
 
 use crate::dto::{
-    ExternalTargetRequest, ToolCallRequest, ToolDescriptorDto, ToolPolicyDto, ToolPolicyRequest,
+    ExternalTargetRequest, PromptsDto, ReadResourceRequest, RenderPromptRequest, ResourcesDto,
+    ToolCallRequest, ToolDescriptorDto, ToolPolicyDto, ToolPolicyRequest,
 };
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
@@ -209,4 +210,70 @@ pub async fn put_tool_policy(
         &tool,
         &policy,
     ))))
+}
+
+// ---------------------------------------------------------------------------
+// Resources / prompts (`docs/interfaces.md` §12 / §12.1)
+// ---------------------------------------------------------------------------
+//
+// The REST mirror of the MCP `resources/*` and `prompts/*` methods. Content is
+// built by `platform-mcp-server::McpCatalog` (the one place with schema
+// introspection); these handlers only apply the HTTP-layer permission and wrap
+// the result in the shared envelope. Authorization follows §12.1 exactly: the
+// list endpoints need `datasource:read`, reading/rendering needs `tool:call`
+// (the same gates the MCP side applies). Data-source-level visibility is
+// enforced *inside* the catalog, which is also where a denied `read` becomes a
+// `403` and an unknown URI / prompt a `404`.
+
+/// `GET /api/v1/mcp/resources` — visible resources (`items`) plus templates.
+pub async fn list_resources(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+) -> ApiResult<ResourcesDto> {
+    state.authorize(&ctx, Permission::DatasourceRead)?;
+
+    Ok(Json(ApiResponse::ok(ResourcesDto {
+        items: state.catalog.list_resources(&ctx),
+        templates: state.catalog.list_templates(&ctx),
+    })))
+}
+
+/// `POST /api/v1/mcp/resources/read` — read one `db://…` resource.
+pub async fn read_resource(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Json(req): Json<ReadResourceRequest>,
+) -> ApiResult<ResourceBody> {
+    state.authorize(&ctx, Permission::ToolCall)?;
+
+    let body = state.catalog.read(&ctx, &req.uri).await?;
+    Ok(Json(ApiResponse::ok(body)))
+}
+
+/// `GET /api/v1/mcp/prompts` — the global prompt templates.
+pub async fn list_prompts(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+) -> ApiResult<PromptsDto> {
+    state.authorize(&ctx, Permission::DatasourceRead)?;
+
+    Ok(Json(ApiResponse::ok(PromptsDto {
+        items: state.catalog.list_prompts(),
+    })))
+}
+
+/// `POST /api/v1/mcp/prompts/{name}/render` — render one prompt to messages.
+pub async fn render_prompt(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(name): Path<String>,
+    Json(req): Json<RenderPromptRequest>,
+) -> ApiResult<PromptBody> {
+    state.authorize(&ctx, Permission::ToolCall)?;
+
+    let body = state
+        .catalog
+        .render_prompt(&ctx, &name, &req.arguments)
+        .await?;
+    Ok(Json(ApiResponse::ok(body)))
 }

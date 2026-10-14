@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use platform_core::{
     DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, ToolPolicy,
 };
-use platform_mcp_server::BASE_TOOLS;
+use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
 use platform_storage::DataSourceRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -270,6 +270,40 @@ pub struct ToolCallRequest {
     pub arguments: Value,
 }
 
+// ---------------------------------------------------------------------------
+// MCP resources / prompts (`docs/interfaces.md` §12 / §12.1)
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/mcp/resources` payload — the materialised resources visible to
+/// the caller (`items`) plus the per-source resource templates (`templates`).
+/// Both reuse the frozen `McpCatalog` `ResourceSpec` shape (§12.1) so they
+/// serialise straight through.
+#[derive(Debug, Serialize)]
+pub struct ResourcesDto {
+    pub items: Vec<ResourceSpec>,
+    pub templates: Vec<ResourceSpec>,
+}
+
+/// `POST /api/v1/mcp/resources/read` body.
+#[derive(Debug, Deserialize)]
+pub struct ReadResourceRequest {
+    pub uri: String,
+}
+
+/// `GET /api/v1/mcp/prompts` payload — the (global) prompt templates.
+#[derive(Debug, Serialize)]
+pub struct PromptsDto {
+    pub items: Vec<PromptSpec>,
+}
+
+/// `POST /api/v1/mcp/prompts/{name}/render` body. `arguments` carries the
+/// template's named parameters (`datasource_id`, `schema`, `table`, `sql`, …).
+#[derive(Debug, Deserialize)]
+pub struct RenderPromptRequest {
+    #[serde(default)]
+    pub arguments: Value,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ExternalTargetRequest {
     pub name: String,
@@ -519,6 +553,44 @@ mod tests {
         assert_eq!(normalize_paging(None, None), (1, 20, 0));
         assert_eq!(normalize_paging(Some(0), Some(0)), (1, 1, 0));
         assert_eq!(normalize_paging(Some(3), Some(1000)), (3, 100, 200));
+    }
+
+    /// §12.1 froze the resources payload as `{ items, templates }`; the console
+    /// renders both lists, so the keys must not drift.
+    #[test]
+    fn resources_payload_exposes_items_and_templates() {
+        let spec = |uri: &str| ResourceSpec {
+            uri: uri.into(),
+            name: "prod-pg schemas".into(),
+            description: "d".into(),
+            mime_type: "application/json".into(),
+        };
+        let dto = ResourcesDto {
+            items: vec![spec("db://prod-pg/schemas")],
+            templates: vec![spec("db://prod-pg/table/{schema}/{table}/ddl")],
+        };
+        let value = serde_json::to_value(&dto).unwrap();
+
+        assert_eq!(value["items"][0]["uri"], "db://prod-pg/schemas");
+        assert_eq!(value["items"][0]["mime_type"], "application/json");
+        assert_eq!(
+            value["templates"][0]["uri"],
+            "db://prod-pg/table/{schema}/{table}/ddl"
+        );
+    }
+
+    /// §12.1 froze the prompts payload as `{ items }`.
+    #[test]
+    fn prompts_payload_exposes_items() {
+        let dto = PromptsDto {
+            items: vec![PromptSpec {
+                name: "analyze_table".into(),
+                description: "d".into(),
+                arguments: vec![],
+            }],
+        };
+        let value = serde_json::to_value(&dto).unwrap();
+        assert_eq!(value["items"][0]["name"], "analyze_table");
     }
 
     #[test]

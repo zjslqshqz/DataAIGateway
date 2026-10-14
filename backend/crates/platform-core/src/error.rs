@@ -20,6 +20,11 @@ pub enum PlatformError {
     #[error("SQL parse error: {0}")]
     SqlParseError(String),
 
+    /// A well-formed request whose arguments are semantically invalid (e.g. a
+    /// missing required prompt argument) → HTTP 400.
+    #[error("bad request: {0}")]
+    BadRequest(String),
+
     #[error("tool not found: {0}")]
     ToolNotFound(String),
 
@@ -54,7 +59,9 @@ impl PlatformError {
             PlatformError::DataSourceNotFound(_)
             | PlatformError::CredentialNotFound(_)
             | PlatformError::ToolNotFound(_) => 404,
-            PlatformError::SqlRejected(_) | PlatformError::SqlParseError(_) => 400,
+            PlatformError::SqlRejected(_)
+            | PlatformError::SqlParseError(_)
+            | PlatformError::BadRequest(_) => 400,
             PlatformError::Config(_) => 500,
             PlatformError::DatabaseError(_) | PlatformError::Internal(_) => 500,
         }
@@ -85,6 +92,10 @@ mod tests {
         assert_eq!(PlatformError::Forbidden.http_status(), 403);
         assert_eq!(PlatformError::ToolNotFound("x".into()).http_status(), 404);
         assert_eq!(PlatformError::SqlParseError("x".into()).http_status(), 400);
+        assert_eq!(
+            PlatformError::BadRequest("missing `sql`".into()).http_status(),
+            400
+        );
         assert_eq!(
             PlatformError::ConfirmationRequired("execute_query".into()).http_status(),
             409

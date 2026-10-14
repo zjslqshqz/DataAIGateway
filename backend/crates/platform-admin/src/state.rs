@@ -12,6 +12,7 @@ use platform_core::{
 };
 use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
 use platform_gateway::McpRouter;
+use platform_mcp_server::McpCatalog;
 use platform_storage::{
     AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo, ToolPolicyRepo,
     UserRepo,
@@ -31,6 +32,10 @@ pub struct AdminState {
     pub auth: AuthService,
     /// Tool listing / dispatch for `/api/v1/mcp/tools*` (BE-07).
     pub mcp: Arc<McpRouter>,
+    /// Resource / prompt content for `/api/v1/mcp/resources*` and
+    /// `/api/v1/mcp/prompts*` (interfaces v2 §12 / §12.1). Built in
+    /// `platform-mcp-server`; this API mirrors it over REST for the console.
+    pub catalog: McpCatalog,
     /// Live connection pools (BE-02), for health probes and connection tests.
     pub registry: Arc<DataSourceRegistry>,
     /// Resolves data-source credentials when opening a pool.
@@ -62,6 +67,7 @@ impl AdminState {
         users: UserRepo,
         auth: AuthService,
         mcp: Arc<McpRouter>,
+        catalog: McpCatalog,
         registry: Arc<DataSourceRegistry>,
         resolver: Arc<dyn CredentialResolver>,
         cipher: Arc<CredentialCipher>,
@@ -80,6 +86,7 @@ impl AdminState {
             users,
             auth,
             mcp,
+            catalog,
             registry,
             resolver,
             cipher,

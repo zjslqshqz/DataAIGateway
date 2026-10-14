@@ -11,11 +11,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use platform_core::{Role, TenantContext};
+use platform_core::{GrantStore, Role, TenantContext};
+use platform_datasource::DataSourceRegistry;
 use platform_gateway::{
     serve_http, server_details, GatewayServerHandler, HttpServeOptions, McpRouter, ToolBackend,
     ToolDescriptor,
 };
+use platform_mcp_server::McpCatalog;
 
 /// A backend exposing a single `ds-a_echo` tool that echoes its arguments.
 struct EchoBackend;
@@ -113,7 +115,11 @@ async fn mcp_http_lists_and_calls_tools() {
         Arc::new(EchoBackend),
     ));
     let handler =
-        GatewayServerHandler::with_fallback(router, TenantContext::new("t1", Role::Admin));
+        GatewayServerHandler::with_fallback(router, TenantContext::new("t1", Role::Admin))
+            .with_catalog(McpCatalog::new(
+                Arc::new(DataSourceRegistry::new()),
+                GrantStore::new(),
+            ));
     let details = server_details("gateway-test", "0.0.0-test");
 
     tokio::spawn(async move {
@@ -173,4 +179,61 @@ async fn mcp_http_lists_and_calls_tools() {
         call.contains("ds-a_echo") && call.contains("\"hi\""),
         "tools/call did not echo through the backend: {call}"
     );
+
+    // resources/list — the empty registry exposes no data source, but the
+    // method must be handled (not method-not-found).
+    let resources = post_jsonrpc(
+        &client,
+        &url,
+        "resources/list",
+        None,
+        &request_body("resources/list", json!({})),
+    )
+    .await;
+    assert!(
+        resources.contains("\"resources\"") && !resources.contains("\"error\""),
+        "resources/list failed: {resources}"
+    );
+
+    // resources/read of an unknown URI is a JSON-RPC error, not a hang.
+    let read = post_jsonrpc(
+        &client,
+        &url,
+        "resources/read",
+        None,
+        &request_body("resources/read", json!({"uri": "db://ghost/schemas"})),
+    )
+    .await;
+    assert!(
+        read.contains("\"error\""),
+        "resources/read should error: {read}"
+    );
+
+    // prompts/list advertises the two global templates.
+    let prompts = post_jsonrpc(
+        &client,
+        &url,
+        "prompts/list",
+        None,
+        &request_body("prompts/list", json!({})),
+    )
+    .await;
+    assert!(
+        prompts.contains("analyze_table") && prompts.contains("explain_query"),
+        "prompts/list did not advertise the templates: {prompts}"
+    );
+
+    // prompts/get with a missing argument is a client error.
+    let get = post_jsonrpc(
+        &client,
+        &url,
+        "prompts/get",
+        None,
+        &request_body(
+            "prompts/get",
+            json!({"name": "explain_query", "arguments": {"datasource_id": "local"}}),
+        ),
+    )
+    .await;
+    assert!(get.contains("\"error\""), "prompts/get should error: {get}");
 }

@@ -279,6 +279,96 @@ Prompt 模板最小集：`analyze_table`、`explain_query`。
 
 resources / prompts **同样受第 11 节授权矩阵约束**。
 
+### 12.1 补充约定（2026-10-14 实现时冻结，补齐 §12 未明确项）
+
+**SDK 可行性已实测**：`rust-mcp-sdk` 2.0 的 `ServerHandler` 提供
+`handle_list_resources_request` / `handle_list_resource_templates_request` /
+`handle_read_resource_request` / `handle_list_prompts_request` /
+`handle_get_prompt_request`，默认实现返回 method-not-found。
+
+**归属**：资源/提示词的**内容构造**放在 `platform-mcp-server`（它已拥有数据库自省能力，§8.2 禁止在别处重复实现）；MCP 协议侧在 `platform-gateway`；REST 镜像在 `platform-admin`。
+
+```rust
+// platform-mcp-server —— 新增（本批冻结）
+pub struct ResourceSpec {
+    pub uri: String,           // db://<datasource_id>/...
+    pub name: String,          // 展示名，含数据源名
+    pub description: String,
+    pub mime_type: String,     // application/json | application/sql
+}
+pub struct PromptArgument { pub name: String, pub description: String, pub required: bool }
+pub struct PromptSpec { pub name: String, pub description: String, pub arguments: Vec<PromptArgument> }
+pub struct ResourceBody { pub uri: String, pub mime_type: String, pub text: String }
+pub struct PromptMessageBody { pub role: String, pub text: String }   // role: user | assistant
+pub struct PromptBody { pub description: String, pub messages: Vec<PromptMessageBody> }
+
+pub struct McpCatalog;   // Clone
+impl McpCatalog {
+    pub fn new(registry: Arc<DataSourceRegistry>, grants: GrantStore) -> Self;
+    /// 可见资源的物化列表（每个可见数据源 2 条：schemas、tables）。
+    pub fn list_resources(&self, ctx: &TenantContext) -> Vec<ResourceSpec>;
+    /// 资源模板（每个可见数据源 1 条：`db://<id>/table/<schema>/<table>/ddl`）。
+    pub fn list_templates(&self, ctx: &TenantContext) -> Vec<ResourceSpec>;
+    pub async fn read(&self, ctx: &TenantContext, uri: &str) -> Result<ResourceBody, PlatformError>;
+    /// 提示词是全局的，不随数据源变化。
+    pub fn list_prompts(&self) -> Vec<PromptSpec>;
+    pub async fn render_prompt(&self, ctx: &TenantContext, name: &str, args: &Value) -> Result<PromptBody, PlatformError>;
+}
+```
+
+**URI 形状**（`snake_case` 的数据源 ID 直接内嵌）：
+
+| URI | mimeType | 内容 |
+|---|---|---|
+| `db://<ds>/schemas` | `application/json` | `{"schemas":["public",...]}` |
+| `db://<ds>/tables` | `application/json` | 该源全部表（`list_tables(None)`） |
+| `db://<ds>/table/<schema>/<table>/ddl` | `application/sql` | 由 `describe_table` 渲染的 `CREATE TABLE` 草图 |
+
+**授权（§11 复用，不新增词表）**：
+- 资源：先判 `datasource` 层（target = 数据源 ID），再判 `operation` 层 `datasource:read`。任一不过 → **不列出**；直接 `read` → **403**。
+- 提示词 `list`：判 `operation` 层 `tool:call`（模板是全局的，不含任何数据源数据）。
+- 提示词 `get`/`render`：先判 `tool:call`，**再按参数中的 `datasource_id` 判一层 `datasource`**。
+  理由：渲染结果会嵌入该数据源的真实表/列（见下 §12.1 的 Prompt 最小集），若只判 `tool:call`，
+  一个带数据源 allow-list 的 `viewer` 就能读出他无权访问的数据源结构——属数据泄露。
+  被拒 → **403**。（2026-10-14 由 be-gateway / be-admin 提出，docs owner 采纳并冻结。）
+
+**Prompt 最小集**：`analyze_table`（参数 `datasource_id`、`schema` 可选、`table` 必填）、`explain_query`（参数 `datasource_id` 必填、`sql` 必填）。渲染结果为一个 `user` 角色的消息文本；模板内容由实现决定，但**必须包含表/查询的实际上下文**（列清单或 SQL 原文），不得只是泛泛的指令。
+
+**错误映射**：URI 不合法或数据源不存在 → **404**；资源/提示词被授权拒绝 → **403**；缺少必填参数 → **400**；提示词名未知 → **404**。
+
+**REST 镜像**（§12 已列，响应形状在此冻结）：
+- `GET /api/v1/mcp/resources` → `{ items: ResourceSpec[] }`（仅物化资源；模板另见 `templates` 字段）
+- `POST /api/v1/mcp/resources/read` body `{"uri":"..."}` → `ResourceBody`
+- `GET /api/v1/mcp/prompts` → `{ items: PromptSpec[] }`
+- `POST /api/v1/mcp/prompts/{name}/render` body `{"arguments":{...}}` → `PromptBody`
+- 权限：`GET` 需 `datasource:read`；`read`/`render` 需 `tool:call`（与 MCP 侧同一判定）。
+
+### 12.2 实现时补充 / 实测警告（2026-10-14）
+
+- **§12.1 的类型必须派生 `Serialize` + `Deserialize`**：`platform-admin` 的 DTO 直接内嵌
+  `ResourceSpec` / `PromptSpec` / `ResourceBody` / `PromptBody`，缺 `Serialize` 会导致 admin 侧编译失败。
+- **新增错误变体** `PlatformError::BadRequest(String) → 400`：用于「请求合法但参数语义无效」
+  （如提示词缺必填参数）。原先只能借 `SqlRejected`，语义不符。
+- **MCP 协议侧的 resources/prompts：已实测可用**（2026-10-14 复核，5 个方法全部返回正确结果）：
+
+  | 方法 | 请求头要求 | 结果 |
+  |---|---|---|
+  | `resources/list` | `Mcp-Method` | `resources[]`（每个可见数据源 2 条） |
+  | `resources/templates/list` | `Mcp-Method` | `resourceTemplates[]`（DDL 模板） |
+  | `resources/read` | `Mcp-Method` + **`Mcp-Name`** | `contents[].text`，如 `{"schemas":["main"]}` |
+  | `prompts/list` | `Mcp-Method` | `prompts[]`（含 arguments 与 required） |
+  | `prompts/get` | `Mcp-Method` + **`Mcp-Name`** | `messages[]`，正文含真实表上下文 |
+
+- **`Mcp-Name` 头（SEP-2243）**：`resources/read` 与 `prompts/get` 必须携带（分别为 URI 与提示词名），
+  否则返回 `400 -32020 Missing required Mcp-Name header`。这是**客户端职责**，不是服务端缺陷。
+- **一度被误判为「不可用」的经过（记录以免重犯）**：实测曾得到 `-32601 Method not found`，
+  据此一度怀疑 SDK 的方法分类层。真实根因是**当时 handler 未挂 catalog**（装配是后续补的），
+  而 handler 在 `catalog == None` 时返回了**通用文案**的 `method_not_found()`，与 SDK 默认文案相仿，
+  于是被误读为「请求没进覆写」。**修正**：catalog 缺失属于装配错误，现返回
+  **`-32603` + `MCP resource/prompt catalog is not configured`**，不再伪装成未知方法。
+  **教训**：错误码要能区分「方法不存在」与「服务未就绪」；并行开发下必须用**当前源码重建**后再下结论。
+
+
 ## 13. 前端约定
 
 - 数据源表单「凭证」分区**默认「用户名 + 密码」**；`env / vault / k8s` 收进「高级」折叠（D2）。
@@ -291,10 +381,34 @@ resources / prompts **同样受第 11 节授权矩阵约束**。
 |---|---|
 | `backend/crates/platform-datasource/**` | be-dsrc |
 | `backend/crates/platform-storage/**` | be-storage |
+| `backend/crates/platform-mcp-server/**` | be-gateway |
 | `backend/crates/platform-admin/**`、`backend/crates/platform-server/**` | be-admin |
 | `backend/crates/platform-gateway/**`、`platform-auth/**`、`platform-core/**` | be-gateway |
 | `frontend/**` | fe-dev |
 | `deploy/**`、`.env.example`、`docker-compose*.yml` | ops-dev |
 | `docs/interfaces.md`、`docs/optimization-plan.md`、`docs/dev-spec-v1.1.md`、`docs/progress.md` | CodeBuddy |
+
+> §14 原表遗漏 `platform-mcp-server`，2026-10-14 补入 **be-gateway**（与 gateway 同属 MCP 域，且 §8.2 已冻结其对外契约）。
+
+### 14.1 团队协作流程（2026-10-14 起生效）
+
+以下规则来自一次真实的多代理并行开发（§12 resources/prompts 批次），每条都由实际代价换来：
+
+1. **产出必须落在 `/workspace`**。成员会话可能被隔离在 `.codebuddy/worktrees/bg-*`（系统级
+   worktree 隔离），只写那里**不算交付**。写完须同步到 `/workspace` 再验证——
+   在隔离 worktree 里跑测试等于自测空气。
+2. **汇报必须附真实命令输出**，「声称完成」一律不采信。本批出现过「零改动却报完成」与
+   「编译不过却报全绿」。统一验收口径：`git status --short` 能看到自己新增的文件 +
+   后端 `cargo fmt --check` / `clippy --all-targets -D warnings` / 相关 crate `cargo test` +
+   前端 `corepack pnpm verify`。
+3. **不越界改文件**：严格按本节的 owner 划分；`docs/**` 只有 docs owner（CodeBuddy）能改。
+4. **契约先冻结再并行**：动手前先读本文件对应章节并按其形状实现，不要自创；
+   发现契约缺口或有异议，回报 docs owner 由其更新后再动代码（§10.1/§11.1/§12.1 即此机制产物）。
+5. **共享 `target/` 下的并发构建不能作为结论依据**。判定「某功能不可用」前必须用
+   **当前源码重新构建**再验证；错误码要能区分「方法不存在」与「服务未就绪」——
+   否则会把装配错误误读成 SDK/协议缺陷（§12.2 记录了一次此类误判）。
+6. **提交权收归集成方**：成员不 `git commit` / `git push`；由集成方在全员空闲（冻结）
+   后统一跑门禁并提交，既避免半成品入库，也避免并发构建使门禁结果不可信。
+7. **一个文件一个 owner**：需要两人改同一文件时，串行派发并等待完成事件，不要并行。
 
 > **契约本身**（`platform-core` 对外类型 / 错误 / `authorize` 签名）如需变更，**先在群里提出**，由 CodeBuddy 更新本文件后再动代码。

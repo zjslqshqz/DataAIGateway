@@ -10,24 +10,34 @@ pub mod stdio;
 use std::net::SocketAddr;
 
 use platform_core::PlatformError;
-use rust_mcp_sdk::schema::{Implementation, ServerCapabilities, ServerCapabilitiesTools};
+use rust_mcp_sdk::schema::{
+    Implementation, ServerCapabilities, ServerCapabilitiesPrompts, ServerCapabilitiesResources,
+    ServerCapabilitiesTools,
+};
 use rust_mcp_sdk::ServerDetails;
 
 /// Server identity/capabilities advertised to MCP clients. Advertises the
-/// `tools` capability (with `listChanged`) since the tool set follows the data
-/// sources.
+/// `tools`, `resources` and `prompts` capabilities (the first two with
+/// `listChanged`) since the tool/resource set follows the data sources.
 pub fn server_details(name: impl Into<String>, version: impl Into<String>) -> ServerDetails {
     ServerDetails {
         server_info: Implementation {
             name: name.into(),
             version: version.into(),
             title: Some("DataAIGateway MCP Gateway".into()),
-            description: Some("Database access exposed as MCP tools".into()),
+            description: Some("Database access exposed as MCP tools, resources and prompts".into()),
             icons: Vec::new(),
             website_url: None,
         },
         capabilities: ServerCapabilities {
             tools: Some(ServerCapabilitiesTools {
+                list_changed: Some(true),
+            }),
+            resources: Some(ServerCapabilitiesResources {
+                list_changed: Some(true),
+                subscribe: Some(false),
+            }),
+            prompts: Some(ServerCapabilitiesPrompts {
                 list_changed: Some(true),
             }),
             ..Default::default()
@@ -94,5 +104,13 @@ mod tests {
     fn stdio_has_no_addr() {
         assert!(TransportType::Stdio.is_stdio());
         assert!(TransportType::Stdio.addr().is_none());
+    }
+
+    #[test]
+    fn advertises_tools_resources_and_prompts() {
+        let details = server_details("test", "0.0.0");
+        assert!(details.capabilities.tools.is_some());
+        assert!(details.capabilities.resources.is_some());
+        assert!(details.capabilities.prompts.is_some());
     }
 }

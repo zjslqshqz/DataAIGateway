@@ -29,7 +29,7 @@ use platform_gateway::{
     serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
     JwtSdkAuthProvider, McpRouter, ToolBackend, ToolGovernor,
 };
-use platform_mcp_server::{DatabaseTools, Limits};
+use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
 use platform_storage::{DataSourceFilter, NewTenant, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -154,6 +154,12 @@ async fn main() -> anyhow::Result<()> {
             .with_grants(grants.clone()),
     );
 
+    // --- resources / prompts (interfaces v2 §12 / §12.1) -----------------
+    // One catalog serves both the MCP protocol side (the gateway's
+    // `resources/*` / `prompts/*` handlers) and the REST mirror below. It reads
+    // the same `grants` rule the tools do, so visibility never disagrees.
+    let catalog = McpCatalog::new(registry.clone(), grants.clone());
+
     // --- admin API ------------------------------------------------------
     let state = AdminState::new(
         storage.datasources(),
@@ -163,6 +169,7 @@ async fn main() -> anyhow::Result<()> {
         storage.users(),
         auth.clone(),
         mcp.clone(),
+        catalog.clone(),
         registry.clone(),
         resolver,
         cipher.clone(),
@@ -201,7 +208,7 @@ async fn main() -> anyhow::Result<()> {
     // Bearer-token (platform JWT) auth, per `docs/interfaces.md` §6.
     let mcp_auth = Arc::new(JwtSdkAuthProvider::new(auth));
     let mcp_server = tokio::spawn({
-        let handler = GatewayServerHandler::new(mcp);
+        let handler = GatewayServerHandler::new(mcp).with_catalog(catalog);
         let details = server_details("dataaigateway-mcp", env!("CARGO_PKG_VERSION"));
         let options = HttpServeOptions::new(mcp_addr).with_auth(mcp_auth);
         async move {

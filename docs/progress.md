@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-14 · 对应 `main`（含 PR #1–#10）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-14 · 对应 `main`（PR #1–#12 + P0/P1 治理批次：限流与审计落地、工具策略 §10、权限矩阵 §11、resources/prompts §12）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 
 ---
@@ -19,7 +19,7 @@
 backend/  Rust workspace（9 crate）
 ├─ platform-core         统一错误 / 领域类型 / 配置模型 / 热重载（对外契约，全平台依赖）
 ├─ platform-datasource   凭证解析、PG/MySQL/SQLite 适配器、连接池注册表、健康检查
-├─ platform-mcp-server   只读 SQL 守卫（AST）+ 六个 MCP 工具 + 结果截断
+├─ platform-mcp-server   只读 SQL 守卫（AST）+ 六个 MCP 工具 + 结果截断 + 资源/提示词目录（McpCatalog）
 ├─ platform-auth         JWT / Argon2id / RBAC
 ├─ platform-storage      平台元数据持久化（PostgreSQL）
 ├─ platform-gateway      MCP 传输、鉴权/限流/审计中间件、路由、外部联邦
@@ -60,6 +60,7 @@ config/   默认配置 default.yaml
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **按工具治理策略**（interfaces v2 §10）：`enabled` 关闭则工具**从 `tools/list` 消失**且直接调用得 404；`confirm_required` 要求调用带 `{"confirm": true}` 否则 409；`max_rows`/`max_bytes`/`timeout_secs`/`qps` **覆盖全局默认**。未配置策略的工具行为完全不变。
 - 传输：**Streamable HTTP（3001，独立监听）** 与 **stdio**；每个 MCP 请求需带 `Mcp-Method` 头与 `params._meta` 协议版本。
+- **resources / prompts**（interfaces v2 §12，D3 决策）：`resources/list`、`resources/templates/list`、`resources/read`、`prompts/list`、`prompts/get` 五个方法均已实现并在真实 3001 传输上实测通过。资源为每个可见数据源的 `db://<id>/schemas`、`db://<id>/tables` 与 DDL 模板；提示词为 `analyze_table`、`explain_query`。授权复用 §11：资源按数据源层 + `datasource:read`，提示词渲染额外按参数 `datasource_id` 判数据源层。**注意：`resources/read` 与 `prompts/get` 需带 `Mcp-Name` 头**（SEP-2243）。
 - **外部 MCP 联邦**：可登记外部 MCP 目标并把其工具合并暴露（前缀区分）、远端不可达自动剔除、支持热刷。
 
 ### 3.3 认证与权限（platform-auth / platform-gateway）
@@ -92,6 +93,10 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`；`confirm_required` 的策略要求带 `confirm: true`，否则 409） |
 | GET | `/api/v1/mcp/tools/{name}/policy` | 单个工具的合成后策略（未配置则回全局默认） |
 | PUT | `/api/v1/mcp/tools/{name}/policy` | 覆盖单个工具的治理策略（admin；`enabled`/限额/`confirm_required`/`qps`；无 DELETE，填默认值即恢复） |
+| GET | `/api/v1/mcp/resources` | 可见资源与资源模板（`{items, templates}`） |
+| POST | `/api/v1/mcp/resources/read` | 读取一个 `db://…` 资源（body `{"uri"}`） |
+| GET | `/api/v1/mcp/prompts` | 提示词模板列表（含 arguments） |
+| POST | `/api/v1/mcp/prompts/{name}/render` | 渲染提示词（body `{"arguments"}`） |
 | GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
@@ -130,6 +135,8 @@ config/   默认配置 default.yaml
 | `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
 | `/mcp-tools` | MCP 工具 | 工具按数据源分组、**按 JSON Schema 渲染的动态参数表单**、调用结果展示、Schema 浏览器 |
 | `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps` + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
+| `/mcp-resources` | 资源浏览 | 列出可见资源与资源模板，点击读取并按 mimeType 展示（JSON 美化 / SQL 原文） |
+| `/mcp-prompts` | 提示词 | 按 `PromptSpec.arguments` 生成表单（必填校验）→ 渲染 → 展示 role + 消息正文 |
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
@@ -172,6 +179,11 @@ docker compose up -d          # 界面 http://<host>:8080
 
 构建缓存：buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）+ Dockerfile 依赖层拆分（第三方依赖编译层可复用）。
 
+> **变更（2026-10-14）**：main 流水线**不再构建/发布 dev 镜像**（原 `release-amd64` 内有一个
+> `build dev image and push :dev` 阶段，已移除，`deploy/Dockerfile.dev` 本身保留）。
+> 需要 dev 环境请本地构建：`docker-compose.dev.yml`（从源码构建）或
+> `docker build -f deploy/Dockerfile.dev -t app:dev .`。
+
 ---
 
 ## 6. 测试与验收状态
@@ -179,10 +191,11 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **219 passed / 0 failed / 3 ignored**（gateway、admin、storage、mcp、core 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
+| `cargo test --workspace` | ✅ **243 passed / 0 failed / 3 ignored**（gateway、admin、storage、mcp、core 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
+| resources / prompts（§12） | ✅ 单测 + **真实传输集成测试**（`platform-gateway/tests/mcp_resources_http.rs`：真起 `serve_http` + SSE + JWT + 真 SQLite，裸 TCP 打 5 个方法）；另起真实服务验证 REST 4 端点与 MCP 5 方法（含 `read` 返回 `{"schemas":["main"]}`、`get` 渲染真实列清单、被限缩的 viewer 渲染他源数据得 403） |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
