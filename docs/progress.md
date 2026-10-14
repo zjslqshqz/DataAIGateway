@@ -59,6 +59,7 @@ config/   默认配置 default.yaml
   对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
+- **六个工具声明 `output_schema`**（§16.2）：`tools/list` 报文携带 `outputSchema`，与真实 `structured_content` 形状一致（查询类含 `columns`/`rows`/`row_count`/`truncated`/`duration_ms`；`describe_table` 含 §15.2 新字段），便于 Agent 稳定解析。
 - **按工具治理策略**（interfaces v2 §10）：`enabled` 关闭则工具**从 `tools/list` 消失**且直接调用得 404；`confirm_required` 要求调用带 `{"confirm": true}` 否则 409；`max_rows`/`max_bytes`/`timeout_secs`/`qps` **覆盖全局默认**。未配置策略的工具行为完全不变。
 - 传输：**Streamable HTTP（3001，独立监听）** 与 **stdio**；每个 MCP 请求需带 `Mcp-Method` 头与 `params._meta` 协议版本。
 - **resources / prompts**（interfaces v2 §12，D3 决策）：`resources/list`、`resources/templates/list`、`resources/read`、`prompts/list`、`prompts/get` 五个方法均已实现并在真实 3001 传输上实测通过。资源为每个可见数据源的 `db://<id>/schemas`、`db://<id>/tables` 与 DDL 模板；提示词为 `analyze_table`、`explain_query`。授权复用 §11：资源按数据源层 + `datasource:read`，提示词渲染额外按参数 `datasource_id` 判数据源层。**注意：`resources/read` 与 `prompts/get` 需带 `Mcp-Name` 头**（SEP-2243）。
@@ -151,6 +152,8 @@ config/   默认配置 default.yaml
 > `SchemaBrowser` 升级为 数据源→schema→表→列 的树形导航 + 搜索，表详情展示 列（含注释）/主键/索引/外键/行数估算（新字段按可选防御性渲染），并保留 `sample_data` 联动预览。
 > 审计页新增「回放到调用面板」入口。
 
+> **§3.1/§3.2 设计基线与组件层（2026-10-14）**：新增 `src/theme/tokens.ts` + `src/theme/antd.ts` + `src/styles/tokens.css`（经 `a-config-provider` 注入，`main.ts` 引入），页面不再散写色值/尺寸；抽出共享组件 `AppListPage`（筛选栏+表格+分页+空态/错误态）、`AsyncState`、`FormDrawer`、`StatusTag`（沿用「单一来源」模式），并**已迁移 8 个页面**（datasource 列表/表单、audit、mcp-tools、tool-policies、roles、mcp-resources、mcp-prompts）。
+>
 > 注：**外部 MCP 目标管理**前端已封装 API（`listExternal/createExternal/removeExternal`），但**暂无对应页面**（后端接口已就绪）。
 
 ---
@@ -198,7 +201,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **248 passed / 0 failed / 3 ignored**（gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
+| `cargo test --workspace` | ✅ **254 passed / 0 failed / 3 ignored**（gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
@@ -222,7 +225,8 @@ docker compose up -d          # 界面 http://<host>:8080
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
 7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。
 
-8. **删除数据源后其工具策略行会残留**：`tool_policies` 刻意不设外键（否则会挡住数据源删除，已实测删除成功），因而删源不会级联清理策略。这些残留行是惰性的（策略只在数据源存在时被查询到），但会留在库里；后续若需要，可在删源的 handler 里一并清理。另外 `daily_quota`（每日配额）本期**未实现**（需按日持久化计数器 + 跨天重置）。
+8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
+   仍**未实现**：`daily_quota`（每日配额，需按日持久化计数器 + 跨天重置）。
 9. **SQL 预检端点的 404 与权限分支没有自动化回归**：`platform-admin` 目前没有 HTTP 级测试脚手架（建真实例需手拼 `AppConfig` + MasterKey 环境变量 + 15 参 `AdminState`，成本/脆弱度高）。已自动化的部分：把判定抽成纯函数 `precheck_verdict` 后有 4 个用例（allowed / DROP 拒 / 空串拒 / wire 形状）+ 路由登记用例；**「数据源不存在→404」与「无 tool:call→403」仅由端到端冒烟覆盖**（本次已实测通过，但无回归保护）。若将来加脚手架应优先补这两条。
 10. **PG/MySQL 自省新路径无自动化测试**：`describe_table` 的 `comment`/`foreign_keys`/`estimated_rows` 在 SQLite 有单测覆盖；PG 由集成方**用真实 PG 实测验证过**（列注释、真实外键约束名、ANALYZE 后的 `reltuples` 估算），MySQL 仅经编译与 SQL 审阅，三方言均**无**容器化回归（testcontainers 默认 `#[ignore]`）。
 
