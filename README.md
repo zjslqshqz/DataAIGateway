@@ -83,10 +83,14 @@ docker compose -f docker-compose.dev.yml up -d
 ### D. 开发镜像（Vite dev server + 后端，含 HMR）
 
 `deploy/Dockerfile.dev` 打出的镜像在**同一容器**内同时跑 Vite dev server 与后端，
-无需本机安装 Rust/Node/pnpm。CI 在 main 上同时发布 `${APP_IMAGE}:dev` 标签，可直接拉取：
+无需本机安装 Rust/Node/pnpm。
+
+> **注意**：dev 镜像**不由 CI 发布**（main 流水线只产出 `latest` 与 `<commit>` 的单镜像制品）。
+> 需要时请本地构建——`docker-compose.dev.yml` 会自动构建，或手动：
+> `docker build -f deploy/Dockerfile.dev -t app:dev .`
 
 ```bash
-# 拉 CI 发布的 dev 镜像（或本地构建：docker build -f deploy/Dockerfile.dev -t app:dev .）
+# 本地构建：docker build -f deploy/Dockerfile.dev -t app:dev .
 docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
   -e DATABASE_URL='postgres://postgres:postgres@host.docker.internal:5432/platform' \
   -e PLATFORM_JWT_SECRET='<secret>' \

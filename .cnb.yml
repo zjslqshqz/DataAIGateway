@@ -117,16 +117,9 @@ main:
               -f deploy/Dockerfile.allinone \
               -t "${IMAGE}:${CNB_COMMIT_SHORT}-amd64" \
               --push .
-        # dev 镜像（Vite dev server + 后端）：发布 :dev 标签，开发/联调可直接 docker pull。
-        # 单架构（amd64）即可，dev 场景不需要多架构 manifest。
-        - name: build dev image and push :dev
-          script: |
-            docker buildx build --platform linux/amd64 \
-              --cache-from type=registry,ref="${IMAGE}:buildcache-dev" \
-              --cache-to type=registry,ref="${IMAGE}:buildcache-dev",mode=max \
-              -f deploy/Dockerfile.dev \
-              -t "${IMAGE}:dev" \
-              --push .
+        # 注意：dev 镜像（deploy/Dockerfile.dev）**不再由 main 流水线发布**。
+        # 需要 dev 环境时请本地构建：docker build -f deploy/Dockerfile.dev -t app:dev .
+        # （或直接用 docker-compose.dev.yml，它从源码构建。）
         - name: resolve amd64
           type: cnb:resolve
           options:
