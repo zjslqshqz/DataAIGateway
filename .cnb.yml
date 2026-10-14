@@ -21,6 +21,12 @@ main:
         # rust:*-slim 默认不含 clippy / rustfmt，需显式安装
         - name: toolchain
           script: rustup component add clippy rustfmt
+        # 原生构建依赖：openssl-sys(via hashicorp_vault→native-tls) 需要
+        # pkg-config + libssl-dev；aws-lc-sys(via rust-mcp-sdk→jsonwebtoken) 需要 cmake。
+        - name: native-deps
+          script: >-
+            apt-get update && apt-get install -y --no-install-recommends
+            pkg-config libssl-dev cmake perl
         - name: fmt
           script: cd backend && cargo fmt --all -- --check
         - name: clippy
@@ -63,6 +69,12 @@ main:
         # rust:*-slim 默认不含 clippy / rustfmt，需显式安装
         - name: toolchain
           script: rustup component add clippy rustfmt
+        # 原生构建依赖：openssl-sys(via hashicorp_vault→native-tls) 需要
+        # pkg-config + libssl-dev；aws-lc-sys(via rust-mcp-sdk→jsonwebtoken) 需要 cmake。
+        - name: native-deps
+          script: >-
+            apt-get update && apt-get install -y --no-install-recommends
+            pkg-config libssl-dev cmake perl
         - name: fmt
           script: cd backend && cargo fmt --all -- --check
         - name: clippy
