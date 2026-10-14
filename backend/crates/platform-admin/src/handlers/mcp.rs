@@ -8,13 +8,17 @@
 use axum::extract::{Extension, Path, State};
 use axum::Json;
 use platform_core::{PlatformError, TenantContext};
-use platform_storage::{ExternalTarget, NewExternalTarget};
+use platform_gateway::resolve_tool_name;
+use platform_mcp_server::BASE_TOOLS;
+use platform_storage::{DataSourceFilter, ExternalTarget, NewExternalTarget, NewToolPolicy};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::authorize;
-use crate::dto::{ExternalTargetRequest, ToolCallRequest, ToolDescriptorDto};
-use crate::response::{ApiResponse, ApiResult};
+use crate::dto::{
+    ExternalTargetRequest, ToolCallRequest, ToolDescriptorDto, ToolPolicyDto, ToolPolicyRequest,
+};
+use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
 
 /// `GET /api/v1/mcp/tools` — tools visible to the caller, grouped implicitly by
@@ -110,4 +114,100 @@ pub async fn delete_external(
         return Err(PlatformError::ToolNotFound(id).into());
     }
     Ok(Json(ApiResponse::ok(())))
+}
+
+// ---------------------------------------------------------------------------
+// Tool policies (`docs/interfaces.md` §10)
+// ---------------------------------------------------------------------------
+
+/// Split a qualified `<datasource_id>_<tool>` name against the tenant's data
+/// sources. Longest-prefix matching (inside `resolve_tool_name`) means ids that
+/// contain underscores still resolve correctly.
+async fn resolve_qualified(
+    state: &AdminState,
+    ctx: &TenantContext,
+    name: &str,
+) -> Result<(String, String), ApiError> {
+    let sources = state
+        .datasources
+        .list_by_tenant(&ctx.tenant_id, &DataSourceFilter::default())
+        .await?;
+    let targets: Vec<String> = sources.into_iter().map(|s| s.id).collect();
+
+    let qualified = resolve_tool_name(name, &targets);
+    let Some(datasource_id) = qualified.target else {
+        return Err(ApiError::bad_request(format!(
+            "`{name}` is not a qualified tool name (`<datasource_id>_<tool>`)"
+        )));
+    };
+    if !BASE_TOOLS.contains(&qualified.tool.as_str()) {
+        return Err(ApiError::bad_request(format!(
+            "unknown tool `{}` (expected one of: {})",
+            qualified.tool,
+            BASE_TOOLS.join(", ")
+        )));
+    }
+    Ok((datasource_id, qualified.tool))
+}
+
+/// Reload the shared in-memory policy snapshot so the change applies to the very
+/// next tool call (no restart, no cache wait).
+async fn refresh_policies(state: &AdminState) -> Result<(), ApiError> {
+    let table = state.tool_policies.load_table().await?;
+    state.policies.replace(table);
+    Ok(())
+}
+
+/// `GET /api/v1/mcp/tools/{name}/policy` — the composed policy for one tool
+/// (stored row if present, otherwise the global defaults).
+pub async fn get_tool_policy(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(name): Path<String>,
+) -> ApiResult<ToolPolicyDto> {
+    authorize(ctx.role.can_read_datasource())?;
+    let (datasource_id, tool) = resolve_qualified(&state, &ctx, &name).await?;
+
+    let policy = state
+        .policies
+        .resolve(&ctx.tenant_id, &datasource_id, &tool);
+    Ok(Json(ApiResponse::ok(ToolPolicyDto::new(
+        &name,
+        &datasource_id,
+        &tool,
+        &policy,
+    ))))
+}
+
+/// `PUT /api/v1/mcp/tools/{name}/policy` — overwrite one tool's policy. Sending
+/// `enabled: true` with every limit omitted restores default behaviour (there is
+/// deliberately no `DELETE`).
+pub async fn put_tool_policy(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(name): Path<String>,
+    Json(req): Json<ToolPolicyRequest>,
+) -> ApiResult<ToolPolicyDto> {
+    authorize(ctx.role.can_manage_settings())?;
+    req.validate()?;
+    let (datasource_id, tool) = resolve_qualified(&state, &ctx, &name).await?;
+
+    let policy = req.into_policy();
+    state
+        .tool_policies
+        .upsert(&NewToolPolicy::new(
+            &ctx.tenant_id,
+            &datasource_id,
+            &tool,
+            policy,
+        ))
+        .await?;
+    refresh_policies(&state).await?;
+
+    Ok(Json(ApiResponse::ok(ToolPolicyDto::new(
+        &name,
+        &datasource_id,
+        &tool,
+        &policy,
+    ))))
 }

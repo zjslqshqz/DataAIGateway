@@ -23,6 +23,11 @@ pub enum PlatformError {
     #[error("tool not found: {0}")]
     ToolNotFound(String),
 
+    /// A destructive-ish tool whose policy demands explicit confirmation
+    /// (`{"confirm": true}`) was called without it → HTTP 409.
+    #[error("tool `{0}` requires confirmation: retry with {{\"confirm\": true}}")]
+    ConfirmationRequired(String),
+
     #[error("unauthorized")]
     Unauthorized,
 
@@ -45,6 +50,7 @@ impl PlatformError {
         match self {
             PlatformError::Unauthorized => 401,
             PlatformError::Forbidden => 403,
+            PlatformError::ConfirmationRequired(_) => 409,
             PlatformError::DataSourceNotFound(_)
             | PlatformError::CredentialNotFound(_)
             | PlatformError::ToolNotFound(_) => 404,
@@ -79,5 +85,9 @@ mod tests {
         assert_eq!(PlatformError::Forbidden.http_status(), 403);
         assert_eq!(PlatformError::ToolNotFound("x".into()).http_status(), 404);
         assert_eq!(PlatformError::SqlParseError("x".into()).http_status(), 400);
+        assert_eq!(
+            PlatformError::ConfirmationRequired("execute_query".into()).http_status(),
+            409
+        );
     }
 }

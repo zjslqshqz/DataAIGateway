@@ -4,8 +4,9 @@
 //! `docs/interfaces.md` §8.2) so that routing can recover the target.
 
 use std::sync::Arc;
+use std::time::Duration;
 
-use platform_core::{PlatformError, TenantContext};
+use platform_core::{PlatformError, PolicyStore, TenantContext, ToolPolicy};
 use platform_datasource::DataSourceRegistry;
 use serde_json::{json, Value};
 
@@ -60,7 +61,7 @@ fn describe_base(base: &str) -> &'static str {
 }
 
 fn schema_for(base: &str) -> Value {
-    match base {
+    let mut schema = match base {
         "list_tables" => json!({
             "type": "object",
             "properties": { "schema": { "type": ["string", "null"] } },
@@ -101,19 +102,50 @@ fn schema_for(base: &str) -> Value {
             "additionalProperties": false
         }),
         _ => json!({ "type": "object", "additionalProperties": false }),
+    };
+
+    // §10: `confirm_required` policies are satisfied by `{"confirm": true}`, so
+    // every tool must accept that key even though `additionalProperties: false`.
+    if let Some(root) = schema.as_object_mut() {
+        let properties = root.entry("properties").or_insert_with(|| json!({}));
+        if let Some(map) = properties.as_object_mut() {
+            map.insert(
+                "confirm".into(),
+                json!({
+                    "type": "boolean",
+                    "description": "Set true to acknowledge a tool whose policy requires confirmation."
+                }),
+            );
+        }
     }
+    schema
 }
 
 /// Registry-backed tool dispatcher shared by the gateway and the admin API.
+///
+/// Per-tool governance (`docs/interfaces.md` §10) is optional: without
+/// [`DatabaseTools::with_policies`] every tool behaves exactly as before.
 #[derive(Clone)]
 pub struct DatabaseTools {
     registry: Arc<DataSourceRegistry>,
     limits: Limits,
+    policies: PolicyStore,
 }
 
 impl DatabaseTools {
     pub fn new(registry: Arc<DataSourceRegistry>, limits: Limits) -> Self {
-        Self { registry, limits }
+        Self {
+            registry,
+            limits,
+            policies: PolicyStore::new(),
+        }
+    }
+
+    /// Attach the per-tool policy store (interfaces v2 §10). Additive: the
+    /// v1 constructor keeps its exact behaviour (no policy = no overrides).
+    pub fn with_policies(mut self, policies: PolicyStore) -> Self {
+        self.policies = policies;
+        self
     }
 
     pub fn registry(&self) -> &Arc<DataSourceRegistry> {
@@ -124,7 +156,8 @@ impl DatabaseTools {
         self.limits
     }
 
-    /// Tools this principal may call (only data sources it can access).
+    /// Tools this principal may call: only accessible data sources, and — when a
+    /// policy disables a tool — that tool is left out entirely (§10).
     pub fn list(&self, ctx: &TenantContext) -> Vec<ToolSpec> {
         let mut ids = self.registry.ids();
         ids.sort();
@@ -134,6 +167,9 @@ impl DatabaseTools {
                 continue;
             }
             for base in BASE_TOOLS {
+                if !self.policies.is_enabled(&ctx.tenant_id, &id, base) {
+                    continue;
+                }
                 tools.push(ToolSpec {
                     name: format!("{id}_{base}"),
                     description: format!("{} (data source `{id}`)", describe_base(base)),
@@ -155,51 +191,82 @@ impl DatabaseTools {
         if !ctx.allows_datasource(datasource_id) {
             return Err(PlatformError::Forbidden);
         }
+
+        // §10: a policy overrides the global `config.mcp.*` defaults.
+        let policy = self.policies.resolve(&ctx.tenant_id, datasource_id, base);
+        if !policy.enabled {
+            // The tool is hidden from `tools/list`, so a direct call is "not found".
+            return Err(PlatformError::ToolNotFound(tool_name.to_string()));
+        }
+        if policy.confirm_required && !confirmed(args) {
+            return Err(PlatformError::ConfirmationRequired(base.to_string()));
+        }
+
         let handle = self
             .registry
             .get(datasource_id)
             .ok_or_else(|| PlatformError::DataSourceNotFound(datasource_id.to_string()))?;
         let adapter = handle.adapter();
-        let limit = self.row_limit(args);
+        let limit = self.row_limit(args, &policy);
+        let max_bytes = policy.bytes_limit(self.limits.max_bytes);
         let schema = opt_str(args, "schema");
 
-        let value = match base {
-            "list_schemas" => json!(adapter.list_schemas().await?),
-            "list_tables" => json!(adapter.list_tables(schema.as_deref()).await?),
-            "describe_table" => {
-                let table = req_str(args, "table")?;
-                json!(adapter.describe_table(schema.as_deref(), &table).await?)
-            }
-            "execute_query" => {
-                let sql = req_str(args, "sql")?;
-                guard_sql(handle.db_type(), &sql)?;
-                json!(adapter.execute_readonly(&sql, limit).await?)
-            }
-            "sample_data" => {
-                let table = req_str(args, "table")?;
-                json!(
-                    adapter
-                        .sample_data(schema.as_deref(), &table, limit)
-                        .await?
-                )
-            }
-            "search_schema" => {
-                let keyword = req_str(args, "keyword")?;
-                json!(adapter.search_schema(&keyword).await?)
-            }
-            other => return Err(PlatformError::ToolNotFound(other.to_string())),
+        // A policy may cap the wall-clock for the whole call; the adapter's own
+        // statement timeout was fixed when the pool was registered.
+        let timeout = policy.timeout_secs_or(self.limits.timeout_secs);
+        let call = async {
+            let value = match base {
+                "list_schemas" => json!(adapter.list_schemas().await?),
+                "list_tables" => json!(adapter.list_tables(schema.as_deref()).await?),
+                "describe_table" => {
+                    let table = req_str(args, "table")?;
+                    json!(adapter.describe_table(schema.as_deref(), &table).await?)
+                }
+                "execute_query" => {
+                    let sql = req_str(args, "sql")?;
+                    guard_sql(handle.db_type(), &sql)?;
+                    json!(adapter.execute_readonly(&sql, limit).await?)
+                }
+                "sample_data" => {
+                    let table = req_str(args, "table")?;
+                    json!(
+                        adapter
+                            .sample_data(schema.as_deref(), &table, limit)
+                            .await?
+                    )
+                }
+                "search_schema" => {
+                    let keyword = req_str(args, "keyword")?;
+                    json!(adapter.search_schema(&keyword).await?)
+                }
+                other => return Err(PlatformError::ToolNotFound(other.to_string())),
+            };
+            Ok::<Value, PlatformError>(enforce_byte_limit(value, max_bytes))
         };
 
-        Ok(enforce_byte_limit(value, self.limits.max_bytes))
+        match tokio::time::timeout(Duration::from_secs(timeout), call).await {
+            Ok(result) => result,
+            Err(_) => Err(PlatformError::Internal(format!(
+                "tool `{base}` timed out after {timeout}s"
+            ))),
+        }
     }
 
-    fn row_limit(&self, args: &Value) -> usize {
+    fn row_limit(&self, args: &Value, policy: &ToolPolicy) -> usize {
+        // A policy that caps at 0 rows is meaningless — keep the clamp bounds valid.
+        let cap = policy.rows_limit(self.limits.max_rows).max(1);
         args.get("limit")
             .and_then(Value::as_u64)
             .map(|v| v as usize)
-            .unwrap_or(self.limits.max_rows)
-            .clamp(1, self.limits.max_rows)
+            .unwrap_or(cap)
+            .clamp(1, cap)
     }
+}
+
+/// §10: a `confirm_required` tool only runs when the call carries
+/// `{"confirm": true}`.
+fn confirmed(args: &Value) -> bool {
+    args.get("confirm").and_then(Value::as_bool) == Some(true)
 }
 
 /// Split `<datasource_id>_<base>` by matching known base-tool suffixes, so that
@@ -292,5 +359,123 @@ mod tests {
         // No registered sources -> no tools, for any context.
         let ctx = TenantContext::new("t1", Role::Admin);
         assert!(tools.list(&ctx).is_empty());
+    }
+
+    /// A dispatcher whose only policy is the one passed in. The registry is
+    /// empty on purpose: the policy gate runs *before* any registry lookup, so
+    /// these tests need no database.
+    fn with_policy(
+        tenant: &str,
+        datasource: &str,
+        tool: &str,
+        policy: ToolPolicy,
+    ) -> DatabaseTools {
+        let mut table = platform_core::PolicyTable::new();
+        table.insert(tenant, datasource, tool, policy);
+        let store = PolicyStore::new();
+        store.replace(table);
+        DatabaseTools::new(Arc::new(DataSourceRegistry::new()), Limits::default())
+            .with_policies(store)
+    }
+
+    #[tokio::test]
+    async fn disabled_tool_call_is_reported_as_not_found() {
+        let tools = with_policy(
+            "t1",
+            "prod-pg",
+            "execute_query",
+            ToolPolicy {
+                enabled: false,
+                ..ToolPolicy::default()
+            },
+        );
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let err = tools
+            .call(&ctx, "prod-pg_execute_query", &json!({ "sql": "SELECT 1" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::ToolNotFound(_)));
+        assert_eq!(err.http_status(), 404);
+    }
+
+    #[tokio::test]
+    async fn confirm_required_tool_needs_the_flag() {
+        let tools = with_policy(
+            "t1",
+            "prod-pg",
+            "execute_query",
+            ToolPolicy {
+                confirm_required: true,
+                ..ToolPolicy::default()
+            },
+        );
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        let err = tools
+            .call(&ctx, "prod-pg_execute_query", &json!({ "sql": "SELECT 1" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(&err, PlatformError::ConfirmationRequired(_)));
+        assert_eq!(err.http_status(), 409);
+
+        // With the flag the gate opens; the empty registry then reports the
+        // missing data source, proving the policy no longer blocks the call.
+        let err = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": "SELECT 1", "confirm": true }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
+    }
+
+    #[test]
+    fn policy_caps_the_row_limit() {
+        let tools = with_policy(
+            "t1",
+            "prod-pg",
+            "execute_query",
+            ToolPolicy {
+                max_rows: Some(25),
+                ..ToolPolicy::default()
+            },
+        );
+        let policy = tools.policies.resolve("t1", "prod-pg", "execute_query");
+
+        // No explicit limit: the policy cap applies, not the global 1000.
+        assert_eq!(tools.row_limit(&json!({}), &policy), 25);
+        // A larger explicit limit is clamped down to the cap.
+        assert_eq!(tools.row_limit(&json!({ "limit": 5000 }), &policy), 25);
+        // A smaller one is honoured.
+        assert_eq!(tools.row_limit(&json!({ "limit": 5 }), &policy), 5);
+    }
+
+    #[test]
+    fn a_zero_row_policy_does_not_panic() {
+        let tools = with_policy(
+            "t1",
+            "prod-pg",
+            "list_tables",
+            ToolPolicy {
+                max_rows: Some(0),
+                ..ToolPolicy::default()
+            },
+        );
+        let policy = tools.policies.resolve("t1", "prod-pg", "list_tables");
+        assert_eq!(tools.row_limit(&json!({}), &policy), 1);
+    }
+
+    #[test]
+    fn every_tool_schema_accepts_a_confirm_flag() {
+        for base in BASE_TOOLS {
+            let schema = schema_for(base);
+            assert_eq!(
+                schema["properties"]["confirm"]["type"],
+                json!("boolean"),
+                "`{base}` must accept a confirm flag for §10"
+            );
+        }
     }
 }

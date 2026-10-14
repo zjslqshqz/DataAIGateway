@@ -19,17 +19,17 @@ use anyhow::Context;
 use axum::routing::get;
 use axum::{Json, Router};
 use clap::Parser;
-use platform_admin::{build_router, AdminState, ApiResponse};
+use platform_admin::{build_router, AdminState, ApiResponse, StorageAuditSink};
 use platform_auth::{hash_password, AuthService};
-use platform_core::{DataSourceStatus, HotReloadConfig, Role};
+use platform_core::{DataSourceStatus, HotReloadConfig, PolicyStore, Role};
 use platform_datasource::{
     CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
 };
 use platform_gateway::{
     serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
-    JwtSdkAuthProvider, McpRouter, ToolBackend,
+    JwtSdkAuthProvider, McpRouter, ToolBackend, ToolGovernor,
 };
-use platform_mcp_server::Limits;
+use platform_mcp_server::{DatabaseTools, Limits};
 use platform_storage::{DataSourceFilter, NewTenant, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -104,15 +104,39 @@ async fn main() -> anyhow::Result<()> {
     // --- MCP routing (BE-07) --------------------------------------------
     // Targets are the live data sources; `DatasourceToolBackend` executes them
     // through `DatabaseTools`.
-    let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::from_registry(
-        registry.clone(),
-        Limits {
-            max_rows: cfg.mcp.max_result_rows,
-            max_bytes: cfg.mcp.max_result_bytes,
-            timeout_secs: cfg.mcp.query_timeout_secs,
-        },
+    // --- tool policies (interfaces v2 §10) -------------------------------
+    // Loaded once into memory; the request path never queries the table, and a
+    // `PUT /api/v1/mcp/tools/{name}/policy` refreshes the snapshot in place.
+    let policies = PolicyStore::new();
+    match storage.tool_policies().load_table().await {
+        Ok(table) => {
+            policies.replace(table);
+            info!(count = policies.configured(), "tool policies loaded");
+        }
+        Err(e) => warn!(error = %e, "could not load tool policies; tools keep their defaults"),
+    }
+
+    let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(
+        DatabaseTools::new(
+            registry.clone(),
+            Limits {
+                max_rows: cfg.mcp.max_result_rows,
+                max_bytes: cfg.mcp.max_result_bytes,
+                timeout_secs: cfg.mcp.query_timeout_secs,
+            },
+        )
+        .with_policies(policies.clone()),
     ));
-    let mcp = Arc::new(McpRouter::with_backend(registry.ids(), backend));
+    // Rate limiting + auditing apply to every dispatched call on both surfaces
+    // (admin API and MCP transports). The governor reads `rate_limit.*` and
+    // `audit.enabled` live from the hot config, so `PUT /api/v1/settings` takes
+    // effect without a restart.
+    let governor = Arc::new(ToolGovernor::new(
+        hot.clone(),
+        Arc::new(StorageAuditSink::new(storage.audit())),
+        policies.clone(),
+    ));
+    let mcp = Arc::new(McpRouter::with_backend(registry.ids(), backend).with_governor(governor));
 
     // --- admin API ------------------------------------------------------
     let state = AdminState::new(
@@ -127,6 +151,8 @@ async fn main() -> anyhow::Result<()> {
         resolver,
         cipher.clone(),
         hot.clone(),
+        storage.tool_policies(),
+        policies,
         DEFAULT_TENANT,
     );
 

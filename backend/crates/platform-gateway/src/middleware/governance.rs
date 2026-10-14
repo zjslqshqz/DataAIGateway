@@ -1,0 +1,367 @@
+//! Tool-call governance: rate limiting + auditing on the single dispatch path.
+//!
+//! Both entry points — the admin API (`POST /api/v1/mcp/tools/{name}/call`) and
+//! the MCP transports (stdio / Streamable HTTP) — funnel through
+//! [`McpRouter::dispatch`](crate::router::McpRouter::dispatch). Enforcing here
+//! therefore keeps one source of truth and covers every transport, instead of
+//! duplicating the checks at each surface.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use platform_core::{HotReloadConfig, PlatformError, PolicyStore, TenantContext};
+use serde_json::Value;
+use tracing::warn;
+
+use crate::error::GatewayError;
+use crate::middleware::audit::{status, AuditRecord, AuditSink};
+use crate::middleware::rate_limit::{tool_scope, RateLimiter};
+
+/// Rate limiting and auditing for tool calls.
+pub struct ToolGovernor {
+    limiter: RateLimiter,
+    audit: Arc<dyn AuditSink>,
+    hot: HotReloadConfig,
+    policies: PolicyStore,
+}
+
+impl ToolGovernor {
+    /// Build a governor that reads `rate_limit.*` and `audit.enabled` live from
+    /// `hot`, resolves per-tool ceilings through `policies`, and persists records
+    /// through `audit`.
+    pub fn new(hot: HotReloadConfig, audit: Arc<dyn AuditSink>, policies: PolicyStore) -> Self {
+        Self {
+            limiter: RateLimiter::new(hot.clone()),
+            audit,
+            hot,
+            policies,
+        }
+    }
+
+    /// The per-tool policy store, shared with whatever applies the other halves
+    /// of a policy (limits and confirmation).
+    pub fn policies(&self) -> &PolicyStore {
+        &self.policies
+    }
+
+    /// Enforce the global limit, the per-data-source limit, and — when a policy
+    /// sets one — the per-tool ceiling.
+    pub fn check(
+        &self,
+        ctx: &TenantContext,
+        datasource_id: Option<&str>,
+        tool: Option<&str>,
+    ) -> Result<(), GatewayError> {
+        self.limiter.check(datasource_id)?;
+        if let (Some(datasource_id), Some(tool)) = (datasource_id, tool) {
+            let policy = self.policies.resolve(&ctx.tenant_id, datasource_id, tool);
+            let (key, label) = tool_scope(datasource_id, tool);
+            self.limiter.check_scoped(&key, &label, policy.qps)?;
+        }
+        Ok(())
+    }
+
+    /// Append one audit record for a finished (or rejected) call.
+    ///
+    /// Auditing is best-effort: a sink failure is logged, never propagated, so a
+    /// storage hiccup cannot turn a successful tool call into an error. When
+    /// `audit.enabled` is false in the live config nothing is written.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn record(
+        &self,
+        ctx: &TenantContext,
+        tool_name: &str,
+        datasource_id: Option<&str>,
+        params: &Value,
+        elapsed: Duration,
+        outcome: &Result<Value, GatewayError>,
+    ) {
+        if !self.hot.current().audit.enabled {
+            return;
+        }
+
+        let mut record = AuditRecord::new(
+            ctx.tenant_id.clone(),
+            ctx.user_id.clone(),
+            tool_name.to_string(),
+        )
+        .with_params(params.clone());
+        if let Some(id) = datasource_id {
+            record = record.with_datasource(id);
+        }
+
+        let status = match outcome {
+            Ok(_) => status::OK,
+            Err(e) if is_rejection(e) => status::REJECTED,
+            Err(_) => status::ERROR,
+        };
+        let rows = outcome.as_ref().ok().and_then(rows_of);
+        let record = record.with_outcome(elapsed.as_millis() as i64, rows, status);
+
+        if let Err(e) = self.audit.record(record).await {
+            warn!(tool = tool_name, error = %e, "could not write audit record");
+        }
+    }
+}
+
+/// A call the platform refused, as opposed to one that failed inside a backend.
+fn is_rejection(err: &GatewayError) -> bool {
+    matches!(
+        err,
+        GatewayError::RateLimited(_)
+            | GatewayError::Forbidden
+            | GatewayError::Unauthorized
+            | GatewayError::Platform(PlatformError::SqlRejected(_))
+            | GatewayError::Platform(PlatformError::SqlParseError(_))
+    )
+}
+
+/// Row count for the audit trail: a bare array result, or an object carrying
+/// `rows` (query result) / `row_count` (truncated result).
+fn rows_of(value: &Value) -> Option<i64> {
+    match value {
+        Value::Array(items) => Some(items.len() as i64),
+        Value::Object(map) => map
+            .get("rows")
+            .and_then(Value::as_array)
+            .map(|rows| rows.len() as i64)
+            .or_else(|| map.get("row_count").and_then(Value::as_i64)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_core::{AppConfig, Role};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingSink {
+        records: Mutex<Vec<AuditRecord>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AuditSink for RecordingSink {
+        async fn record(&self, record: AuditRecord) -> Result<(), PlatformError> {
+            self.records.lock().unwrap().push(record);
+            Ok(())
+        }
+    }
+
+    fn config(audit_enabled: bool) -> AppConfig {
+        AppConfig::from_yaml(&format!(
+            r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 5
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "unit-test-secret"
+audit:
+  enabled: {audit_enabled}
+"#
+        ))
+        .unwrap()
+    }
+
+    fn governor(enabled: bool) -> (ToolGovernor, Arc<RecordingSink>) {
+        let sink = Arc::new(RecordingSink::default());
+        (
+            ToolGovernor::new(
+                HotReloadConfig::new(config(enabled)),
+                sink.clone() as Arc<dyn AuditSink>,
+                PolicyStore::new(),
+            ),
+            sink,
+        )
+    }
+
+    fn ctx() -> TenantContext {
+        let mut ctx = TenantContext::new("t1", Role::Viewer);
+        ctx.user_id = Some("u1".into());
+        ctx
+    }
+
+    #[tokio::test]
+    async fn records_successful_call_with_rows_and_datasource() {
+        let (gov, sink) = governor(true);
+        let params = serde_json::json!({ "schema": "public" });
+        let outcome = Ok(serde_json::json!({ "rows": [[1], [2], [3]] }));
+
+        gov.record(
+            &ctx(),
+            "prod-pg_list_tables",
+            Some("prod-pg"),
+            &params,
+            Duration::from_millis(12),
+            &outcome,
+        )
+        .await;
+
+        let records = sink.records.lock().unwrap();
+        assert_eq!(records.len(), 1);
+        let rec = &records[0];
+        assert_eq!(rec.tenant_id, "t1");
+        assert_eq!(rec.user_id.as_deref(), Some("u1"));
+        assert_eq!(rec.tool_name, "prod-pg_list_tables");
+        assert_eq!(rec.datasource_id.as_deref(), Some("prod-pg"));
+        assert_eq!(rec.result_rows, Some(3));
+        assert_eq!(rec.duration_ms, 12);
+        assert_eq!(rec.status, status::OK);
+    }
+
+    #[tokio::test]
+    async fn counts_a_bare_array_result() {
+        let (gov, sink) = governor(true);
+        let outcome = Ok(serde_json::json!(["public", "analytics"]));
+        gov.record(
+            &ctx(),
+            "prod-pg_list_schemas",
+            Some("prod-pg"),
+            &serde_json::json!({}),
+            Duration::from_millis(1),
+            &outcome,
+        )
+        .await;
+        assert_eq!(sink.records.lock().unwrap()[0].result_rows, Some(2));
+    }
+
+    #[tokio::test]
+    async fn marks_guard_rejection_as_rejected() {
+        let (gov, sink) = governor(true);
+        let outcome: Result<Value, GatewayError> = Err(GatewayError::Platform(
+            PlatformError::SqlRejected("DROP".into()),
+        ));
+        gov.record(
+            &ctx(),
+            "prod-pg_execute_query",
+            Some("prod-pg"),
+            &serde_json::json!({ "sql": "DROP TABLE t" }),
+            Duration::from_millis(2),
+            &outcome,
+        )
+        .await;
+
+        let records = sink.records.lock().unwrap();
+        assert_eq!(records[0].status, status::REJECTED);
+        assert_eq!(records[0].result_rows, None);
+    }
+
+    #[tokio::test]
+    async fn marks_rate_limit_as_rejected_and_backend_errors_as_error() {
+        let (gov, sink) = governor(true);
+        let limited: Result<Value, GatewayError> = Err(GatewayError::RateLimited("prod-pg".into()));
+        gov.record(
+            &ctx(),
+            "prod-pg_list_tables",
+            Some("prod-pg"),
+            &serde_json::json!({}),
+            Duration::from_millis(0),
+            &limited,
+        )
+        .await;
+
+        let boom: Result<Value, GatewayError> = Err(GatewayError::Platform(
+            PlatformError::Internal("boom".into()),
+        ));
+        gov.record(
+            &ctx(),
+            "prod-pg_list_tables",
+            Some("prod-pg"),
+            &serde_json::json!({}),
+            Duration::from_millis(0),
+            &boom,
+        )
+        .await;
+
+        let records = sink.records.lock().unwrap();
+        assert_eq!(records[0].status, status::REJECTED);
+        assert_eq!(records[1].status, status::ERROR);
+    }
+
+    #[tokio::test]
+    async fn disabled_audit_writes_nothing() {
+        let (gov, sink) = governor(false);
+        let outcome = Ok(serde_json::json!({ "rows": [] }));
+        gov.record(
+            &ctx(),
+            "prod-pg_list_tables",
+            Some("prod-pg"),
+            &serde_json::json!({}),
+            Duration::from_millis(1),
+            &outcome,
+        )
+        .await;
+        assert!(sink.records.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn per_tool_ceiling_comes_from_the_policy() {
+        let mut table = platform_core::PolicyTable::new();
+        table.insert(
+            "t1",
+            "prod-pg",
+            "execute_query",
+            platform_core::ToolPolicy {
+                qps: Some(1),
+                ..platform_core::ToolPolicy::default()
+            },
+        );
+        let policies = PolicyStore::new();
+        policies.replace(table);
+        let gov = ToolGovernor::new(
+            HotReloadConfig::new(config(true)),
+            Arc::new(RecordingSink::default()) as Arc<dyn AuditSink>,
+            policies,
+        );
+        let ctx = ctx();
+
+        assert!(gov
+            .check(&ctx, Some("prod-pg"), Some("execute_query"))
+            .is_ok());
+        assert!(matches!(
+            gov.check(&ctx, Some("prod-pg"), Some("execute_query")),
+            Err(GatewayError::RateLimited(_))
+        ));
+        // A neighbouring tool on the same data source has its own bucket.
+        assert!(gov
+            .check(&ctx, Some("prod-pg"), Some("list_tables"))
+            .is_ok());
+        // And so does the same tool on another data source.
+        assert!(gov
+            .check(&ctx, Some("mysql"), Some("execute_query"))
+            .is_ok());
+    }
+
+    #[test]
+    fn a_policy_without_qps_adds_no_scoped_ceiling() {
+        // Per-data-source limiting off, so only the generous global bucket and
+        // the (absent) policy ceiling are in play.
+        let cfg = AppConfig::from_yaml(
+            r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 5
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "unit-test-secret"
+rate_limit:
+  global_qps: 1000
+  per_datasource_qps: 0
+"#,
+        )
+        .unwrap();
+        let gov = ToolGovernor::new(
+            HotReloadConfig::new(cfg),
+            Arc::new(RecordingSink::default()) as Arc<dyn AuditSink>,
+            PolicyStore::new(),
+        );
+        let ctx = ctx();
+        for _ in 0..25 {
+            assert!(gov
+                .check(&ctx, Some("prod-pg"), Some("execute_query"))
+                .is_ok());
+        }
+    }
+}

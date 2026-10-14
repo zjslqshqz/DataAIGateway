@@ -9,8 +9,9 @@ use platform_core::PlatformError;
 /// Errors surfaced by the gateway middleware chain and router.
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
-    /// Caller exceeded the per-data-source (or global) rate limit → HTTP 429.
-    #[error("rate limit exceeded for data source `{0}`")]
+    /// Caller exceeded the global (or per-data-source) rate limit → HTTP 429.
+    /// The payload names the exhausted bucket: a data source id, or `__global__`.
+    #[error("rate limit exceeded for `{0}`")]
     RateLimited(String),
 
     /// Missing, malformed or invalid credentials → HTTP 401.

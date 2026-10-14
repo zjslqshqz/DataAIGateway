@@ -12,6 +12,7 @@
 //! targets. The tool-listing / tool-calling endpoints are added once
 //! `platform-gateway`'s `McpRouter` is available.
 
+pub mod audit_sink;
 pub mod csv;
 pub mod dto;
 pub mod handlers;
@@ -20,6 +21,7 @@ pub mod router;
 pub mod spec;
 pub mod state;
 
+pub use audit_sink::StorageAuditSink;
 pub use response::{ApiError, ApiResponse, ApiResult, PageResult};
 pub use router::{build_router, ADMIN_ROUTES};
 pub use state::{require_auth, AdminState};

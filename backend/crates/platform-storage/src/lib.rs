@@ -23,6 +23,7 @@ pub mod external_target;
 pub mod page;
 pub mod settings;
 pub mod tenant;
+pub mod tool_policy;
 pub mod user;
 
 use platform_core::PlatformError;
@@ -37,9 +38,10 @@ pub use external_target::{
 pub use page::Page;
 pub use settings::{is_managed_key, SettingsRepo, MANAGED_KEYS};
 pub use tenant::{NewTenant, Tenant, TenantRepo};
+pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo};
 
-/// Embedded migrations (`migrations/001..004`). Run once at startup (BE-17) or
+/// Embedded migrations (`migrations/001..006`). Run once at startup (BE-17) or
 /// from tests: `platform_storage::migrator().run(&pool).await?`.
 pub fn migrator() -> sqlx::migrate::Migrator {
     sqlx::migrate!("./migrations")
@@ -97,6 +99,10 @@ impl Storage {
 
     pub fn external_targets(&self) -> ExternalTargetRepo {
         ExternalTargetRepo::new(self.pool.clone())
+    }
+
+    pub fn tool_policies(&self) -> ToolPolicyRepo {
+        ToolPolicyRepo::new(self.pool.clone())
     }
 
     /// Apply all pending migrations.

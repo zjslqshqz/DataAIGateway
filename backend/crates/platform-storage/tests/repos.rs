@@ -9,11 +9,12 @@
 //!   cargo test -p platform-storage
 //! ```
 
-use platform_core::{DataSourceStatus, DatabaseType, PlatformError, Role};
+use platform_core::{DataSourceStatus, DatabaseType, PlatformError, Role, ToolPolicy};
 use platform_storage::{
     migrator, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord,
     DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
-    NewExternalTarget, NewTenant, NewUser, SettingsRepo, TenantRepo, UserRepo,
+    NewExternalTarget, NewTenant, NewToolPolicy, NewUser, SettingsRepo, TenantRepo, ToolPolicyRepo,
+    UserRepo,
 };
 use sqlx::PgPool;
 
@@ -325,4 +326,87 @@ async fn datasource_encrypted_credential_roundtrip() {
     plain.key_version = None;
     repo.save(&plain).await.unwrap();
     assert!(!repo.get(&plain.id).await.unwrap().unwrap().has_password());
+}
+
+#[tokio::test]
+async fn tool_policy_upsert_scope_and_load_table() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "policy-tenant"))
+        .await
+        .unwrap();
+    let repo = ToolPolicyRepo::new(pool);
+
+    // Nothing configured for this (fresh) tenant + data source yet.
+    assert!(repo
+        .list_by_datasource(&tenant.id, "prod-pg")
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(repo
+        .get(&tenant.id, "prod-pg", "execute_query")
+        .await
+        .unwrap()
+        .is_none());
+
+    // A strict policy for one tool.
+    repo.upsert(&NewToolPolicy::new(
+        &tenant.id,
+        "prod-pg",
+        "execute_query",
+        ToolPolicy {
+            enabled: false,
+            max_rows: Some(50),
+            max_bytes: Some(1024),
+            timeout_secs: Some(3),
+            confirm_required: true,
+            qps: Some(2),
+        },
+    ))
+    .await
+    .unwrap();
+
+    let stored = repo
+        .get(&tenant.id, "prod-pg", "execute_query")
+        .await
+        .unwrap()
+        .expect("policy should be stored");
+    let policy = stored.policy();
+    assert!(!policy.enabled);
+    assert_eq!(policy.max_rows, Some(50));
+    assert_eq!(policy.max_bytes, Some(1024));
+    assert_eq!(policy.timeout_secs, Some(3));
+    assert!(policy.confirm_required);
+    assert_eq!(policy.qps, Some(2));
+
+    // Upsert overwrites instead of appending.
+    repo.upsert(&NewToolPolicy::new(
+        &tenant.id,
+        "prod-pg",
+        "execute_query",
+        ToolPolicy::default(),
+    ))
+    .await
+    .unwrap();
+    let rows = repo
+        .list_by_datasource(&tenant.id, "prod-pg")
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].policy().enabled);
+
+    // Scoped by data source.
+    assert!(repo
+        .list_by_datasource(&tenant.id, "other-ds")
+        .await
+        .unwrap()
+        .is_empty());
+
+    // `load_table` produces something a PolicyStore can serve.
+    let store = platform_core::PolicyStore::new();
+    store.replace(repo.load_table().await.unwrap());
+    // The one row present is the permissive default → enabled.
+    assert!(store.is_enabled(&tenant.id, "prod-pg", "execute_query"));
+    // Unconfigured tools stay enabled too.
+    assert!(store.is_enabled(&tenant.id, "prod-pg", "list_tables"));
 }

@@ -216,6 +216,20 @@ impl DatabaseTools {
 - 生效顺序：**策略 > 全局默认**（`config.mcp.*`）；未配置策略的工具行为不变。
 - `confirm_required = true` 时，调用参数需含 `{"confirm": true}`，否则返回业务错误。
 
+### 10.1 补充约定（2026-10-14 实现时冻结，补齐 §10 未明确项）
+
+- `{name}` 为**限定工具名**即 `<datasource_id>_<tool>`（如 `prod-pg_list_tables`）。服务端据此拆出 `datasource_id` 与裸工具名：表中 `tool_name` 存**裸工具名**（`list_tables` 等 6 个之一），`datasource_id` 单列存储。
+- `PUT` 为整体覆盖（upsert）。**不提供 DELETE 端点**：把 `enabled` 置 `true`、其余字段置 `null`、`confirm_required` 置 `false` 即等同「恢复默认」。
+- **`enabled = false` 的语义**：该工具**从 `tools/list` 中消失**；直接调用返回 **404 `ToolNotFound`**。（与「未配置」相区分：未配置的策略仍可见、可调用。）
+- `confirm_required = true` 且调用未带 `{"confirm": true}` ⇒ **HTTP 409**，`PlatformError::ConfirmationRequired`，错误信息含工具名。
+- **新增错误变体**：`PlatformError::ConfirmationRequired(String) → 409`（§14 要求先提再改，此处由 CodeBuddy 记录并实现）。
+- 策略**不在请求路径上查库**：服务端启动时把全表加载进内存（`platform-core::PolicyStore`），`PUT` 成功后即时刷新。
+- `GET` 返回**合成后**的策略（未配置时给出全局默认值：`enabled=true`、其余 `null`/`false`），供前端直接渲染。
+- **权限**：`GET` 需 `can_read_datasource()`（三种角色皆可），`PUT` 需 `can_manage_settings()`（仅 `admin`）。
+- **工具入参 Schema**：为满足 §10 的 `{"confirm": true}`，六个工具的 `input_schema` 均新增可选的 `confirm: boolean`（`additionalProperties` 仍为 `false`）。
+- `DatabaseTools` 新增 `with_policies(PolicyStore)` 构造器（**新增而非改签名**，§8.2 的 `new`/`list`/`call` 保持不变）。
+- `PUT` 的业务校验：`max_rows`/`max_bytes`/`timeout_secs`/`qps` 若显式传 `0` 一律 **400**（省略即表示「不覆盖」）。
+
 ## 11. 权限矩阵（P1）
 
 - 表 `role_grants(tenant_id, role TEXT, kind TEXT CHECK(kind IN ('datasource','tool','operation')), target TEXT, allow BOOL)`

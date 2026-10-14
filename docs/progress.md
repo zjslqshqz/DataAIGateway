@@ -58,6 +58,7 @@ config/   默认配置 default.yaml
 - **六个工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
   对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
+- **按工具治理策略**（interfaces v2 §10）：`enabled` 关闭则工具**从 `tools/list` 消失**且直接调用得 404；`confirm_required` 要求调用带 `{"confirm": true}` 否则 409；`max_rows`/`max_bytes`/`timeout_secs`/`qps` **覆盖全局默认**。未配置策略的工具行为完全不变。
 - 传输：**Streamable HTTP（3001，独立监听）** 与 **stdio**；每个 MCP 请求需带 `Mcp-Method` 头与 `params._meta` 协议版本。
 - **外部 MCP 联邦**：可登记外部 MCP 目标并把其工具合并暴露（前缀区分）、远端不可达自动剔除、支持热刷。
 
@@ -70,8 +71,10 @@ config/   默认配置 default.yaml
 
 ### 3.4 限流与审计（platform-gateway / platform-storage）
 
-- 限流：全局 QPS + 按数据源 QPS（`tower_governor` + 令牌桶）。
-- 审计：记录每次工具调用的租户/用户/工具/数据源/参数/行数/耗时/状态；支持分页与按时间、工具名、状态筛选；支持 **CSV 导出**。
+- **限流在工具调用路径上统一生效**：`McpRouter::dispatch` 上的 `ToolGovernor` 先查全局 QPS、再查按数据源 QPS（各自一个令牌桶，存于 `DashMap`）。admin API 与 MCP 两种传输都经过这里，故判定只有一处、不会漂移。超限返回 **429**（`GatewayError::RateLimited`，payload 为耗尽的数据源 id；全局桶为 `__global__`）。
+- QPS 值**每次调用实时读取热重载配置**，所以 `PUT /api/v1/settings` 改 `rate_limit.*`（或直接改配置文件）都**立即生效、无需重启**；`per_datasource_qps = 0` 表示关闭按数据源限流。
+- **审计**：每次工具调用（含被守卫拒绝、被限流的失败调用）落一条 `audit_logs` 记录——租户/用户/工具名/数据源/参数/行数/耗时/状态（`ok` / `error` / `rejected`），由 `StorageAuditSink` 写入；`audit.enabled = false` 时不写。审计为 best-effort：写库失败只记日志，不影响调用结果。
+- 查询侧：分页 + 按时间、工具名、状态、数据源筛选；支持 **CSV 导出**。
 
 ### 3.5 管理 API 一览（platform-admin，统一响应 `{code,data,message}`，成功 `code=0`）
 
@@ -83,8 +86,10 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/datasources` | 注册数据源 |
 | GET/PATCH/DELETE | `/api/v1/datasources/{id}` | 详情 / 启停状态 / 删除 |
 | POST | `/api/v1/datasources/{id}/test` | 连通性测试（返回 `status/latency_ms/error`） |
-| GET | `/api/v1/mcp/tools` | 当前租户可见工具列表 |
-| POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`） |
+| GET | `/api/v1/mcp/tools` | 当前租户可见工具列表（**被策略禁用的工具不出现在列表中**） |
+| POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`；`confirm_required` 的策略要求带 `confirm: true`，否则 409） |
+| GET | `/api/v1/mcp/tools/{name}/policy` | 单个工具的合成后策略（未配置则回全局默认） |
+| PUT | `/api/v1/mcp/tools/{name}/policy` | 覆盖单个工具的治理策略（admin；`enabled`/限额/`confirm_required`/`qps`；无 DELETE，填默认值即恢复） |
 | GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
@@ -121,6 +126,7 @@ config/   默认配置 default.yaml
 | `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 env/vault/k8s/inline + 连接池参数 + schema 白名单，含环境变量名格式校验） |
 | `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
 | `/mcp-tools` | MCP 工具 | 工具按数据源分组、**按 JSON Schema 渲染的动态参数表单**、调用结果展示、Schema 浏览器 |
+| `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps` + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
@@ -169,7 +175,9 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **154 passed / 0 failed**（含 gateway 56+、admin、storage、mcp 等；容器/Vault 类用例默认 `#[ignore]`） |
+| `cargo test --workspace` | ✅ **201 passed / 0 failed / 3 ignored**（gateway 78、admin、storage、mcp、core 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
+| 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
+| 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
@@ -187,6 +195,8 @@ docker compose up -d          # 界面 http://<host>:8080
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
 7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。
+
+8. **删除数据源后其工具策略行会残留**：`tool_policies` 刻意不设外键（否则会挡住数据源删除，已实测删除成功），因而删源不会级联清理策略。这些残留行是惰性的（策略只在数据源存在时被查询到），但会留在库里；后续若需要，可在删源的 handler 里一并清理。另外 `daily_quota`（每日配额）本期**未实现**（需按日持久化计数器 + 跨天重置）。
 
 ---
 

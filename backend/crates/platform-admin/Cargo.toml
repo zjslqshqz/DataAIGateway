@@ -23,3 +23,6 @@ uuid = { workspace = true }
 csv = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+sqlx = { workspace = true }

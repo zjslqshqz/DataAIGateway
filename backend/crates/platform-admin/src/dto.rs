@@ -5,7 +5,7 @@
 //! defined here only where the wire shape needs enrichment or a request body.
 
 use chrono::{DateTime, Utc};
-use platform_core::{DataSourceStatus, DatabaseType, HealthReport};
+use platform_core::{DataSourceStatus, DatabaseType, HealthReport, ToolPolicy};
 use platform_storage::DataSourceRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -306,6 +306,97 @@ pub struct AuditQueryParams {
 #[derive(Debug, Deserialize)]
 pub struct SettingsUpdateRequest {
     pub settings: std::collections::BTreeMap<String, Value>,
+}
+
+// ---------------------------------------------------------------------------
+// Tool policies (`docs/interfaces.md` §10)
+// ---------------------------------------------------------------------------
+
+/// Response for `GET`/`PUT /api/v1/mcp/tools/{name}/policy`.
+///
+/// `policy` is the *composed* policy: a stored row wins, otherwise the global
+/// defaults are reported, so the frontend can render a form directly.
+#[derive(Debug, Serialize)]
+pub struct ToolPolicyDto {
+    /// The qualified tool name addressed by the request.
+    pub name: String,
+    pub datasource_id: String,
+    /// The bare tool name (`list_tables`, …).
+    pub tool: String,
+    pub enabled: bool,
+    pub max_rows: Option<usize>,
+    pub max_bytes: Option<u64>,
+    pub timeout_secs: Option<u64>,
+    pub confirm_required: bool,
+    pub qps: Option<u32>,
+}
+
+impl ToolPolicyDto {
+    pub fn new(name: &str, datasource_id: &str, tool: &str, policy: &ToolPolicy) -> Self {
+        Self {
+            name: name.to_string(),
+            datasource_id: datasource_id.to_string(),
+            tool: tool.to_string(),
+            enabled: policy.enabled,
+            max_rows: policy.max_rows,
+            max_bytes: policy.max_bytes,
+            timeout_secs: policy.timeout_secs,
+            confirm_required: policy.confirm_required,
+            qps: policy.qps,
+        }
+    }
+}
+
+/// `PUT /api/v1/mcp/tools/{name}/policy` body — a full overwrite (`PUT` is not a
+/// merge). Omit a limit to fall back to the global default.
+#[derive(Debug, Deserialize)]
+pub struct ToolPolicyRequest {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub max_rows: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub confirm_required: bool,
+    #[serde(default)]
+    pub qps: Option<u32>,
+}
+
+impl ToolPolicyRequest {
+    /// Validate before anything is persisted. A zero in any limit is
+    /// meaningless (and a zero timeout would expire instantly), so it is a 400
+    /// rather than a silently clamped value.
+    pub fn validate(&self) -> Result<(), ApiError> {
+        if self.max_rows == Some(0) {
+            return Err(ApiError::bad_request("max_rows must be greater than 0"));
+        }
+        if self.max_bytes == Some(0) {
+            return Err(ApiError::bad_request("max_bytes must be greater than 0"));
+        }
+        if self.timeout_secs == Some(0) {
+            return Err(ApiError::bad_request("timeout_secs must be greater than 0"));
+        }
+        if self.qps == Some(0) {
+            return Err(ApiError::bad_request(
+                "qps must be greater than 0 (omit it for no per-tool limit)",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn into_policy(self) -> ToolPolicy {
+        ToolPolicy {
+            enabled: self.enabled,
+            max_rows: self.max_rows,
+            max_bytes: self.max_bytes,
+            timeout_secs: self.timeout_secs,
+            confirm_required: self.confirm_required,
+            qps: self.qps,
+        }
+    }
 }
 
 #[cfg(test)]

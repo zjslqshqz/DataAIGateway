@@ -48,6 +48,10 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/mcp/tools/{name}/call",
             post(handlers::mcp::call_tool),
         )
+        .route(
+            "/api/v1/mcp/tools/{name}/policy",
+            get(handlers::mcp::get_tool_policy).put(handlers::mcp::put_tool_policy),
+        )
         .route("/api/v1/audit/logs", get(handlers::audit::query))
         .route("/api/v1/audit/logs/export", get(handlers::audit::export))
         .route(
@@ -77,6 +81,8 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/mcp/external/{id}"),
     ("GET", "/api/v1/mcp/tools"),
     ("POST", "/api/v1/mcp/tools/{name}/call"),
+    ("GET", "/api/v1/mcp/tools/{name}/policy"),
+    ("PUT", "/api/v1/mcp/tools/{name}/policy"),
     ("GET", "/api/v1/audit/logs"),
     ("GET", "/api/v1/audit/logs/export"),
     ("GET", "/api/v1/settings"),

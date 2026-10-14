@@ -15,6 +15,7 @@
 //! registered after startup are routed without rebuilding the router.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ use serde_json::Value;
 use platform_core::{PlatformError, TenantContext};
 
 use crate::error::GatewayError;
+use crate::middleware::governance::ToolGovernor;
 
 /// One MCP tool as advertised to clients. The admin DTO (`ToolDescriptorDto`)
 /// mirrors these three fields 1:1.
@@ -136,10 +138,15 @@ pub trait ToolBackend: Send + Sync {
 /// Holds explicitly declared target names (rarely needed) plus the backends. The
 /// effective target set and tool list are the union across backends. Cheap to
 /// clone so it can live in shared application state.
+///
+/// An optional [`ToolGovernor`] adds rate limiting and auditing to every
+/// dispatched call; both entry points (admin API and MCP transports) funnel
+/// through [`McpRouter::dispatch`], so this is the one place those apply.
 #[derive(Clone, Default)]
 pub struct McpRouter {
     declared_targets: Vec<String>,
     backends: Vec<Arc<dyn ToolBackend>>,
+    governor: Option<Arc<ToolGovernor>>,
 }
 
 impl std::fmt::Debug for McpRouter {
@@ -157,6 +164,7 @@ impl McpRouter {
         Self {
             declared_targets: normalize(declared_targets),
             backends: Vec::new(),
+            governor: None,
         }
     }
 
@@ -166,7 +174,15 @@ impl McpRouter {
         Self {
             declared_targets: normalize(declared_targets),
             backends: vec![backend],
+            governor: None,
         }
+    }
+
+    /// Attach rate limiting + auditing. Without one, calls are neither limited
+    /// nor audited (useful for tests and for embedded use).
+    pub fn with_governor(mut self, governor: Arc<ToolGovernor>) -> Self {
+        self.governor = Some(governor);
+        self
     }
 
     /// Append a backend (e.g. add federation to the data-source backend).
@@ -239,9 +255,12 @@ impl McpRouter {
     /// owns the target.
     ///
     /// A bare name is qualified against the sole target (single-target mode).
+    /// When a [`ToolGovernor`] is attached the call is also rate limited and
+    /// audited here.
     /// Errors: [`GatewayError::Forbidden`] when the caller cannot reach the
-    /// target; a `404 ToolNotFound` (wrapped) when a bare name is used with
-    /// several targets, no backend owns the target, or no backend is attached.
+    /// target; [`GatewayError::RateLimited`] when a limit is exhausted; a `404
+    /// ToolNotFound` (wrapped) when a bare name is used with several targets, no
+    /// backend owns the target, or no backend is attached.
     pub async fn dispatch(
         &self,
         name: &str,
@@ -276,7 +295,32 @@ impl McpRouter {
             .find(|backend| backend.targets().iter().any(|t| t == &target))
             .ok_or_else(|| GatewayError::Platform(PlatformError::ToolNotFound(name.to_string())))?;
 
-        backend.call(ctx, &effective, args).await
+        // Governance sits on the resolved call so the admin API and the MCP
+        // transports share one enforcement path.
+        let params = args.clone();
+        let started = Instant::now();
+        let outcome = match &self.governor {
+            Some(governor) => {
+                match governor.check(ctx, Some(target.as_str()), Some(qualified.tool.as_str())) {
+                    Ok(()) => backend.call(ctx, &effective, args).await,
+                    Err(e) => Err(e),
+                }
+            }
+            None => backend.call(ctx, &effective, args).await,
+        };
+        if let Some(governor) = &self.governor {
+            governor
+                .record(
+                    ctx,
+                    name,
+                    Some(target.as_str()),
+                    &params,
+                    started.elapsed(),
+                    &outcome,
+                )
+                .await;
+        }
+        outcome
     }
 }
 
@@ -502,6 +546,61 @@ mod tests {
                 .await,
             Err(GatewayError::Forbidden)
         ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_enforces_the_governor_rate_limit() {
+        use crate::middleware::{NoopAuditSink, ToolGovernor};
+        use platform_core::{AppConfig, HotReloadConfig, PolicyStore};
+
+        let cfg = AppConfig::from_yaml(
+            r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 5
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "unit-test-secret"
+rate_limit:
+  global_qps: 1000
+  per_datasource_qps: 1
+"#,
+        )
+        .unwrap();
+        let governor = Arc::new(ToolGovernor::new(
+            HotReloadConfig::new(cfg),
+            Arc::new(NoopAuditSink),
+            PolicyStore::new(),
+        ));
+        let router =
+            McpRouter::with_backend(vec![], backend(&["prod-pg"], &["prod-pg_list_tables"]))
+                .with_governor(governor);
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        // First call spends the only token of the per-source bucket.
+        assert!(router
+            .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+            .await
+            .is_ok());
+        assert!(matches!(
+            router
+                .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+                .await,
+            Err(GatewayError::RateLimited(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_without_governor_is_not_rate_limited() {
+        let router =
+            McpRouter::with_backend(vec![], backend(&["prod-pg"], &["prod-pg_list_tables"]));
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        for _ in 0..5 {
+            router
+                .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]

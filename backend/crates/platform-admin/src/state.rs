@@ -7,10 +7,12 @@ use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::Response;
 use platform_auth::AuthService;
-use platform_core::{HotReloadConfig, PlatformError};
+use platform_core::{HotReloadConfig, PlatformError, PolicyStore};
 use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
 use platform_gateway::McpRouter;
-use platform_storage::{AuditRepo, DataSourceRepo, ExternalTargetRepo, SettingsRepo, UserRepo};
+use platform_storage::{
+    AuditRepo, DataSourceRepo, ExternalTargetRepo, SettingsRepo, ToolPolicyRepo, UserRepo,
+};
 
 use crate::response::ApiError;
 
@@ -33,6 +35,11 @@ pub struct AdminState {
     /// Encrypts inbound passwords before persistence (v2 §9.2).
     pub cipher: Arc<CredentialCipher>,
     pub hot: HotReloadConfig,
+    /// Persisted per-tool policies (interfaces v2 §10).
+    pub tool_policies: ToolPolicyRepo,
+    /// The live policy snapshot the router and this API both read, so a `PUT`
+    /// takes effect on the very next tool call.
+    pub policies: PolicyStore,
     /// Tenant the login endpoint resolves usernames against when the request
     /// does not name one (`docs/interfaces.md` §4).
     pub default_tenant: String,
@@ -52,6 +59,8 @@ impl AdminState {
         resolver: Arc<dyn CredentialResolver>,
         cipher: Arc<CredentialCipher>,
         hot: HotReloadConfig,
+        tool_policies: ToolPolicyRepo,
+        policies: PolicyStore,
         default_tenant: impl Into<String>,
     ) -> Self {
         Self {
@@ -66,6 +75,8 @@ impl AdminState {
             resolver,
             cipher,
             hot,
+            tool_policies,
+            policies,
             default_tenant: default_tenant.into(),
         }
     }

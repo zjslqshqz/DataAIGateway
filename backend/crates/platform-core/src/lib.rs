@@ -6,6 +6,7 @@
 pub mod config;
 pub mod error;
 pub mod hot_reload;
+pub mod policy;
 pub mod types;
 
 pub use config::{
@@ -14,6 +15,7 @@ pub use config::{
 };
 pub use error::PlatformError;
 pub use hot_reload::HotReloadConfig;
+pub use policy::{PolicyStore, PolicyTable, ToolPolicy};
 pub use types::{
     ColumnInfo, DataSourceStatus, DatabaseType, HealthReport, HealthStatus, IndexInfo, QueryResult,
     Role, SearchResult, TableInfo, TableSchema, TenantContext,
