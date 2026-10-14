@@ -1,12 +1,6 @@
 <template>
   <a-card :title="$t('mcp.schemas')" size="small">
-    <a-button
-      size="small"
-      type="primary"
-      :loading="loading"
-      :disabled="!datasourceId"
-      @click="loadSchemas"
-    >
+    <a-button size="small" type="primary" :loading="loading" :disabled="!datasourceId" @click="loadSchemas">
       {{ $t('mcp.loadSchema') }}
     </a-button>
     <a-tree

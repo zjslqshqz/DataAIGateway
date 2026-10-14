@@ -88,9 +88,7 @@ const groups = computed<Group[]>(() => {
   return [...map.entries()].map(([key, tools]) => ({ key, tools }))
 })
 
-const selectedGroup = computed(() =>
-  selected.value ? datasourceOf(selected.value.name) : undefined,
-)
+const selectedGroup = computed(() => (selected.value ? datasourceOf(selected.value.name) : undefined))
 
 function formatTime(at: number): string {
   return new Date(at).toLocaleString()
