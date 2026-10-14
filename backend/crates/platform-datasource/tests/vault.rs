@@ -1,0 +1,58 @@
+//! BE-14 acceptance: the Vault resolver reads the *named key* from a KV v2
+//! secret (Docker required, `#[ignore]`d by default).
+//!
+//! Run with: `cargo test -p platform-datasource --test vault -- --ignored`
+
+use hashicorp_vault::client::HttpVerb;
+use platform_core::PlatformError;
+use platform_datasource::{CredentialRef, CredentialResolver, VaultResolver};
+use secrecy::ExposeSecret;
+use testcontainers_modules::hashicorp_vault::HashicorpVault;
+use testcontainers_modules::testcontainers::runners::AsyncRunner;
+
+const TOKEN: &str = "myroot";
+
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers)"]
+async fn reads_named_key_from_kv_v2_secret() {
+    let container = HashicorpVault::default()
+        .start()
+        .await
+        .expect("start vault");
+    let port = container
+        .get_host_port_ipv4(8200)
+        .await
+        .expect("vault port");
+    let addr = format!("http://127.0.0.1:{port}");
+
+    // Seed a KV v2 secret whose password lives under a non-`value` key.
+    let client = hashicorp_vault::Client::new(addr.as_str(), TOKEN).expect("vault client");
+    client
+        .call_endpoint::<serde_json::Value>(
+            HttpVerb::POST,
+            "secret/data/pg",
+            None,
+            Some(r#"{"data":{"password":"hunter2","user":"app"}}"#),
+        )
+        .expect("write kv v2 secret");
+
+    let resolver = VaultResolver::new(addr, TOKEN);
+    let secret = resolver
+        .resolve(&CredentialRef::Vault {
+            path: "pg".into(),
+            key: "password".into(),
+        })
+        .await
+        .expect("resolve password");
+    assert_eq!(secret.expose_secret(), "hunter2");
+
+    // A wrong key must be reported, not silently fall back to another field.
+    let err = resolver
+        .resolve(&CredentialRef::Vault {
+            path: "pg".into(),
+            key: "missing".into(),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, PlatformError::CredentialNotFound(_)));
+}

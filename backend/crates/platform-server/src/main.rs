@@ -1,0 +1,266 @@
+//! platform-server — the single binary entry point that assembles every crate (BE-17).
+//!
+//! Lifecycle: parse CLI → load + validate config (with `DATABASE_URL` override)
+//! → init logging + metrics → connect the platform DB and migrate → open
+//! data-source pools → build the admin API router and MCP router → serve the
+//! admin API (3000), Prometheus metrics (`stats.addr`) and the MCP Streamable
+//! HTTP endpoint (`mcp.http_addr`, 3001) concurrently with graceful shutdown.
+
+mod cli;
+mod config;
+mod logging;
+mod metrics;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use axum::routing::get;
+use axum::{Json, Router};
+use clap::Parser;
+use platform_admin::{build_router, AdminState, ApiResponse};
+use platform_auth::AuthService;
+use platform_core::{DataSourceStatus, HotReloadConfig};
+use platform_datasource::{CompositeResolver, CredentialResolver, DataSourceRegistry};
+use platform_gateway::{
+    serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
+    JwtSdkAuthProvider, McpRouter, ToolBackend,
+};
+use platform_mcp_server::Limits;
+use platform_storage::{DataSourceFilter, NewTenant, Storage};
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+use tracing::{info, warn};
+
+/// Tenant the login endpoint resolves usernames against (`docs/interfaces.md` §4).
+const DEFAULT_TENANT: &str = "default";
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let args = cli::Cli::parse();
+
+    let cfg = config::load(&args.config)?;
+    logging::init(&cfg.logging.level, &cfg.logging.format);
+    info!(config = %args.config.display(), "starting platform-server");
+
+    // Hot-reloadable config; the watcher must outlive startup or watching stops.
+    let hot = HotReloadConfig::new(cfg.clone());
+    let _watcher = match hot.spawn_watcher(&args.config) {
+        Ok(watcher) => Some(watcher),
+        Err(e) => {
+            warn!(error = %e, "config hot-reload disabled");
+            None
+        }
+    };
+
+    let metrics_handle = metrics::install();
+
+    // --- data layer -----------------------------------------------------
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(cfg.database.max_connections)
+        .acquire_timeout(Duration::from_secs(cfg.database.acquire_timeout_secs))
+        .connect(&cfg.database.url)
+        .await
+        .context("failed to connect to the platform database")?;
+    let storage = Storage::new(pool);
+    storage
+        .migrate()
+        .await
+        .context("failed to run migrations")?;
+    ensure_default_tenant(&storage).await;
+
+    let auth = AuthService::from_config(&cfg)?;
+
+    // --- data-source pools (BE-02) --------------------------------------
+    // Pools are opened once at startup, never per request. Credentials resolve
+    // from the environment by default; Vault / K8s resolvers are attached here
+    // once configured.
+    let registry = Arc::new(DataSourceRegistry::new());
+    let resolver: Arc<dyn CredentialResolver> = Arc::new(CompositeResolver::environment_only());
+    register_stored_datasources(
+        &storage,
+        &registry,
+        resolver.as_ref(),
+        cfg.mcp.query_timeout_secs,
+    )
+    .await;
+
+    // Publish `platform_datasource_health` for every registered data source.
+    tokio::spawn(metrics::run_datasource_health_reporter(registry.clone()));
+
+    // --- MCP routing (BE-07) --------------------------------------------
+    // Targets are the live data sources; `DatasourceToolBackend` executes them
+    // through `DatabaseTools`.
+    let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::from_registry(
+        registry.clone(),
+        Limits {
+            max_rows: cfg.mcp.max_result_rows,
+            max_bytes: cfg.mcp.max_result_bytes,
+            timeout_secs: cfg.mcp.query_timeout_secs,
+        },
+    ));
+    let mcp = Arc::new(McpRouter::with_backend(registry.ids(), backend));
+
+    // --- admin API ------------------------------------------------------
+    let state = AdminState::new(
+        storage.datasources(),
+        storage.audit(),
+        storage.settings(),
+        storage.external_targets(),
+        storage.users(),
+        auth.clone(),
+        mcp.clone(),
+        registry.clone(),
+        resolver,
+        hot.clone(),
+        DEFAULT_TENANT,
+    );
+
+    let admin_app = Router::new()
+        .route("/api/v1/health", get(health))
+        .merge(build_router(state))
+        .layer(CorsLayer::permissive())
+        .layer(TraceLayer::new_for_http());
+
+    let metrics_app = Router::new().route(
+        "/metrics",
+        get(move || std::future::ready(metrics_handle.render())),
+    );
+
+    // --- listeners ------------------------------------------------------
+    let api_addr = parse_addr(&cfg.server.addr, "server.addr")?;
+    let metrics_addr = parse_addr(&cfg.stats.addr, "stats.addr")?;
+    let mcp_addr = parse_addr(&cfg.mcp.http_addr, "mcp.http_addr")?;
+
+    let api_listener = tokio::net::TcpListener::bind(api_addr)
+        .await
+        .with_context(|| format!("failed to bind admin API on {api_addr}"))?;
+    let stats_listener = tokio::net::TcpListener::bind(metrics_addr)
+        .await
+        .with_context(|| format!("failed to bind metrics on {metrics_addr}"))?;
+
+    // --- MCP Streamable HTTP (BE-05) on its own port ---------------------
+    // Bearer-token (platform JWT) auth, per `docs/interfaces.md` §6.
+    let mcp_auth = Arc::new(JwtSdkAuthProvider::new(auth));
+    let mcp_server = tokio::spawn({
+        let handler = GatewayServerHandler::new(mcp);
+        let details = server_details("dataaigateway-mcp", env!("CARGO_PKG_VERSION"));
+        let options = HttpServeOptions::new(mcp_addr).with_auth(mcp_auth);
+        async move {
+            if let Err(e) = serve_http(handler, details, options).await {
+                warn!(error = %e, "MCP HTTP server stopped with an error");
+            }
+        }
+    });
+
+    info!(
+        %api_addr,
+        %metrics_addr,
+        %mcp_addr,
+        "listeners ready"
+    );
+
+    let api = axum::serve(api_listener, admin_app).with_graceful_shutdown(shutdown_signal());
+    let stats = axum::serve(stats_listener, metrics_app).with_graceful_shutdown(shutdown_signal());
+
+    tokio::select! {
+        res = api => res.context("admin API server error")?,
+        res = stats => res.context("metrics server error")?,
+        res = mcp_server => res.context("MCP server task failed")?,
+    }
+
+    info!("platform-server stopped cleanly");
+    Ok(())
+}
+
+/// `GET /api/v1/health` — owned by the server, not BE-10 (`docs/interfaces.md` §5).
+async fn health() -> Json<ApiResponse<serde_json::Value>> {
+    Json(ApiResponse::ok(serde_json::json!({ "status": "ok" })))
+}
+
+fn parse_addr(value: &str, field: &str) -> anyhow::Result<SocketAddr> {
+    value
+        .parse()
+        .with_context(|| format!("{field} `{value}` is not a valid socket address"))
+}
+
+/// Resolve on `SIGINT` (Ctrl-C) or `SIGTERM` so in-flight requests drain.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.ok();
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    info!("shutdown signal received");
+}
+
+/// Open pools for every enabled data source so the registry (and the MCP
+/// router's target list) is populated at startup. Failures are logged, not
+/// fatal: an unreachable source still exists and simply reports unhealthy.
+async fn register_stored_datasources(
+    storage: &Storage,
+    registry: &DataSourceRegistry,
+    resolver: &dyn CredentialResolver,
+    statement_timeout_secs: u64,
+) {
+    let filter = DataSourceFilter {
+        status: Some(DataSourceStatus::Enabled),
+        ..Default::default()
+    };
+    let records = match storage
+        .datasources()
+        .list_by_tenant(DEFAULT_TENANT, &filter)
+        .await
+    {
+        Ok(records) => records,
+        Err(e) => {
+            warn!(error = %e, "could not load data sources at startup");
+            return;
+        }
+    };
+
+    for record in records {
+        match platform_admin::spec::spec_from_record(&record, statement_timeout_secs) {
+            Ok(spec) => {
+                if let Err(e) = registry.register_from_spec(&spec, resolver).await {
+                    warn!(id = %record.id, error = %e, "data source pool could not be opened at startup");
+                }
+            }
+            Err(e) => {
+                warn!(id = %record.id, error = %e, "invalid credential reference; skipping data source")
+            }
+        }
+    }
+}
+
+/// Make sure the default tenant exists so the admin login path has a home.
+async fn ensure_default_tenant(storage: &Storage) {
+    let tenants = storage.tenants();
+    match tenants.get(DEFAULT_TENANT).await {
+        Ok(Some(_)) => {}
+        Ok(None) => match tenants
+            .create(NewTenant::new(DEFAULT_TENANT, DEFAULT_TENANT))
+            .await
+        {
+            Ok(_) => info!(tenant = DEFAULT_TENANT, "created default tenant"),
+            Err(e) => warn!(error = %e, "could not create default tenant"),
+        },
+        Err(e) => warn!(error = %e, "could not check default tenant"),
+    }
+}

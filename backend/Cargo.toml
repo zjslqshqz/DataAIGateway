@@ -1,0 +1,64 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/platform-core",
+    "crates/platform-gateway",
+    "crates/platform-mcp-server",
+    "crates/platform-datasource",
+    "crates/platform-auth",
+    "crates/platform-admin",
+    "crates/platform-storage",
+    "crates/platform-cli",
+    "crates/platform-server",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.94"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["trace", "cors", "limit"] }
+tower_governor = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "mysql", "sqlite", "tls-rustls", "chrono", "uuid", "json"] }
+# rust-mcp-sdk 2.0 has no "full" feature; required features must be listed explicitly.
+# `client` is required by BE-16 (federation: forwarding to upstream MCP servers).
+rust-mcp-sdk = { version = "2.0", default-features = false, features = ["server", "client", "macros", "stdio", "streamable-http"] }
+# Axum adapter for the SDK's built-in Streamable-HTTP server (mcp_http::mount).
+rust-mcp-axum = "2.0"
+# "visitor" enables the AST Visitor used by the read-only SQL guard (BE-03).
+sqlparser = { version = "0.63", features = ["visitor"] }
+arc-swap = "1"
+notify = "8"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# jsonwebtoken 11 requires an explicit crypto provider; rust_crypto is pure-Rust.
+jsonwebtoken = { version = "11", features = ["rust_crypto"] }
+oauth2 = "5"
+argon2 = "0.6"
+sha2 = "0.11"
+secrecy = "0.10"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+dashmap = "6"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+hashicorp_vault = "2"
+kube = { version = "4", features = ["client", "runtime"] }
+# k8s-openapi requires exactly one API-version feature to be enabled by the
+# consuming graph; "latest" keeps it aligned with the pinned kube release.
+k8s-openapi = { version = "0.28", features = ["latest"] }
+metrics = "0.24"
+metrics-exporter-prometheus = "0.18"
+# testcontainers-modules 0.15 requires testcontainers ^0.27, so both are pinned to 0.27.
+testcontainers = "0.27"
+testcontainers-modules = { version = "0.15", features = ["postgres", "mysql"] }
+tempfile = "3"
+csv = "1"

@@ -1,0 +1,79 @@
+//! Admin REST API routes (BE-10).
+//!
+//! `POST /api/v1/auth/login` is public; every other route sits behind the JWT
+//! middleware ([`crate::state::require_auth`]). `GET /api/v1/health` is **not**
+//! registered here — it is mounted by `platform-server` (BE-17, `docs/interfaces.md` §5).
+
+use axum::routing::{delete, get, post};
+use axum::{middleware, Router};
+
+use crate::handlers;
+use crate::state::{require_auth, AdminState};
+
+/// Build the `/api/v1/*` router with `AdminState` already injected.
+pub fn build_router(state: AdminState) -> Router {
+    let public = Router::new().route("/api/v1/auth/login", post(handlers::auth::login));
+
+    let protected = Router::new()
+        .route("/api/v1/auth/userinfo", get(handlers::auth::userinfo))
+        .route(
+            "/api/v1/datasources",
+            get(handlers::datasource::list).post(handlers::datasource::create),
+        )
+        .route(
+            "/api/v1/datasources/{id}",
+            get(handlers::datasource::get)
+                .put(handlers::datasource::update)
+                .patch(handlers::datasource::set_status)
+                .delete(handlers::datasource::delete),
+        )
+        .route(
+            "/api/v1/datasources/{id}/test",
+            post(handlers::datasource::test),
+        )
+        .route(
+            "/api/v1/mcp/external",
+            get(handlers::mcp::list_external).post(handlers::mcp::create_external),
+        )
+        .route(
+            "/api/v1/mcp/external/{id}",
+            delete(handlers::mcp::delete_external),
+        )
+        .route("/api/v1/mcp/tools", get(handlers::mcp::list_tools))
+        .route(
+            "/api/v1/mcp/tools/{name}/call",
+            post(handlers::mcp::call_tool),
+        )
+        .route("/api/v1/audit/logs", get(handlers::audit::query))
+        .route("/api/v1/audit/logs/export", get(handlers::audit::export))
+        .route(
+            "/api/v1/settings",
+            get(handlers::settings::get).put(handlers::settings::update),
+        )
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
+
+    public.merge(protected).with_state(state)
+}
+
+/// Route table exposed for tests / docs, so the set of admin paths has a single
+/// source of truth.
+pub const ADMIN_ROUTES: &[(&str, &str)] = &[
+    ("POST", "/api/v1/auth/login"),
+    ("GET", "/api/v1/auth/userinfo"),
+    ("GET", "/api/v1/datasources"),
+    ("POST", "/api/v1/datasources"),
+    ("GET", "/api/v1/datasources/{id}"),
+    ("PUT", "/api/v1/datasources/{id}"),
+    ("PATCH", "/api/v1/datasources/{id}"),
+    ("DELETE", "/api/v1/datasources/{id}"),
+    ("POST", "/api/v1/datasources/{id}/test"),
+    ("GET", "/api/v1/mcp/external"),
+    ("POST", "/api/v1/mcp/external"),
+    ("DELETE", "/api/v1/mcp/external/{id}"),
+    ("GET", "/api/v1/mcp/tools"),
+    ("POST", "/api/v1/mcp/tools/{name}/call"),
+    ("GET", "/api/v1/audit/logs"),
+    ("GET", "/api/v1/audit/logs/export"),
+    ("GET", "/api/v1/settings"),
+    ("PUT", "/api/v1/settings"),
+];

@@ -1,0 +1,327 @@
+//! Connection pool registry and handle (BE-02).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
+use platform_core::{DatabaseType, HealthReport, PlatformError};
+use secrecy::ExposeSecret;
+
+use crate::adapter::{DatabaseAdapter, MySqlAdapter, PgAdapter, SqliteAdapter};
+use crate::credential::CredentialResolver;
+use crate::spec::DataSourceSpec;
+
+/// A registered, ready-to-use data source. Cheap to clone.
+#[derive(Clone)]
+pub struct DataSourceHandle {
+    id: String,
+    db_type: DatabaseType,
+    readonly: bool,
+    allowed_schemas: Vec<String>,
+    adapter: Arc<dyn DatabaseAdapter>,
+}
+
+impl std::fmt::Debug for DataSourceHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DataSourceHandle")
+            .field("id", &self.id)
+            .field("db_type", &self.db_type)
+            .field("readonly", &self.readonly)
+            .finish()
+    }
+}
+
+impl DataSourceHandle {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn db_type(&self) -> DatabaseType {
+        self.db_type
+    }
+    pub fn readonly(&self) -> bool {
+        self.readonly
+    }
+    pub fn allowed_schemas(&self) -> &[String] {
+        &self.allowed_schemas
+    }
+    pub fn adapter(&self) -> Arc<dyn DatabaseAdapter> {
+        self.adapter.clone()
+    }
+}
+
+/// Thread-safe registry of live data sources. Cloning shares the same map.
+#[derive(Clone, Default)]
+pub struct DataSourceRegistry {
+    handles: Arc<DashMap<String, DataSourceHandle>>,
+}
+
+impl DataSourceRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, handle: DataSourceHandle) {
+        self.handles.insert(handle.id.clone(), handle);
+    }
+
+    pub fn get(&self, id: &str) -> Option<DataSourceHandle> {
+        self.handles.get(id).map(|h| h.clone())
+    }
+
+    pub fn remove(&self, id: &str) -> Option<DataSourceHandle> {
+        self.handles.remove(id).map(|(_, h)| h)
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.handles.contains_key(id)
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        self.handles.iter().map(|e| e.key().clone()).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.handles.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.handles.is_empty()
+    }
+
+    /// Probe one data source; unreachable sources report `Unhealthy` rather than erroring.
+    pub async fn health_check(&self, id: &str) -> Result<HealthReport, PlatformError> {
+        let handle = self
+            .get(id)
+            .ok_or_else(|| PlatformError::DataSourceNotFound(id.to_string()))?;
+        let started = Instant::now();
+        let probe = tokio::time::timeout(Duration::from_secs(5), handle.adapter.ping()).await;
+        let elapsed = started.elapsed().as_millis() as u64;
+        Ok(match probe {
+            Ok(Ok(())) => HealthReport::healthy(elapsed),
+            Ok(Err(e)) => HealthReport::unhealthy(e.to_string()),
+            Err(_) => HealthReport::unhealthy("health check timed out after 5s".to_string()),
+        })
+    }
+
+    /// Probe every registered data source.
+    pub async fn health_check_all(&self) -> Vec<(String, HealthReport)> {
+        let mut out = Vec::new();
+        for id in self.ids() {
+            let report = self
+                .health_check(&id)
+                .await
+                .unwrap_or_else(|e| HealthReport::unhealthy(e.to_string()));
+            out.push((id, report));
+        }
+        out
+    }
+
+    /// Resolve the credential, open the pool and register the adapter.
+    pub async fn register_from_spec(
+        &self,
+        spec: &DataSourceSpec,
+        resolver: &dyn CredentialResolver,
+    ) -> Result<DataSourceHandle, PlatformError> {
+        spec.validate()?;
+        // SQLite is a local file: no network credential is involved.
+        let password = match spec.db_type {
+            DatabaseType::Sqlite => None,
+            _ => Some(resolver.resolve(&spec.credential_ref).await?),
+        };
+        let secret = password.as_ref().map(|p| p.expose_secret()).unwrap_or("");
+
+        let adapter: Arc<dyn DatabaseAdapter> = match spec.db_type {
+            DatabaseType::Postgres => {
+                let url = network_url("postgres", spec, secret, 5432)?;
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(spec.pool.max_connections)
+                    .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
+                    .connect(&url)
+                    .await?;
+                Arc::new(PgAdapter::new(
+                    pool,
+                    spec.allowed_schemas.clone(),
+                    spec.statement_timeout_secs,
+                    spec.readonly,
+                ))
+            }
+            DatabaseType::Mysql => {
+                let url = network_url("mysql", spec, secret, 3306)?;
+                let pool = sqlx::mysql::MySqlPoolOptions::new()
+                    .max_connections(spec.pool.max_connections)
+                    .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
+                    .connect(&url)
+                    .await?;
+                Arc::new(MySqlAdapter::new(
+                    pool,
+                    spec.allowed_schemas.clone(),
+                    spec.statement_timeout_secs,
+                    spec.readonly,
+                ))
+            }
+            DatabaseType::Sqlite => {
+                let path = spec.database.clone().unwrap_or_default();
+                let mut opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+                if spec.readonly {
+                    opts = opts.read_only(true).create_if_missing(false);
+                } else {
+                    opts = opts.create_if_missing(true);
+                }
+                let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                    .max_connections(spec.pool.max_connections)
+                    .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
+                    .connect_with(opts)
+                    .await?;
+                Arc::new(SqliteAdapter::new(pool, spec.statement_timeout_secs))
+            }
+        };
+
+        let handle = DataSourceHandle {
+            id: spec.id.clone(),
+            db_type: spec.db_type,
+            readonly: spec.readonly,
+            allowed_schemas: spec.allowed_schemas.clone(),
+            adapter,
+        };
+        self.register(handle.clone());
+        Ok(handle)
+    }
+}
+
+fn network_url(
+    scheme: &str,
+    spec: &DataSourceSpec,
+    password: &str,
+    default_port: u16,
+) -> Result<String, PlatformError> {
+    let host = spec.host.clone().unwrap_or_else(|| "localhost".into());
+    let port = spec.port.unwrap_or(default_port);
+    let database = spec.database.clone().unwrap_or_default();
+    let user = spec.username.clone().unwrap_or_default();
+    Ok(format!(
+        "{scheme}://{}:{}@{host}:{port}/{database}",
+        encode_userinfo(&user),
+        encode_userinfo(password)
+    ))
+}
+
+/// Percent-encode user/password so passwords with `@:/` do not corrupt the URL.
+fn encode_userinfo(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credential::{CredentialRef, EnvResolver};
+    use crate::spec::PoolConfig;
+
+    fn sqlite_spec(path: &str) -> DataSourceSpec {
+        let mut spec = DataSourceSpec::new(
+            "local",
+            DatabaseType::Sqlite,
+            CredentialRef::Env {
+                var: "UNUSED".into(),
+            },
+        );
+        spec.database = Some(path.to_string());
+        spec.readonly = false;
+        spec.pool = PoolConfig {
+            max_connections: 1,
+            acquire_timeout_secs: 5,
+        };
+        spec
+    }
+
+    #[test]
+    fn userinfo_is_percent_encoded() {
+        assert_eq!(encode_userinfo("p@ss:w/rd"), "p%40ss%3Aw%2Frd");
+        assert_eq!(encode_userinfo("plain"), "plain");
+    }
+
+    #[tokio::test]
+    async fn registers_and_health_checks_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let path_str = path.to_string_lossy().to_string();
+        // create the file
+        {
+            let opts = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path_str)
+                .create_if_missing(true);
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .connect_with(opts)
+                .await
+                .unwrap();
+            sqlx::query("CREATE TABLE t (id INTEGER)")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
+        let registry = DataSourceRegistry::new();
+        let handle = registry
+            .register_from_spec(&sqlite_spec(&path_str), &EnvResolver)
+            .await
+            .unwrap();
+        assert_eq!(handle.id(), "local");
+        assert!(registry.contains("local"));
+        assert_eq!(registry.len(), 1);
+
+        let report = registry.health_check("local").await.unwrap();
+        assert_eq!(report.status, platform_core::HealthStatus::Healthy);
+        assert!(report.latency_ms.is_some());
+
+        let missing = registry.health_check("nope").await.unwrap_err();
+        assert!(matches!(missing, PlatformError::DataSourceNotFound(_)));
+
+        assert!(registry.remove("local").is_some());
+        assert!(registry.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unreachable_source_reports_unhealthy_not_panic() {
+        let mut spec = DataSourceSpec::new(
+            "pg",
+            DatabaseType::Postgres,
+            CredentialRef::Env {
+                var: "PG_TEST_MISSING".into(),
+            },
+        );
+        spec.host = Some("127.0.0.1".into());
+        spec.port = Some(1); // nothing listens here
+        spec.database = Some("nope".into());
+        spec.username = Some("nobody".into());
+        spec.pool = PoolConfig {
+            max_connections: 1,
+            acquire_timeout_secs: 1,
+        };
+
+        let registry = DataSourceRegistry::new();
+        let err = registry
+            .register_from_spec(&spec, &EnvResolver)
+            .await
+            .unwrap_err();
+        // Credential is resolved first, so this fails on the missing env var.
+        assert!(matches!(err, PlatformError::CredentialNotFound(_)));
+
+        std::env::set_var("PG_TEST_MISSING", "secret");
+        let err = registry
+            .register_from_spec(&spec, &EnvResolver)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            PlatformError::DatabaseError(_) | PlatformError::Internal(_)
+        ));
+    }
+}

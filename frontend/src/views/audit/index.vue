@@ -1,0 +1,128 @@
+<template>
+  <PageContainer :title="$t('audit.title')">
+    <template #extra>
+      <a-button @click="onExport">{{ $t('audit.export') }}</a-button>
+    </template>
+
+    <a-form layout="inline" class="search-bar">
+      <a-form-item :label="$t('audit.timeRange')">
+        <a-range-picker v-model:value="range" show-time />
+      </a-form-item>
+      <a-form-item>
+        <a-input v-model:value="query.tool" :placeholder="$t('audit.toolPlaceholder')" allow-clear />
+      </a-form-item>
+      <a-form-item>
+        <a-select v-model:value="query.status" style="width: 140px" :placeholder="$t('audit.statusPlaceholder')" allow-clear>
+          <a-select-option value="success">success</a-select-option>
+          <a-select-option value="error">error</a-select-option>
+        </a-select>
+      </a-form-item>
+      <a-form-item>
+        <a-button type="primary" @click="onSearch">{{ $t('common.search') }}</a-button>
+        <a-button style="margin-left: 8px" @click="onReset">{{ $t('common.reset') }}</a-button>
+      </a-form-item>
+    </a-form>
+
+    <a-table
+      :data-source="store.list"
+      :loading="store.loading"
+      row-key="id"
+      :pagination="pagination"
+      @change="onTableChange"
+    >
+      <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />
+      <a-table-column key="tenant_id" :title="$t('audit.tenant')" data-index="tenant_id" />
+      <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" />
+      <a-table-column key="datasource_id" :title="$t('audit.datasource')" data-index="datasource_id" />
+      <a-table-column key="duration_ms" :title="$t('audit.duration')">
+        <template #default="{ record }">{{ record.duration_ms }}ms</template>
+      </a-table-column>
+      <a-table-column key="result_rows" :title="$t('audit.rows')" data-index="result_rows" />
+      <a-table-column key="status" :title="$t('audit.status')">
+        <template #default="{ record }">
+          <a-tag :color="record.status === 'success' ? 'green' : 'red'">{{ record.status }}</a-tag>
+        </template>
+      </a-table-column>
+      <template #expandedRowRender="{ record }">
+        <pre class="params">{{ JSON.stringify(record.params, null, 2) }}</pre>
+      </template>
+    </a-table>
+  </PageContainer>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import PageContainer from '@/layout/PageContainer.vue'
+import * as auditApi from '@/api/audit'
+import { useAuditStore } from '@/stores/audit'
+
+const store = useAuditStore()
+const range = ref<any>(null)
+const page = ref(1)
+const pageSize = ref(20)
+const query = reactive<{ tool?: string; status?: string }>({})
+
+const pagination = computed(() => ({
+  current: page.value,
+  pageSize: pageSize.value,
+  total: store.total,
+  showSizeChanger: true,
+  showTotal: (total: number) => `${total}`,
+}))
+
+function buildParams(): auditApi.AuditQuery {
+  const params: auditApi.AuditQuery = {
+    ...query,
+    page: page.value,
+    page_size: pageSize.value,
+  }
+  if (range.value?.[0]) params.from = range.value[0].toISOString()
+  if (range.value?.[1]) params.to = range.value[1].toISOString()
+  return params
+}
+
+function load() {
+  store.fetchList(buildParams())
+}
+function onSearch() {
+  page.value = 1
+  load()
+}
+function onReset() {
+  range.value = null
+  query.tool = undefined
+  query.status = undefined
+  page.value = 1
+  load()
+}
+function onTableChange(p: any) {
+  page.value = p.current
+  pageSize.value = p.pageSize
+  load()
+}
+
+async function onExport() {
+  const blob = await auditApi.exportLogs(buildParams())
+  const url = URL.createObjectURL(blob as unknown as Blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `audit-logs-${Date.now()}.csv`
+  a.click()
+  URL.revokeObjectURL(url)
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.search-bar {
+  margin-bottom: 16px;
+}
+.params {
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 4px;
+  padding: 12px;
+  font-size: 12px;
+  margin: 0;
+}
+</style>

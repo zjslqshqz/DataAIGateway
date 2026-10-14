@@ -1,0 +1,355 @@
+//! Application configuration model and loader.
+//!
+//! `AppConfig` mirrors `config/default.yaml` 1:1. Sensitive values must be
+//! injected as `${ENV_VAR}` placeholders; they are expanded at load time and
+//! plaintext secrets are rejected by `validate()`.
+
+use std::net::SocketAddr;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::PlatformError;
+
+/// Root configuration object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub stats: StatsConfig,
+    pub database: DatabaseConfig,
+    #[serde(default)]
+    pub auth: AuthConfig,
+    #[serde(default)]
+    pub mcp: McpConfig,
+    #[serde(default)]
+    pub rate_limit: RateLimitConfig,
+    #[serde(default)]
+    pub audit: AuditConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServerConfig {
+    /// Admin API bind address (`/api/v1/*`).
+    pub addr: String,
+    pub request_timeout_secs: u64,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            addr: "0.0.0.0:3000".into(),
+            request_timeout_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatsConfig {
+    /// Prometheus metrics bind address (loopback only by default).
+    pub addr: String,
+}
+
+impl Default for StatsConfig {
+    fn default() -> Self {
+        Self {
+            addr: "127.0.0.1:15020".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseConfig {
+    pub url: String,
+    pub max_connections: u32,
+    pub acquire_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuthConfig {
+    /// JWT signing secret. Must be supplied via `${PLATFORM_JWT_SECRET}`.
+    pub jwt_secret: String,
+    pub jwt_ttl_secs: u64,
+    #[serde(default)]
+    pub oauth2: OAuth2Config,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            jwt_secret: String::new(),
+            jwt_ttl_secs: 3600,
+            oauth2: OAuth2Config::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuth2Config {
+    pub enabled: bool,
+    pub issuer: String,
+    pub audience: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpConfig {
+    /// MCP Streamable HTTP bind address (independent Hyper server).
+    pub http_addr: String,
+    pub max_result_rows: usize,
+    pub max_result_bytes: usize,
+    /// Statement-level timeout applied per query.
+    pub query_timeout_secs: u64,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            http_addr: "0.0.0.0:3001".into(),
+            max_result_rows: 1000,
+            max_result_bytes: 5 * 1024 * 1024,
+            query_timeout_secs: 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RateLimitConfig {
+    pub global_qps: u32,
+    pub per_datasource_qps: u32,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            global_qps: 100,
+            per_datasource_qps: 20,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditConfig {
+    pub enabled: bool,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoggingConfig {
+    pub level: String,
+    /// `json` or `text`.
+    pub format: String,
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            level: "info".into(),
+            format: "json".into(),
+        }
+    }
+}
+
+impl AppConfig {
+    /// Load and validate configuration from a YAML file, expanding `${ENV}`
+    /// placeholders against the process environment.
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, PlatformError> {
+        let path = path.as_ref();
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            PlatformError::Config(format!("failed to read config `{}`: {e}", path.display()))
+        })?;
+        Self::from_yaml(&raw)
+    }
+
+    /// Parse configuration from a YAML string (with `${ENV}` expansion + validation).
+    pub fn from_yaml(raw: &str) -> Result<Self, PlatformError> {
+        let expanded = expand_env(raw)?;
+        let cfg: AppConfig = serde_yaml::from_str(&expanded)
+            .map_err(|e| PlatformError::Config(format!("invalid YAML: {e}")))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validate invariants. Called automatically by `from_file` / `from_yaml`.
+    pub fn validate(&self) -> Result<(), PlatformError> {
+        parse_addr("server.addr", &self.server.addr)?;
+        parse_addr("stats.addr", &self.stats.addr)?;
+        parse_addr("mcp.http_addr", &self.mcp.http_addr)?;
+
+        if self.database.url.trim().is_empty() {
+            return Err(PlatformError::Config(
+                "database.url must not be empty".into(),
+            ));
+        }
+        if self.database.max_connections == 0 {
+            return Err(PlatformError::Config(
+                "database.max_connections must be greater than 0".into(),
+            ));
+        }
+        if self.auth.jwt_secret.trim().is_empty() {
+            return Err(PlatformError::Config(
+                "auth.jwt_secret must be provided via an environment variable and must not be empty"
+                    .into(),
+            ));
+        }
+        if self.mcp.max_result_rows == 0 {
+            return Err(PlatformError::Config(
+                "mcp.max_result_rows must be greater than 0".into(),
+            ));
+        }
+        if self.mcp.max_result_bytes == 0 {
+            return Err(PlatformError::Config(
+                "mcp.max_result_bytes must be greater than 0".into(),
+            ));
+        }
+        if self.mcp.query_timeout_secs == 0 {
+            return Err(PlatformError::Config(
+                "mcp.query_timeout_secs must be greater than 0".into(),
+            ));
+        }
+        if self.rate_limit.global_qps == 0 {
+            return Err(PlatformError::Config(
+                "rate_limit.global_qps must be greater than 0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn parse_addr(field: &str, value: &str) -> Result<(), PlatformError> {
+    value.parse::<SocketAddr>().map(|_| ()).map_err(|e| {
+        PlatformError::Config(format!(
+            "{field} `{value}` is not a valid socket address: {e}"
+        ))
+    })
+}
+
+/// Expand `${VAR}` placeholders. A missing variable is an error, so that a
+/// deployment can never silently fall back to an unset secret.
+fn expand_env(input: &str) -> Result<String, PlatformError> {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("${") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        match after.find('}') {
+            Some(end) => {
+                let name = &after[..end];
+                let value = std::env::var(name).map_err(|_| {
+                    PlatformError::Config(format!(
+                        "environment variable `{name}` is not set (referenced as ${{{name}}})"
+                    ))
+                })?;
+                out.push_str(&value);
+                rest = &after[end + 1..];
+            }
+            None => {
+                // Unterminated placeholder: keep as-is and stop scanning.
+                out.push_str(&rest[pos..]);
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+server:
+  addr: "0.0.0.0:3000"
+  request_timeout_secs: 30
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 10
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "${TEST_CFG_JWT_SECRET}"
+"#;
+
+    #[test]
+    fn expands_env_placeholder() {
+        std::env::set_var("TEST_CFG_JWT_SECRET", "s3cret-value");
+        let cfg = AppConfig::from_yaml(SAMPLE).expect("config should load");
+        assert_eq!(cfg.auth.jwt_secret, "s3cret-value");
+        // Defaults filled in from #[serde(default)].
+        assert_eq!(cfg.mcp.max_result_rows, 1000);
+        assert_eq!(cfg.stats.addr, "127.0.0.1:15020");
+    }
+
+    #[test]
+    fn missing_env_var_is_rejected() {
+        let raw = r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 10
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "${DEFINITELY_NOT_SET_XYZ}"
+"#;
+        std::env::remove_var("DEFINITELY_NOT_SET_XYZ");
+        let err = AppConfig::from_yaml(raw).unwrap_err();
+        assert!(err.to_string().contains("DEFINITELY_NOT_SET_XYZ"));
+    }
+
+    #[test]
+    fn validate_rejects_empty_secret_and_bad_addr() {
+        let raw = r#"
+server:
+  addr: "not-an-addr"
+  request_timeout_secs: 30
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 10
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: ""
+"#;
+        let err = AppConfig::from_yaml(raw).unwrap_err();
+        assert!(err.to_string().contains("socket address"));
+
+        let raw2 = r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 10
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: ""
+"#;
+        let err2 = AppConfig::from_yaml(raw2).unwrap_err();
+        assert!(err2.to_string().contains("jwt_secret"));
+    }
+
+    #[test]
+    fn from_file_roundtrip() {
+        // Own env var: tests run in parallel in one process, so sharing
+        // TEST_CFG_JWT_SECRET with `expands_env_placeholder` would race.
+        std::env::set_var("TEST_CFG_JWT_FILE", "abc");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("default.yaml");
+        let raw = SAMPLE.replace("${TEST_CFG_JWT_SECRET}", "${TEST_CFG_JWT_FILE}");
+        std::fs::write(&path, raw).unwrap();
+        let cfg = AppConfig::from_file(&path).unwrap();
+        assert_eq!(cfg.database.max_connections, 10);
+        assert_eq!(cfg.auth.jwt_secret, "abc");
+    }
+}

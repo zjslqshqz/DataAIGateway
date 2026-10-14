@@ -1,0 +1,231 @@
+//! `datasources` table CRUD (BE-09).
+//!
+//! `credential_ref` and `pool_config` are opaque JSONB to this crate: their
+//! shapes are owned by `platform-datasource` (`CredentialRef`,
+//! `PoolConfig`). Storage round-trips them verbatim so the wire contract with
+//! the admin API stays stable even as those types evolve.
+
+use chrono::{DateTime, Utc};
+use platform_core::{DataSourceStatus, DatabaseType, PlatformError};
+use serde::{Deserialize, Serialize};
+use sqlx::types::Json;
+use sqlx::{PgPool, Postgres, QueryBuilder};
+
+/// A row of `datasources`, with enums decoded.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DataSourceRecord {
+    pub id: String,
+    pub tenant_id: String,
+    pub name: String,
+    pub db_type: DatabaseType,
+    pub host: Option<String>,
+    pub port: Option<i32>,
+    pub database: Option<String>,
+    pub username: Option<String>,
+    /// Opaque `CredentialRef` JSON — never a plaintext secret.
+    pub credential_ref: serde_json::Value,
+    /// Opaque pool configuration JSON.
+    pub pool_config: serde_json::Value,
+    pub readonly: bool,
+    pub allowed_schemas: Vec<String>,
+    pub status: DataSourceStatus,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(sqlx::FromRow)]
+struct DataSourceRow {
+    id: String,
+    tenant_id: String,
+    name: String,
+    db_type: String,
+    host: Option<String>,
+    port: Option<i32>,
+    database: Option<String>,
+    username: Option<String>,
+    credential_ref: serde_json::Value,
+    pool_config: serde_json::Value,
+    readonly: bool,
+    allowed_schemas: Json<Vec<String>>,
+    status: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl DataSourceRow {
+    fn into_record(self) -> Result<DataSourceRecord, PlatformError> {
+        Ok(DataSourceRecord {
+            id: self.id,
+            tenant_id: self.tenant_id,
+            name: self.name,
+            db_type: self.db_type.parse()?,
+            host: self.host,
+            port: self.port,
+            database: self.database,
+            username: self.username,
+            credential_ref: self.credential_ref,
+            pool_config: self.pool_config,
+            readonly: self.readonly,
+            allowed_schemas: self.allowed_schemas.0,
+            status: self.status.parse()?,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        })
+    }
+}
+
+const COLUMNS: &str = "id, tenant_id, name, db_type, host, port, database, username, \
+     credential_ref, pool_config, readonly, allowed_schemas, status, created_at, updated_at";
+
+/// Filter for [`DataSourceRepo::list_by_tenant`]. All fields optional.
+#[derive(Debug, Clone, Default)]
+pub struct DataSourceFilter {
+    pub db_type: Option<DatabaseType>,
+    pub status: Option<DataSourceStatus>,
+    /// Case-insensitive match against `name`, `host` or `database`.
+    pub keyword: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Clone)]
+pub struct DataSourceRepo {
+    pool: PgPool,
+}
+
+impl DataSourceRepo {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Insert, or replace the row with the same `id` (upsert).
+    pub async fn save(&self, ds: &DataSourceRecord) -> Result<(), PlatformError> {
+        sqlx::query(
+            "INSERT INTO datasources \
+             (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
+              pool_config, readonly, allowed_schemas, status) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+             ON CONFLICT (id) DO UPDATE SET \
+              tenant_id = EXCLUDED.tenant_id, name = EXCLUDED.name, db_type = EXCLUDED.db_type, \
+              host = EXCLUDED.host, port = EXCLUDED.port, database = EXCLUDED.database, \
+              username = EXCLUDED.username, credential_ref = EXCLUDED.credential_ref, \
+              pool_config = EXCLUDED.pool_config, readonly = EXCLUDED.readonly, \
+              allowed_schemas = EXCLUDED.allowed_schemas, status = EXCLUDED.status, \
+              updated_at = NOW()",
+        )
+        .bind(&ds.id)
+        .bind(&ds.tenant_id)
+        .bind(&ds.name)
+        .bind(ds.db_type.as_str())
+        .bind(&ds.host)
+        .bind(ds.port)
+        .bind(&ds.database)
+        .bind(&ds.username)
+        .bind(&ds.credential_ref)
+        .bind(&ds.pool_config)
+        .bind(ds.readonly)
+        .bind(Json(&ds.allowed_schemas))
+        .bind(ds.status.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get(&self, id: &str) -> Result<Option<DataSourceRecord>, PlatformError> {
+        let sql = format!("SELECT {COLUMNS} FROM datasources WHERE id = $1");
+        let row = sqlx::query_as::<_, DataSourceRow>(sqlx::AssertSqlSafe(sql))
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(DataSourceRow::into_record).transpose()
+    }
+
+    pub async fn list_by_tenant(
+        &self,
+        tenant_id: &str,
+        filter: &DataSourceFilter,
+    ) -> Result<Vec<DataSourceRecord>, PlatformError> {
+        let mut qb = QueryBuilder::<Postgres>::new(format!(
+            "SELECT {COLUMNS} FROM datasources WHERE tenant_id = "
+        ));
+        qb.push_bind(tenant_id);
+
+        if let Some(db_type) = filter.db_type {
+            qb.push(" AND db_type = ").push_bind(db_type.as_str());
+        }
+        if let Some(status) = filter.status {
+            qb.push(" AND status = ").push_bind(status.as_str());
+        }
+        if let Some(keyword) = &filter.keyword {
+            let like = format!("%{keyword}%");
+            qb.push(" AND (name ILIKE ")
+                .push_bind(like.clone())
+                .push(" OR host ILIKE ")
+                .push_bind(like.clone())
+                .push(" OR database ILIKE ")
+                .push_bind(like)
+                .push(")");
+        }
+        qb.push(" ORDER BY created_at DESC");
+        if let Some(limit) = filter.limit {
+            qb.push(" LIMIT ").push_bind(limit);
+        }
+        if let Some(offset) = filter.offset {
+            qb.push(" OFFSET ").push_bind(offset);
+        }
+
+        let rows = qb
+            .build_query_as::<DataSourceRow>()
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(DataSourceRow::into_record).collect()
+    }
+
+    /// Full update by `id`. Returns `false` when no row matched.
+    pub async fn update(&self, ds: &DataSourceRecord) -> Result<bool, PlatformError> {
+        let res = sqlx::query(
+            "UPDATE datasources SET name = $2, db_type = $3, host = $4, port = $5, \
+             database = $6, username = $7, credential_ref = $8, pool_config = $9, \
+             readonly = $10, allowed_schemas = $11, status = $12, updated_at = NOW() \
+             WHERE id = $1",
+        )
+        .bind(&ds.id)
+        .bind(&ds.name)
+        .bind(ds.db_type.as_str())
+        .bind(&ds.host)
+        .bind(ds.port)
+        .bind(&ds.database)
+        .bind(&ds.username)
+        .bind(&ds.credential_ref)
+        .bind(&ds.pool_config)
+        .bind(ds.readonly)
+        .bind(Json(&ds.allowed_schemas))
+        .bind(ds.status.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    /// Enable / disable a data source (PATCH endpoint).
+    pub async fn set_status(
+        &self,
+        id: &str,
+        status: DataSourceStatus,
+    ) -> Result<bool, PlatformError> {
+        let res =
+            sqlx::query("UPDATE datasources SET status = $2, updated_at = NOW() WHERE id = $1")
+                .bind(id)
+                .bind(status.as_str())
+                .execute(&self.pool)
+                .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub async fn delete(&self, id: &str) -> Result<bool, PlatformError> {
+        let res = sqlx::query("DELETE FROM datasources WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+}

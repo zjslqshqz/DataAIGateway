@@ -1,0 +1,78 @@
+//! Prometheus metrics setup (BE-17 / OPS-05).
+//!
+//! Installs the global recorder, describes the `platform_*` metric families and
+//! publishes the data-source health gauge. The MCP request counter/histogram are
+//! emitted from `platform-gateway`'s `ServerHandler`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
+use platform_core::HealthStatus;
+use platform_datasource::DataSourceRegistry;
+
+/// How often the data-source health gauge is refreshed.
+pub const HEALTH_REFRESH: Duration = Duration::from_secs(15);
+
+/// Install the Prometheus recorder and describe the metric families.
+///
+/// Must be called once, before any metric is emitted.
+pub fn install() -> PrometheusHandle {
+    let handle = PrometheusBuilder::new()
+        .install_recorder()
+        .expect("failed to install Prometheus recorder");
+
+    metrics::describe_counter!(
+        "platform_mcp_requests_total",
+        "MCP requests handled, labelled by method, tool and outcome."
+    );
+    metrics::describe_histogram!(
+        "platform_mcp_request_duration_seconds",
+        "MCP tool call latency in seconds."
+    );
+    metrics::describe_gauge!(
+        "platform_datasource_health",
+        "1 when a data source is healthy, 0 otherwise."
+    );
+    metrics::describe_gauge!(
+        "platform_build_info",
+        "Constant 1; carries the build version label."
+    );
+
+    // Constant series so the exporter is never empty and the running version is observable.
+    metrics::gauge!("platform_build_info", "version" => env!("CARGO_PKG_VERSION")).set(1.0);
+
+    handle
+}
+
+/// Refresh the `platform_datasource_health` gauge once.
+pub async fn publish_datasource_health(registry: &DataSourceRegistry) {
+    for (id, report) in registry.health_check_all().await {
+        let value = if report.status == HealthStatus::Healthy {
+            1.0
+        } else {
+            0.0
+        };
+        metrics::gauge!("platform_datasource_health", "datasource" => id).set(value);
+    }
+}
+
+/// Periodically publish data-source health until the task is dropped.
+pub async fn run_datasource_health_reporter(registry: Arc<DataSourceRegistry>) {
+    let mut ticker = tokio::time::interval(HEALTH_REFRESH);
+    loop {
+        ticker.tick().await;
+        publish_datasource_health(&registry).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn health_reporter_runs_without_panicking() {
+        let registry = DataSourceRegistry::new();
+        publish_datasource_health(&registry).await;
+    }
+}
