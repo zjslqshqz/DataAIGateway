@@ -1,37 +1,42 @@
-# OS
+# ---------- 操作系统 ----------
 .DS_Store
 Thumbs.db
 
-# IDE / Editor
+# ---------- 编辑器 / IDE ----------
 .idea/
 .vscode/
 *.swp
 *.swo
+*.iml
 
-# Node
+# ---------- Rust ----------
+# 构建产物（workspace 各 crate 共用，体积可达数 GB）
+target/
+**/*.rs.bk
+*.profraw
+*.profdata
+
+# ---------- Node / 前端 ----------
 node_modules/
+.pnpm-store/
+dist/
+.vite/
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+coverage/
 npm-debug.log*
 yarn-error.log*
-.pnpm-store/
+pnpm-debug.log*
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-
-# Java
-target/
-*.class
-
-# Build output
-dist/
-build/
-
-# Environment
+# ---------- 环境与密钥 ----------
 .env
 .env.*
 !.env.example
 
-# Logs
+# ---------- 日志 ----------
 *.log
+
+# ---------- Agent / 本地工具态 ----------
+# 后台 Agent 的 git worktree 与运行态，禁止入库
+.codebuddy/
