@@ -122,6 +122,11 @@ main:
       env:
         IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
       stages:
+        # debian:*-slim 不含 CA 证书与 git；docker login / buildx 访问制品库需要 TLS 信任
+        - name: prepare
+          script: >-
+            apt-get update && apt-get install -y --no-install-recommends
+            ca-certificates git
         - name: docker login
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         - name: build arm64 (native) and push
@@ -154,6 +159,11 @@ main:
           type: cnb:await
           options:
             key: built-arm64
+        # debian:*-slim 不含 CA 证书；访问制品库需要 TLS 信任
+        - name: prepare
+          script: >-
+            apt-get update && apt-get install -y --no-install-recommends
+            ca-certificates
         - name: docker login
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         - name: create and push multi-arch manifest
