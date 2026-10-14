@@ -92,10 +92,17 @@ main:
           script: cd backend && cargo test --workspace
         - name: docker login
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-        # 构建上下文 = 仓库根目录（需要 backend/ + frontend/ + config/ + deploy/）
-        - name: build and push image
+        # 多架构（amd64 + arm64）+ 制品库构建缓存：
+        #   --platform      : CNB 默认支持 buildx 多架构构建（arm64 走内置模拟）
+        #   --cache-*       : buildx registry 缓存，复用依赖层，显著缩短重复构建
+        #   image-manifest  : 规避旧版 buildx 导出多架构缓存的 404（见 CNB 制品库文档）
+        - name: buildx build (amd64+arm64) and push
           script: |
-            docker build -f deploy/Dockerfile.allinone \
-              -t "${IMAGE}:${CNB_COMMIT_SHORT}" -t "${IMAGE}:latest" .
-            docker push "${IMAGE}:${CNB_COMMIT_SHORT}"
-            docker push "${IMAGE}:latest"
+            docker buildx build \
+              --platform linux/amd64,linux/arm64 \
+              --cache-from type=registry,ref="${IMAGE}:buildcache" \
+              --cache-to type=registry,ref="${IMAGE}:buildcache",mode=max,image-manifest=true,oci-mediatypes=true \
+              -f deploy/Dockerfile.allinone \
+              -t "${IMAGE}:${CNB_COMMIT_SHORT}" \
+              -t "${IMAGE}:latest" \
+              --push .

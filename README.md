@@ -20,6 +20,7 @@
 ### A. 用制品镜像部署（推荐，无需源码/构建）
 
 制品是**一个即开即用的镜像**：内置前端静态站点 + 后端 API/MCP + nginx 反向代理。
+同时提供 **amd64 与 arm64** 两种架构（多架构 manifest，`docker pull` 自动选择）。
 
 ```bash
 cp .env.example .env          # 按需修改 JWT_SECRET（必填）、APP_IMAGE/APP_TAG

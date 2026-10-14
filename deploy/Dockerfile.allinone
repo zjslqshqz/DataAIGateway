@@ -16,8 +16,25 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential pkg-config libssl-dev cmake perl \
     && rm -rf /var/lib/apt/lists/*
+COPY backend/Cargo.toml backend/Cargo.lock ./
+
+# 依赖层缓存：先只放清单 + 占位源码，把「依赖编译」固化成一个可被 buildx 复用的层。
+# 之后仅源码变化时，这一层仍然命中缓存，只重编工作区成员。
+COPY backend/crates ./crates
+RUN find crates -type f ! -name Cargo.toml -delete \
+    && for d in crates/*/; do \
+         mkdir -p "$d/src"; \
+         : > "$d/src/lib.rs"; \
+         if grep -q '^\[\[bin\]\]' "$d/Cargo.toml"; then : > "$d/src/main.rs"; fi; \
+       done
+RUN cargo build --release --bin platform-server || true
+
+# 真实源码（覆盖占位文件）。依赖层已缓存，这里只重编工作区成员。
+# 注意：Docker COPY 会保留源文件 mtime，可能比上面的占位产物更旧，
+# 使 cargo 误判为「已是最新」而复用占位产物 —— 因此先 touch 强制重编。
 COPY backend/ .
-RUN cargo build --release --bin platform-server
+RUN find crates -name '*.rs' -exec touch {} + \
+    && cargo build --release --bin platform-server
 
 ########## 2) 前端静态资源 ##########
 FROM node:20-alpine AS frontend
