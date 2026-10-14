@@ -186,6 +186,7 @@ docker compose up -d          # 界面 http://<host>:8080
 4. **前端 lint 为类型闸门**：`pnpm lint` 目前执行 `vue-tsc --noEmit`；**未引入 ESLint**（该环境对 24h 内发布的包有供应链策略，新增依赖需重写 lockfile）。用户/角色管理没有前端页面（仅有 CLI 与登录）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
+7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。
 
 ---
 
