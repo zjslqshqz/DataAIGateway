@@ -49,7 +49,9 @@
             </a-table-column>
             <a-table-column key="status" :title="$t('audit.status')">
               <template #default="{ record }">
-                <a-tag :color="record.status === 'success' ? 'green' : 'red'">{{ record.status }}</a-tag>
+                <a-tag :color="auditStatusColor(record.status)">
+                  {{ $t(auditStatusLabelKey(record.status)) }}
+                </a-tag>
               </template>
             </a-table-column>
           </a-table>
@@ -70,6 +72,7 @@ import PageContainer from '@/layout/PageContainer.vue'
 import * as auditApi from '@/api/audit'
 import { useDataSourceStore } from '@/stores/datasource'
 import type { AuditLog } from '@/types/audit'
+import { auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
 
 use([CanvasRenderer, LineChart, GridComponent, TooltipComponent])
 

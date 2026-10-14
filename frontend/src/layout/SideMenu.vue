@@ -18,6 +18,7 @@ import {
   DashboardOutlined,
   DatabaseOutlined,
   FileTextOutlined,
+  SafetyOutlined,
   SettingOutlined,
 } from '@ant-design/icons-vue'
 import { routes } from '@/router/routes'
@@ -28,6 +29,7 @@ const ICONS: Record<string, Component> = {
   DashboardOutlined,
   DatabaseOutlined,
   ApiOutlined,
+  SafetyOutlined,
   FileTextOutlined,
   SettingOutlined,
 }

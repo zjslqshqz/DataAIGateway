@@ -18,8 +18,9 @@
           :placeholder="$t('audit.statusPlaceholder')"
           allow-clear
         >
-          <a-select-option value="success">success</a-select-option>
-          <a-select-option value="error">error</a-select-option>
+          <a-select-option v-for="s in AUDIT_STATUSES" :key="s.value" :value="s.value">
+            {{ $t(s.labelKey) }}
+          </a-select-option>
         </a-select>
       </a-form-item>
       <a-form-item>
@@ -37,6 +38,7 @@
     >
       <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />
       <a-table-column key="tenant_id" :title="$t('audit.tenant')" data-index="tenant_id" />
+      <a-table-column key="user_id" :title="$t('audit.userId')" data-index="user_id" />
       <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" />
       <a-table-column key="datasource_id" :title="$t('audit.datasource')" data-index="datasource_id" />
       <a-table-column key="duration_ms" :title="$t('audit.duration')">
@@ -45,7 +47,9 @@
       <a-table-column key="result_rows" :title="$t('audit.rows')" data-index="result_rows" />
       <a-table-column key="status" :title="$t('audit.status')">
         <template #default="{ record }">
-          <a-tag :color="record.status === 'success' ? 'green' : 'red'">{{ record.status }}</a-tag>
+          <a-tag :color="auditStatusColor(record.status)">
+            {{ $t(auditStatusLabelKey(record.status)) }}
+          </a-tag>
         </template>
       </a-table-column>
       <template #expandedRowRender="{ record }">
@@ -60,6 +64,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import PageContainer from '@/layout/PageContainer.vue'
 import * as auditApi from '@/api/audit'
 import { useAuditStore } from '@/stores/audit'
+import { AUDIT_STATUSES, auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
 
 const store = useAuditStore()
 const range = ref<any>(null)

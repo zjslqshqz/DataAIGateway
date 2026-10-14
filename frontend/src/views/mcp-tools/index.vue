@@ -45,6 +45,7 @@ import ToolInvoker from './components/ToolInvoker/index.vue'
 import SchemaBrowser from './components/SchemaBrowser/index.vue'
 import { useMcpStore } from '@/stores/mcp'
 import type { McpTool } from '@/types/mcp'
+import { datasourceOf } from '@/utils/mcpTools'
 
 const store = useMcpStore()
 const selected = ref<McpTool | null>(null)
@@ -55,25 +56,8 @@ interface Group {
   tools: McpTool[]
 }
 
-// 工具名由后端拼成 `<数据源ID>_<基础工具名>`（见 platform-mcp-server tools.rs）；
-// 列表接口不回传 datasource_id，故按基础工具名后缀反解所属数据源。
-const BASE_TOOLS = [
-  'list_schemas',
-  'list_tables',
-  'describe_table',
-  'execute_query',
-  'sample_data',
-  'search_schema',
-]
-
-function datasourceOf(name: string): string | undefined {
-  for (const base of BASE_TOOLS) {
-    const suffix = `_${base}`
-    if (name.endsWith(suffix)) return name.slice(0, -suffix.length)
-  }
-  return undefined
-}
-
+// 工具名由后端拼成 `<数据源ID>_<基础工具名>`；列表接口不回传 datasource_id，
+// 故按基础工具名后缀反解所属数据源（见 utils/mcpTools.ts）。
 function groupOf(tool: McpTool): string {
   return datasourceOf(tool.name) ?? 'default'
 }

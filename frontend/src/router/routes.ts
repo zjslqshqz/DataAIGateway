@@ -38,6 +38,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.mcpTools', icon: 'ApiOutlined' },
       },
       {
+        path: 'tool-policies',
+        name: 'tool-policies',
+        component: () => import('@/views/tool-policies/index.vue'),
+        meta: { title: 'menu.toolPolicies', icon: 'SafetyOutlined', roles: ['admin'] },
+      },
+      {
         path: 'audit',
         name: 'audit',
         component: () => import('@/views/audit/index.vue'),
