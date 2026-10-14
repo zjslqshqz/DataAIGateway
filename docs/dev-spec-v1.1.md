@@ -2,68 +2,7 @@
 
 > **版本** v1.1 · **供开发 Agent 直接执行**
 > 后端 Rust · 前端 Vue 3 · 任务总数 **35**（BE 17 + FE 12 + OPS 6）
-
----
-
-## 版本变更记录（v1.0 → v1.1）
-
-v1.1 是 v1.0 的**修订版**，不新增产品范围，只修正规格书中的矛盾、缺口与不可执行点。任务编号保持向后兼容：`BE-01~BE-12`、`FE-01~FE-12`、`OPS-01~OPS-05` 语义不变，新增任务从 `BE-13` / `OPS-06` 起。
-
-| # | v1.0 问题 | 严重度 | v1.1 处理 |
-|---|---|---|---|
-| 1 | `platform-server` 二进制无归属，OPS-01 的 `--bin platform-server` 无法构建 | 阻断 | 新增第 9 个 crate `platform-server`（新增任务 **BE-17**），初始化命令以 `--bin` 创建 |
-| 2 | 端口 `3000` / `15000` / `15020` 三处矛盾 | 阻断 | 统一见 [§7 全局技术决策](#7-全局技术决策)：管理 API `3000`、MCP HTTP `3001`（见 F23）、指标 `15020`（仅回环），移除 `15000` |
-| 3 | 页头标「27 个任务」，实际 29 个 | 文档 | 更正为 **35 个**（BE 17 + FE 12 + OPS 6） |
-| 4 | 指标名 `agentgateway_*` 与全篇 `platform` 命名不一致 | 文档 | 统一为 `platform_*` |
-| 5 | OAuth2 认证有描述、无实现任务 | 阻断 | 新增 **BE-13**（API Key + OAuth2 中间件） |
-| 6 | API Key 有存储（`ApiKeyRepo`）、无校验中间件 | 高 | 并入 **BE-13** |
-| 7 | `CredentialRef` 枚举含 Vault / K8sSecret，但无解析器 | 高 | 新增 **BE-14**（Vault / K8s Secret 解析器） |
-| 8 | `/api/v1/settings` 无存储表支撑 | 高 | 新增 **BE-15**（settings 迁移 + `SettingsRepo`） |
-| 9 | 外部 MCP 联邦（`ExternalMcpTarget`）无配置来源 | 中 | 新增 **BE-16**（外部目标迁移 + Repo + Admin API） |
-| 10 | 无 CI/CD 流水线 | 中 | 新增 **OPS-06**（`.cnb.yml`） |
-| 11 | workspace 依赖缺 `tower`、`tower-http`、`tower_governor`、`clap`、`testcontainers`、指标与 OAuth2/Vault/K8s 相关 crate | 高 | 补全依赖清单（[§1.1](#11-后端-workspace-初始化)） |
-| 12 | 声明了 `deadpool` 但实现用 `sqlx::PgPoolOptions` | 低 | 移除 `deadpool` |
-| 13 | BE-02 同时要求「不要用 Arc 包 Pool」与 `DashMap<String, Arc<Pool>>` | 高 | 统一为 `DashMap<String, Pool>`（sqlx `Pool` 本身是 Clone 的引用计数句柄） |
-| 14 | 依赖图漏边 `BE-04 → BE-05`（传输层 handler 依赖工具注册表） | 中 | 修正依赖图（[§5](#5-任务依赖关系)） |
-| 15 | 只有 `acquire_timeout`，无查询执行超时 | 高 | BE-02 / BE-04 增加语句级超时约束 |
-| 16 | `users.username` 全局唯一，多租户下会撞名 | 中 | 改为 `UNIQUE (tenant_id, username)` |
-| 17 | SQL 反例 `SELECT * FROM (DELETE ... RETURNING *)` 多数方言无法解析，用例失真 | 低 | 替换为可解析的嵌套写操作用例 |
-| 18 | 前端初始化命令缺 `frontend/` 目录；`@aivue/mcp-client` 来源存疑 | 中 | 补 `mkdir`，附包名核实与回退方案（`@modelcontextprotocol/sdk`） |
-| 19 | 无配置文件骨架，`ENTRYPOINT -f /etc/platform/default.yaml` 无对应文件 | 中 | 新增 [§1.4 配置文件骨架](#14-配置文件骨架) |
-
-### v1.1 技术校对（2026-10-14 联网核对 crates.io / npm / docs.rs）
-
-v1.1 定稿前对全部外部依赖与 SDK API 做了联网核对，**发现初稿存在多处事实性错误**，已修正：
-
-| # | 校对点 | 初稿 | 实测 / 修正 |
-|---|---|---|---|
-| F1 | `rust-mcp-sdk` 版本 | 0.9 | **2.0.0**（2026-08-27 发布，落后 2 个大版本） |
-| F2 | 其 feature 名 | `features = ["full"]` | **不存在 `full`** → 改 `default-features = false, features = ["server","macros","stdio","streamable-http"]` |
-| F3 | 服务器处理器 trait | `ServerHandler` | 推荐 **`McpServerHandler`**（配 `server_runtime`） |
-| F4 | HTTP 服务器底层 | 「基于 Axum 的服务器」 | **Hyper**（`mcp_http` 模块，`McpAppState`）；非 Axum |
-| F5 | 工具注册方式 | `HashMap<String, Box<dyn McpTool>>` | SDK **无 `McpTool` trait** → 用 **`tool_box!`** 宏生成工具箱枚举 + `TryFrom<CallToolRequestParams>` |
-| F6 | JSON Schema 派生 | 未指明（初稿曾加 `schemars`） | **`rust_mcp_sdk::macros::JsonSchema`**（SDK 自带）→ 移除 `schemars` |
-| F7 | `#[mcp_tool]` 参数 | 未说明 | `name` 与 `description` **均为必填参数** |
-| F8 | 工具链 MSRV | `1.83` / `rust:1.83-slim` | **1.94**（由 `sqlx` 0.9 决定）/ `rust:1.94-slim` |
-| F9 | `sqlx` | 0.8 | 0.9.0 |
-| F10 | `sqlparser` | 0.55 | 0.63.0 |
-| F11 | `tower-http` | 0.6 | 0.7.1 |
-| F12 | `tower_governor` | 0.5 | 0.8.0 |
-| F13 | `oauth2` | 4 | 5.0.0 |
-| F14 | `kube` | 0.99 | 4.2.0 |
-| F15 | `jsonwebtoken` | 9 | 11.1.0 |
-| F16 | `argon2` | 0.5 | 0.6.0 |
-| F17 | `hashicorp_vault` | 3 | **2.1.1**（v3 不存在） |
-| F18 | `metrics-exporter-prometheus` | 0.16 | 0.18.3 |
-| F19 | `sha2` | 0.10 | 0.11.1 |
-| F20 | `testcontainers` | 0.24 | 0.28.0；另需补 **`testcontainers-modules` 0.15**（`postgres` / `mysql` 特性） |
-| F21 | 前端 `vue-router` | `@4` | `@5`（最新 5.4.0） |
-| F22 | `@aivue/mcp-client` | 存疑、备了回退 | **确认存在**（1.0.0），可直接用 |
-| F23 | MCP HTTP 端口 | 与管理 API 共用 `3000` | 因内置服务器为 Hyper，**默认独立监听 `3001`**（已同步 nginx / compose / §7） |
-
-> 经核对**无需调整**：`axum` 0.8、`notify` 8、`thiserror` 2、`tower` 0.5、`dashmap` 6、`metrics` 0.24、`clap` 4、`arc-swap` 1、`secrecy` 0.10、`serde*`。
->
-> 版本正确性以 **2026-10-14** 的 crates.io / npm 实测为准。
+> 依赖版本与 SDK API 已于 2026-10-14 联网核对（crates.io / npm / docs.rs）
 
 ---
 
@@ -140,8 +79,6 @@ v1.1 定稿前对全部外部依赖与 SDK API 做了联网核对，**发现初�
 
 ### 1.1 后端 Workspace 初始化
 
-> **v1.1 变更**：新增 `platform-server`（二进制 crate）；移除未使用的 `deadpool`；补全依赖。
-
 ```bash
 mkdir -p backend/crates && cd backend
 
@@ -158,7 +95,7 @@ members = [
     "crates/platform-admin",
     "crates/platform-storage",
     "crates/platform-cli",
-    "crates/platform-server",   # 二进制入口（v1.1 新增）
+    "crates/platform-server",   # 二进制入口
 ]
 
 [workspace.package]
@@ -218,8 +155,6 @@ cargo new crates/platform-server --bin
 
 ### 1.2 前端项目初始化
 
-> **v1.1 变更**：补 `mkdir frontend`；标注 `@aivue/mcp-client` 需核实。
-
 ```bash
 mkdir -p frontend && cd frontend
 pnpm create vite . --template vue-ts
@@ -249,8 +184,6 @@ cargo install sqlx-cli --no-default-features --features postgres
 
 ### 1.4 配置文件骨架
 
-> **v1.1 新增**：v1.0 的 `ENTRYPOINT -f /etc/platform/default.yaml` 无对应文件定义。
-
 `config/default.yaml`（字段与 BE-01 的 `AppConfig` 一一对应）：
 
 ```yaml
@@ -278,7 +211,7 @@ mcp:
   http_addr: "0.0.0.0:3001"    # MCP Streamable HTTP 独立监听
   max_result_rows: 1000
   max_result_bytes: 5242880    # 5MB
-  query_timeout_secs: 15       # v1.1 新增：语句级超时
+  query_timeout_secs: 15       # 语句级超时
 
 rate_limit:
   global_qps: 100
@@ -342,7 +275,7 @@ logging:
 >
 > **`Pool` 自身即引用计数 + `Clone` 的句柄**，因此存储类型就是 `DashMap<String, Pool>`——**不要**再用 `Arc` 或 `Mutex` 包裹。
 >
-> **语句超时**（v1.1 新增）：`acquire_timeout` 只管拿连接，管不住慢 SQL。适配器在每次执行前设置语句级超时（PG: `SET LOCAL statement_timeout`；MySQL: `max_execution_time`；SQLite: 应用层 `tokio::time::timeout`），默认取 `mcp.query_timeout_secs`。
+> **语句超时**：`acquire_timeout` 只管拿连接，管不住慢 SQL。适配器在每次执行前设置语句级超时（PG: `SET LOCAL statement_timeout`；MySQL: `max_execution_time`；SQLite: 应用层 `tokio::time::timeout`），默认取 `mcp.query_timeout_secs`。
 
 ```rust
 // 正确做法
@@ -392,8 +325,6 @@ registry: DashMap<String, Pool>,
 | `WITH d AS (DELETE FROM users RETURNING id) SELECT * FROM d` | ✗ 拒绝（CTE 内写操作） |
 | `SELECT * FROM (UPDATE users SET x=1 RETURNING *) AS t` | ✗ 拒绝（子查询内写操作） |
 | `SELECT LOAD_FILE('/etc/passwd')` | ✗ 拒绝（危险函数） |
-
-> v1.1 变更：原 `SELECT * FROM (DELETE ... RETURNING *)` 多数方言无法解析、会被语法层先拒，改用可解析的 CTE / 子查询写操作用例，确保测的是白名单逻辑本身。
 
 ---
 
@@ -627,13 +558,13 @@ POST   /api/v1/datasources/:id/test        → 测试连接
 PATCH  /api/v1/datasources/:id             → 启用/禁用
 GET    /api/v1/mcp/tools                   → MCP 工具列表
 POST   /api/v1/mcp/tools/:name/call        → 调用工具
-GET    /api/v1/mcp/external                → 外部 MCP 目标列表（v1.1，见 BE-16）
-POST   /api/v1/mcp/external                → 注册外部 MCP 目标（v1.1）
-DELETE /api/v1/mcp/external/:id            → 删除外部 MCP 目标（v1.1）
+GET    /api/v1/mcp/external                → 外部 MCP 目标列表（见 BE-16）
+POST   /api/v1/mcp/external                → 注册外部 MCP 目标
+DELETE /api/v1/mcp/external/:id            → 删除外部 MCP 目标
 GET    /api/v1/audit/logs                  → 审计日志（分页）
 GET    /api/v1/audit/logs/export           → 导出 CSV
-GET    /api/v1/settings                    → 系统设置（v1.1，见 BE-15）
-PUT    /api/v1/settings                    → 更新设置（v1.1）
+GET    /api/v1/settings                    → 系统设置（见 BE-15）
+PUT    /api/v1/settings                    → 更新设置
 GET    /api/v1/health                      → 健康检查
 ```
 
@@ -695,11 +626,9 @@ platform-cli config validate --file config.yaml
 
 ---
 
-### BE-13 platform-gateway — API Key 与 OAuth2 认证中间件 ⭐新增
+### BE-13 platform-gateway — API Key 与 OAuth2 认证中间件
 
-**目标**：补齐 v1.0 缺失的两类认证方式，与 JWT 组成统一认证链。
-
-**背景**：v1.0 功能描述声称支持「JWT / OAuth2 / API Key」，但只有 JWT 有实现；`ApiKeyRepo`（BE-09）只有存储、无校验。
+**目标**：实现 API Key 与 OAuth2 认证中间件，与 JWT 组成统一认证链。
 
 **文件路径**：`crates/platform-gateway/src/middleware/`
 
@@ -719,11 +648,9 @@ platform-cli config validate --file config.yaml
 
 ---
 
-### BE-14 platform-datasource — Vault 与 K8s Secret 凭证解析器 ⭐新增
+### BE-14 platform-datasource — Vault 与 K8s Secret 凭证解析器
 
-**目标**：实现 `CredentialRef` 中已声明但未实现的 `Vault` / `K8sSecret` 两种解析器。
-
-**背景**：v1.0 的 `CredentialRef` 枚举列了 4 种，但 BE-02 只实现 `EnvResolver`。
+**目标**：实现 `CredentialRef` 的 `Vault` / `K8sSecret` 两种凭证解析器。
 
 **文件路径**：`crates/platform-datasource/src/credential/`
 
@@ -744,11 +671,9 @@ platform-cli config validate --file config.yaml
 
 ---
 
-### BE-15 platform-storage — 系统设置存储 ⭐新增
+### BE-15 platform-storage — 系统设置存储
 
 **目标**：为 `/api/v1/settings` 与限流在线配置提供持久化。
-
-**背景**：v1.0 有 `GET/PUT /api/v1/settings` 与前端限流配置页，但迁移文件中无 settings 表。
 
 **文件路径**：`crates/platform-storage/src/settings.rs` + `migrations/003_settings.sql`
 
@@ -780,11 +705,9 @@ CREATE TABLE settings (
 
 ---
 
-### BE-16 platform-gateway — 外部 MCP 联邦配置 ⭐新增
+### BE-16 platform-gateway — 外部 MCP 联邦配置
 
 **目标**：为 `McpRouter` 的外部 MCP 目标提供配置来源与管理接口。
-
-**背景**：v1.0 的 `McpRouter` 持有 `HashMap<String, ExternalMcpTarget>`，但无表、无 API、无配置说明。
 
 **文件路径**：`crates/platform-gateway/src/federation.rs` + `crates/platform-storage/src/external_target.rs` + `migrations/004_external_mcp.sql`
 
@@ -820,11 +743,9 @@ CREATE TABLE external_mcp_targets (
 
 ---
 
-### BE-17 platform-server — 二进制组装与启动 ⭐新增
+### BE-17 platform-server — 二进制组装与启动
 
-**目标**：补上 v1.0 缺失的可执行入口。这是把前述所有 crate 组装成可运行服务的任务。
-
-**背景**：v1.0 的 OPS-01 构建 `--bin platform-server` 并以其为 ENTRYPOINT，但初始化命令中不存在该二进制，按文档无法产出可运行的程序。
+**目标**：作为可执行入口，把前述各 crate 组装成可运行的服务。
 
 **文件路径**：`crates/platform-server/src/main.rs`
 
@@ -889,7 +810,7 @@ CREATE TABLE external_mcp_targets (
 3. **datasource.ts** — `list` / `create` / `update` / `remove` / `testConnection` / `setStatus`
 4. **mcp.ts** — `listTools` / `callTool` / `listExternal` / `createExternal` / `removeExternal`
 5. **audit.ts** — `query` / `exportLogs`
-6. **settings.ts** — `get` / `update`（v1.1）
+6. **settings.ts** — `get` / `update`
 
 **验收标准**：登录后自动注入 Token；过期自动跳登录；全部 API 有 TS 类型。
 
@@ -1026,8 +947,6 @@ CREATE TABLE external_mcp_targets (
 
 ### OPS-01 后端 Dockerfile
 
-> **v1.1 变更**：`EXPOSE` 由 `3000 15000` 改为 `3000 15020`。
-
 ```dockerfile
 FROM rust:1.94-slim AS builder
 WORKDIR /app
@@ -1060,8 +979,6 @@ EXPOSE 80
 ```
 
 ### OPS-03 Docker Compose
-
-> **v1.1 变更**：移除未定义的 `15000`；指标端口统一为 `15020`。
 
 ```yaml
 services:
@@ -1129,14 +1046,12 @@ server {
 
 ### OPS-05 监控与健康检查
 
-> **v1.1 变更**：指标前缀 `agentgateway_*` → `platform_*`；端口统一为 `15020`。
-
 - **Prometheus**：后端在 `stats.addr`（默认 `127.0.0.1:15020`）暴露 `/metrics`，指标前缀 `platform_`，如 `platform_mcp_requests_total`、`platform_mcp_request_duration_seconds`、`platform_datasource_health`
 - **健康检查**：
   - `GET /api/v1/health` → `{ "code": 0, "data": { "status": "ok" } }`
   - 数据源健康由 `DataSourceRegistry::health_check` 定时执行 `SELECT 1` 实现
 
-### OPS-06 CI 流水线 ⭐新增
+### OPS-06 CI 流水线
 
 **目标**：在 CNB 上配置持续集成。
 
@@ -1155,31 +1070,29 @@ server {
 
 ## 5. 任务依赖关系
 
-> **v1.1 变更**：补 `BE-04 → BE-05` 边；纳入新增任务 `BE-13~BE-17` 与 `OPS-06`。
-
 ```
 BE-01 (core: 类型/配置)
  ├── BE-02 (datasource: 连接池/适配器)
  │     ├── BE-04 (mcp-server: 工具定义/执行)
  │     ├── BE-07 (gateway: 路由/联邦)
  │     ├── BE-09 (storage: 元数据 CRUD)
- │     └── BE-14 (datasource: Vault/K8s 解析器)        ⭐新增
+ │     └── BE-14 (datasource: Vault/K8s 解析器)       
  ├── BE-03 (sql-guard)
  │     └── BE-04
  ├── BE-08 (auth: JWT/RBAC/密码)
  │     ├── BE-06 (middleware: JWT/限流/审计)
  │     │     └── BE-05 (transport: stdio/HTTP)
- │     └── BE-13 (middleware: API Key/OAuth2)          ⭐新增
+ │     └── BE-13 (middleware: API Key/OAuth2)         
  │           └── (并入认证链，作用于 BE-05/BE-10)
  ├── BE-11 (hot-reload) ← BE-01
  ├── BE-12 (cli) ← BE-02 + BE-09
- ├── BE-15 (storage: settings) ← BE-09                 ⭐新增
- └── BE-16 (gateway: 外部 MCP 联邦) ← BE-09 + BE-07    ⭐新增
+ ├── BE-15 (storage: settings) ← BE-09                
+ └── BE-16 (gateway: 外部 MCP 联邦) ← BE-09 + BE-07   
 
 BE-10 (admin api) ← BE-02 + BE-04 + BE-07 + BE-08 + BE-09 + BE-15 + BE-16
 
 BE-05 + BE-10 ──┐
-BE-11 + BE-12 ──┼──▶ BE-17 (platform-server: 二进制组装) ⭐新增
+BE-11 + BE-12 ──┼──▶ BE-17 (platform-server: 二进制组装)
 BE-13..BE-16 ───┘
 
 后端全部 ──▶ OPS-01 / OPS-03 / OPS-05
@@ -1205,8 +1118,6 @@ FE-12 ──▶ OPS-02 / OPS-04
 
 ## 6. 关键约束与注意事项
 
-> **v1.1 变更**：新增第 9~12 条（语句超时、认证链统一、指标命名、二进制单一入口）。
-
 1. **连接池**：在 `main`（BE-17）中创建一次，经 `with_state` 注入 Axum。**禁止**在请求处理中创建连接池；**禁止**用 `Arc` / `Mutex` 包裹 `sqlx::Pool`（其自身即 Clone 引用计数句柄）。
 2. **SQL 安全**：所有用户输入 SQL 必须经 `validate_readonly` 校验。校验基于 AST，不依赖正则；拒绝多语句、写操作、危险函数。
 3. **凭证**：禁止配置文件中存明文密码。`credential_ref` 必须引用外部存储（Env / Vault / K8s Secret）。`Inline` 仅限本地测试，生产配置出现即报错。
@@ -1215,25 +1126,22 @@ FE-12 ──▶ OPS-02 / OPS-04
 6. **工具名前缀**：多数据源 / 联邦场景下格式为 `<target_name>_<tool_name>`，避免冲突。
 7. **配置热重载**：用 `ArcSwap` 原子替换；校验失败保留旧配置。
 8. **审计日志**：每次 MCP 工具调用必须记录租户 ID、工具名、数据源 ID、耗时、结果行数、状态。
-9. **语句级超时**（v1.1）：除 `acquire_timeout` 外，每次查询必须设语句超时，默认 `mcp.query_timeout_secs`。
-10. **认证链统一**（v1.1）：JWT / API Key / OAuth2 必须走同一条 `composite_auth` 链，注入统一 `TenantContext`，下游不感知认证方式。
-11. **指标命名**（v1.1）：所有指标前缀 `platform_`，端口 `15020` 仅回环。
-12. **单一二进制入口**（v1.1）：只允许 `platform-server` 作为服务入口，其余 crate 均为库。
-13. **MCP SDK 用法**（v1.1，联网核对）：`rust-mcp-sdk` 2.0 **无 `full` feature**，需显式列特性；工具用 `#[mcp_tool(name, description)]` + `#[derive(JsonSchema)]` + `tool_box!` 注册，**不要**自定义 `McpTool` trait；`JsonSchema` 用 SDK 自带派生，**不要**引入 `schemars`；服务器处理器实现 `McpServerHandler`。
-14. **工具链**（v1.1，联网核对）：Rust **≥ 1.94**（MSRV 由 `sqlx` 0.9 决定），基础镜像 `rust:1.94-slim`。
+9. **语句级超时**：除 `acquire_timeout` 外，每次查询必须设语句超时，默认 `mcp.query_timeout_secs`。
+10. **认证链统一**：JWT / API Key / OAuth2 必须走同一条 `composite_auth` 链，注入统一 `TenantContext`，下游不感知认证方式。
+11. **指标命名**：所有指标前缀 `platform_`，端口 `15020` 仅回环。
+12. **单一二进制入口**：只允许 `platform-server` 作为服务入口，其余 crate 均为库。
+13. **MCP SDK 用法**：`rust-mcp-sdk` 2.0 **无 `full` feature**，需显式列特性；工具用 `#[mcp_tool(name, description)]` + `#[derive(JsonSchema)]` + `tool_box!` 注册，**不要**自定义 `McpTool` trait；`JsonSchema` 用 SDK 自带派生，**不要**引入 `schemars`；服务器处理器实现 `McpServerHandler`。
+14. **工具链**：Rust **≥ 1.94**（MSRV 由 `sqlx` 0.9 决定），基础镜像 `rust:1.94-slim`。
 
 ---
 
 ## 7. 全局技术决策
-
-> **v1.1 新增**：集中定义 v1.0 中分散、矛盾的口径，冲突时以本节为准。
 
 | 决策项 | 结论 |
 |---|---|
 | **管理 API 端口** | `3000`——`/api/v1/*`（Axum 服务） |
 | **MCP HTTP 端口** | `3001`——`/mcp`，由 `rust-mcp-sdk` 内置 **Hyper** 服务器提供。与管理 API **分开监听**（SDK 的 HTTP 服务器不是 Axum，不复用同一 Router） |
 | **指标端口** | `15020`——仅绑定 `127.0.0.1`，前缀 `platform_` |
-| **废弃端口** | `15000`（v1.0 遗留，语义不明，移除） |
 | **二进制入口** | 唯一 `platform-server`（crate `platform-server`，`src/main.rs`） |
 | **数据库** | 平台元数据库 PostgreSQL 16；被代理的数据源支持 PG / MySQL / SQLite |
 | **认证方式** | JWT（默认）、API Key（`X-API-Key`）、OAuth2（OIDC + JWKS），统一认证链 |
