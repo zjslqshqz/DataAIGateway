@@ -3,7 +3,9 @@
 FROM node:20-alpine AS builder
 WORKDIR /app
 RUN corepack enable
-COPY package.json pnpm-lock.yaml ./
+# pnpm-workspace.yaml carries `minimumReleaseAgeExclude` / `allowBuilds`; without
+# it the frozen install is rejected by the supply-chain policy.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY . .
 RUN pnpm build
