@@ -1,0 +1,66 @@
+import type { RouteRecordRaw } from 'vue-router'
+import BasicLayout from '@/layout/BasicLayout.vue'
+
+export const routes: RouteRecordRaw[] = [
+  {
+    path: '/login',
+    name: 'login',
+    component: () => import('@/views/login/index.vue'),
+    meta: { title: 'login.title', hidden: true, requiresAuth: false },
+  },
+  {
+    path: '/',
+    component: BasicLayout,
+    redirect: '/dashboard',
+    children: [
+      {
+        path: 'dashboard',
+        name: 'dashboard',
+        component: () => import('@/views/dashboard/index.vue'),
+        meta: { title: 'menu.dashboard', icon: 'DashboardOutlined' },
+      },
+      {
+        path: 'datasource',
+        name: 'datasource',
+        component: () => import('@/views/datasource/list.vue'),
+        meta: { title: 'menu.datasource', icon: 'DatabaseOutlined', roles: ['admin', 'operator', 'viewer'] },
+      },
+      {
+        path: 'datasource/:id',
+        name: 'datasource-detail',
+        component: () => import('@/views/datasource/detail.vue'),
+        meta: { title: 'menu.datasource', hidden: true },
+      },
+      {
+        path: 'mcp-tools',
+        name: 'mcp-tools',
+        component: () => import('@/views/mcp-tools/index.vue'),
+        meta: { title: 'menu.mcpTools', icon: 'ApiOutlined' },
+      },
+      {
+        path: 'audit',
+        name: 'audit',
+        component: () => import('@/views/audit/index.vue'),
+        meta: { title: 'menu.audit', icon: 'FileTextOutlined', roles: ['admin', 'operator'] },
+      },
+      {
+        path: 'settings',
+        name: 'settings',
+        component: () => import('@/views/settings/index.vue'),
+        meta: { title: 'menu.settings', icon: 'SettingOutlined', roles: ['admin'] },
+      },
+    ],
+  },
+  {
+    path: '/403',
+    name: 'forbidden',
+    component: () => import('@/views/error/403.vue'),
+    meta: { title: 'error.403', hidden: true, requiresAuth: false },
+  },
+  {
+    path: '/:pathMatch(.*)*',
+    name: 'not-found',
+    component: () => import('@/views/error/404.vue'),
+    meta: { title: 'error.404', hidden: true, requiresAuth: false },
+  },
+]

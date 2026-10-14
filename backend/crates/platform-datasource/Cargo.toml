@@ -1,0 +1,27 @@
+[package]
+name = "platform-datasource"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+platform-core = { path = "../platform-core" }
+sqlx = { workspace = true }
+dashmap = { workspace = true }
+async-trait = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+secrecy = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+hashicorp_vault = { workspace = true }
+kube = { workspace = true }
+k8s-openapi = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+testcontainers = { workspace = true }
+testcontainers-modules = { workspace = true, features = ["hashicorp_vault"] }
+tempfile = { workspace = true }

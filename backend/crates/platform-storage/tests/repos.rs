@@ -1,0 +1,267 @@
+//! Repository integration tests against a real PostgreSQL instance.
+//!
+//! These are skipped (early return) unless `TEST_DATABASE_URL` or `DATABASE_URL`
+//! is set, so `cargo test` stays green without a database. Point either env var
+//! at any scratch PostgreSQL 16 database to exercise them:
+//!
+//! ```bash
+//! TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/platform \
+//!   cargo test -p platform-storage
+//! ```
+
+use platform_core::{DataSourceStatus, DatabaseType, PlatformError, Role};
+use platform_storage::{
+    migrator, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord,
+    DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
+    NewExternalTarget, NewTenant, NewUser, SettingsRepo, TenantRepo, UserRepo,
+};
+use sqlx::PgPool;
+
+async fn setup() -> Option<PgPool> {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .ok()?;
+    let pool = PgPool::connect(&url).await.ok()?;
+    migrator().run(&pool).await.ok()?;
+    Some(pool)
+}
+
+fn uid() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+#[tokio::test]
+async fn tenant_and_user_lifecycle() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let users = UserRepo::new(pool);
+
+    let tenant = tenants
+        .create(NewTenant::new(uid(), "acme"))
+        .await
+        .expect("create tenant");
+    assert!(tenants.get(&tenant.id).await.unwrap().is_some());
+
+    let user = users
+        .create(NewUser::new(
+            uid(),
+            &tenant.id,
+            "alice",
+            "argon2-hash",
+            Role::Admin,
+        ))
+        .await
+        .expect("create user");
+    assert_eq!(user.role, Role::Admin);
+
+    let found = users
+        .get_by_username(&tenant.id, "alice")
+        .await
+        .unwrap()
+        .expect("user exists");
+    assert_eq!(found.id, user.id);
+    assert_eq!(users.list_by_tenant(&tenant.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn username_unique_per_tenant_not_globally() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let users = UserRepo::new(pool);
+
+    let t1 = tenants.create(NewTenant::new(uid(), "t1")).await.unwrap();
+    let t2 = tenants.create(NewTenant::new(uid(), "t2")).await.unwrap();
+
+    // Same username in two tenants is allowed.
+    users
+        .create(NewUser::new(uid(), &t1.id, "bob", "h", Role::Viewer))
+        .await
+        .unwrap();
+    users
+        .create(NewUser::new(uid(), &t2.id, "bob", "h", Role::Viewer))
+        .await
+        .unwrap();
+
+    // Duplicate within one tenant is rejected.
+    let dup = users
+        .create(NewUser::new(uid(), &t1.id, "bob", "h", Role::Viewer))
+        .await;
+    assert!(matches!(dup, Err(PlatformError::DatabaseError(_))));
+}
+
+#[tokio::test]
+async fn datasource_crud_filter_and_status() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "ds-tenant"))
+        .await
+        .unwrap();
+    let repo = DataSourceRepo::new(pool);
+    let id = uid();
+
+    let ds = DataSourceRecord {
+        id: id.clone(),
+        tenant_id: tenant.id.clone(),
+        name: "analytics".into(),
+        db_type: DatabaseType::Postgres,
+        host: Some("pg.internal".into()),
+        port: Some(5432),
+        database: Some("analytics".into()),
+        username: Some("readonly".into()),
+        credential_ref: serde_json::json!({ "type": "env", "var": "PG_PASSWORD" }),
+        pool_config: serde_json::json!({ "max_connections": 10 }),
+        readonly: true,
+        allowed_schemas: vec!["public".into()],
+        status: DataSourceStatus::Enabled,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    };
+    repo.save(&ds).await.unwrap();
+
+    let fetched = repo.get(&id).await.unwrap().expect("exists");
+    assert_eq!(fetched.db_type, DatabaseType::Postgres);
+    assert_eq!(fetched.allowed_schemas, vec!["public".to_string()]);
+
+    let keyword = DataSourceFilter {
+        keyword: Some("analyt".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        repo.list_by_tenant(&tenant.id, &keyword)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    assert!(repo
+        .set_status(&id, DataSourceStatus::Disabled)
+        .await
+        .unwrap());
+    assert_eq!(
+        repo.get(&id).await.unwrap().unwrap().status,
+        DataSourceStatus::Disabled
+    );
+
+    assert!(repo.delete(&id).await.unwrap());
+    assert!(repo.get(&id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn audit_record_and_paginated_query() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "audit-tenant"))
+        .await
+        .unwrap();
+    let repo = AuditRepo::new(pool);
+
+    for i in 0..3 {
+        repo.record(
+            &NewAuditLog::new(&tenant.id, "list_tables", "ok")
+                .with_datasource("ds-a")
+                .with_result(i, 5),
+        )
+        .await
+        .unwrap();
+    }
+
+    let mut q = AuditQuery::for_tenant(&tenant.id);
+    q.limit = 2;
+    let page = repo.query(&q).await.unwrap();
+    assert_eq!(page.total, 3);
+    assert_eq!(page.items.len(), 2);
+
+    let mut filtered = AuditQuery::for_tenant(&tenant.id);
+    filtered.tool_name = Some("nope".into());
+    let none = repo.query(&filtered).await.unwrap();
+    assert_eq!(none.total, 0);
+}
+
+#[tokio::test]
+async fn api_key_create_verify_revoke() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "key-tenant"))
+        .await
+        .unwrap();
+    let repo = ApiKeyRepo::new(pool);
+
+    let created = repo
+        .create(NewApiKey {
+            tenant_id: tenant.id.clone(),
+            name: "ci".into(),
+            role: Role::Operator,
+            datasource_ids: vec!["ds-a".into()],
+        })
+        .await
+        .unwrap();
+
+    let verified = repo
+        .verify(&created.raw_key)
+        .await
+        .unwrap()
+        .expect("valid key");
+    assert_eq!(verified.id, created.key.id);
+    assert_eq!(verified.role, Role::Operator);
+
+    assert!(repo.verify("pk_not_a_real_key").await.unwrap().is_none());
+    assert!(repo.revoke(&created.key.id).await.unwrap());
+    assert!(repo.verify(&created.raw_key).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn settings_whitelist_enforced() {
+    let Some(pool) = setup().await else { return };
+    let repo = SettingsRepo::new(pool);
+    let tenant_id = uid();
+
+    repo.set(&tenant_id, "rate_limit.global_qps", &serde_json::json!(200))
+        .await
+        .unwrap();
+    assert_eq!(
+        repo.get(&tenant_id, "rate_limit.global_qps").await.unwrap(),
+        Some(serde_json::json!(200))
+    );
+
+    let rejected = repo
+        .set(&tenant_id, "not.a.key", &serde_json::json!(1))
+        .await;
+    assert!(matches!(rejected, Err(PlatformError::Config(_))));
+
+    let all = repo.get_all(&tenant_id).await.unwrap();
+    assert!(all.contains_key("rate_limit.global_qps"));
+}
+
+#[tokio::test]
+async fn external_target_crud() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "fed-tenant"))
+        .await
+        .unwrap();
+    let repo = ExternalTargetRepo::new(pool);
+    let id = uid();
+
+    repo.save(&NewExternalTarget {
+        id: id.clone(),
+        tenant_id: tenant.id.clone(),
+        name: "remote".into(),
+        url: "https://remote.example/mcp".into(),
+        transport: ExternalTransport::Http,
+        auth_ref: None,
+        enabled: true,
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(repo.list_by_tenant(&tenant.id).await.unwrap().len(), 1);
+    assert!(repo
+        .list_enabled()
+        .await
+        .unwrap()
+        .iter()
+        .any(|t| t.id == id));
+    assert!(repo.delete(&id).await.unwrap());
+    assert!(repo.get(&id).await.unwrap().is_none());
+}

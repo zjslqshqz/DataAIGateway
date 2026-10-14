@@ -1,0 +1,109 @@
+//! platform-storage — platform metadata persistence.
+//!
+//! Owns the platform's own PostgreSQL schema and the repositories that every
+//! other backend crate reads it through:
+//!
+//! * **BE-09** — [`TenantRepo`], [`UserRepo`], [`DataSourceRepo`], [`AuditRepo`],
+//!   [`ApiKeyRepo`]
+//! * **BE-15** — [`SettingsRepo`]
+//! * **BE-16** — [`ExternalTargetRepo`]
+//!
+//! All repositories return [`platform_core::PlatformError`] and are cheap to
+//! clone (each wraps a `sqlx::PgPool` handle, itself a reference-counted
+//! handle). Construct them either directly with `XxxRepo::new(pool)` or through
+//! the [`Storage`] facade.
+//!
+//! Lookups return `Option` (`None` = not found) so callers can map to a 404;
+//! mutations that target a row return `bool` (`false` = no row matched).
+
+pub mod api_key;
+pub mod audit;
+pub mod datasource;
+pub mod external_target;
+pub mod page;
+pub mod settings;
+pub mod tenant;
+pub mod user;
+
+use platform_core::PlatformError;
+use sqlx::PgPool;
+
+pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
+pub use audit::{AuditLog, AuditQuery, AuditRepo, NewAuditLog};
+pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo};
+pub use external_target::{
+    ExternalTarget, ExternalTargetRepo, ExternalTransport, NewExternalTarget,
+};
+pub use page::Page;
+pub use settings::{is_managed_key, SettingsRepo, MANAGED_KEYS};
+pub use tenant::{NewTenant, Tenant, TenantRepo};
+pub use user::{NewUser, User, UserRepo};
+
+/// Embedded migrations (`migrations/001..004`). Run once at startup (BE-17) or
+/// from tests: `platform_storage::migrator().run(&pool).await?`.
+pub fn migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate!("./migrations")
+}
+
+/// Facade over the platform metadata database, exposing each repository.
+///
+/// ```no_run
+/// # async fn demo(pool: sqlx::PgPool) -> Result<(), platform_core::PlatformError> {
+/// let storage = platform_storage::Storage::new(pool);
+/// storage.migrate().await?;
+/// let tenants = storage.tenants().list().await?;
+/// # let _ = tenants;
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone)]
+pub struct Storage {
+    pool: PgPool,
+}
+
+impl Storage {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// The underlying pool (e.g. to hand to a repo not covered by the facade).
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    pub fn tenants(&self) -> TenantRepo {
+        TenantRepo::new(self.pool.clone())
+    }
+
+    pub fn users(&self) -> UserRepo {
+        UserRepo::new(self.pool.clone())
+    }
+
+    pub fn datasources(&self) -> DataSourceRepo {
+        DataSourceRepo::new(self.pool.clone())
+    }
+
+    pub fn audit(&self) -> AuditRepo {
+        AuditRepo::new(self.pool.clone())
+    }
+
+    pub fn api_keys(&self) -> ApiKeyRepo {
+        ApiKeyRepo::new(self.pool.clone())
+    }
+
+    pub fn settings(&self) -> SettingsRepo {
+        SettingsRepo::new(self.pool.clone())
+    }
+
+    pub fn external_targets(&self) -> ExternalTargetRepo {
+        ExternalTargetRepo::new(self.pool.clone())
+    }
+
+    /// Apply all pending migrations.
+    pub async fn migrate(&self) -> Result<(), PlatformError> {
+        migrator()
+            .run(&self.pool)
+            .await
+            .map_err(|e| PlatformError::Internal(format!("migration failed: {e}")))
+    }
+}

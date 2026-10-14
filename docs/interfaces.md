@@ -1,0 +1,179 @@
+# 冻结接口约定 v1（跨 crate / 前后端共同遵守）
+
+> 由「根据开发文件进行开发」维护。任何一方要改动，先在群里提出并在此更新。
+> 规格书：`docs/dev-spec-v1.1.md`；契约库：`backend/crates/platform-core`（已冻结）。
+
+## 1. HTTP 统一响应 envelope
+
+- 成功：HTTP 200
+  ```json
+  { "code": 0, "data": <any>, "message": "ok" }
+  ```
+- 失败：HTTP `<status>`（由 `PlatformError::http_status()` 决定）
+  ```json
+  { "code": <status>, "data": null, "message": "<PlatformError 的 Display>" }
+  ```
+  即 `code = PlatformError::api_code()`，非 0 代表业务错误。前端 `request.ts` 只在 `code === 0` 时返回 `data`，否则 `message.error(message)`；HTTP 401 清 token 跳登录，403 提示无权限。
+
+## 2. 分页约定（BE-10 / 所有列表端点）
+
+- 请求 query：`page`（1 基，默认 1）、`page_size`（默认 20，上限 100），再加上各端点自己的筛选参数。
+  - `GET /api/v1/datasources?type=&status=&keyword=`
+  - `GET /api/v1/audit/logs?page=&page_size=&from=&to=&tool=&status=`
+- 响应 `data` 形状统一为：
+  ```json
+  { "items": [ ... ], "total": 123, "page": 1, "page_size": 20 }
+  ```
+  前端 `PageResult<T> = { items: T[]; total: number; page: number; page_size: number }`。
+
+**分层约定（2026-10-14 冻结）**：
+- **存储层（platform-storage）** 只用 `limit`/`offset` + `Page<T> { items, total }`（贴近 SQL，已按此实现，不要再改）。
+- **HTTP 层（platform-admin）** 暴露 `page`/`page_size`，自行换算 `limit = page_size`、`offset = (page-1)*page_size`，并在响应里补 `page`/`page_size`。
+- 即：`DataSourceFilter`/`AuditQuery` 用 `limit/offset`；envelope 用 `{items,total,page,page_size}`。
+
+## 3. 导出
+
+- `GET /api/v1/audit/logs/export`：返回 `Content-Type: text/csv`，`Content-Disposition: attachment`，**不是** envelope；前端用 `responseType:'blob'` 下载。
+
+## 4. 登录
+
+- `POST /api/v1/auth/login` 请求 `{ "username": "...", "password": "..." }`
+- 成功 `data`：
+  ```json
+  { "token": "<JWT>", "role": "admin|operator|viewer", "tenant_id": "<id>", "expires_at": 1710000000 }
+  ```
+  `expires_at` 为 Unix 秒。
+
+## 5. 端点归属
+
+- `GET /api/v1/health` 归 **BE-17（platform-server 组装时挂载）**，BE-10 不重复注册。契约：`{"code":0,"data":{"status":"ok"}}`。
+
+## 5.1 settings 未知 key
+
+- `SettingsRepo::set` 对非白名单 key 返回 `Err(PlatformError::Config)`。
+- **admin 必须先用 `is_managed_key` / `MANAGED_KEYS` 校验**，非法 key 直接返回 **HTTP 400**；不要依赖把 `Config` 映射成 400（`PlatformError::Config` 默认 http_status 是 500）。
+- 当前 `MANAGED_KEYS` = `rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`（与 FE-12 写入的 key 一致）。
+
+## 5.2 `GET /api/v1/auth/userinfo`（BE-10 补充端点，2026-10-14 冻结）
+
+规格书 §BE-10 路由表未列出，但 SPA 基于 token 会话，刷新页面需要重新取用户信息，故增设：
+
+- `GET /api/v1/auth/userinfo` → `data`: `{ "username": "...", "role": "admin|operator|viewer", "tenant_id": "...", "datasource_ids": ["..."] }`
+- 认证同其它端点（Bearer JWT）；数据来自 `TenantContext`。
+
+## 6. 运行端口
+
+- `3000` 管理 API（`/api/v1/*`，platform-admin 挂载）
+- `3001` MCP Streamable HTTP（rust-mcp-sdk 内置服务器）
+- `127.0.0.1:15020` Prometheus `/metrics`，指标前缀 `platform_`
+
+## 6.1 MCP 协议版本限制（2026-10-14 实测，重要）
+
+`rust-mcp-sdk` 2.0 实际**只支持草稿协议 `2026-07-28`（SEP-2575）**，实测：
+- 协议版本 `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25` → `400 -32022 Unsupported protocol version`，`supported` 只有 `["2026-07-28"]`。
+- 该版本**没有 `initialize`**：用 `initialize` 会得到 `404 -32601 No handler is implemented for custom requests`；握手方法是 **`server/discover`**（返回 `capabilities` + `serverInfo` + `supportedVersions`）。
+- 每个请求必须带 `Mcp-Method: <method>` 头，且 `params._meta` 必须含 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities`，否则 `400 -32602`。
+
+**影响**：主流 MCP 客户端（Claude / Cursor 等，使用 2025-06-18）会被判为不支持版本而拒连。若需兼容线上客户端，需要换用支持稳定版协议的 SDK 版本，或改为自研 JSON-RPC 端点。
+（`platform-server/tests/mcp_transport.rs` 以 `server/discover` 作为握手用例覆盖此行为。）
+
+**决策（2026-10-14，已确认）**：**不兼容旧版客户端**。保持 `2026-07-28` + `server/discover`，不做协议降级/多版本协商。后续若要接入线上 MCP 客户端，再单独评估 SDK 版本替换。
+
+## 7. 环境变量覆盖（BE-17 `main.rs`，2026-10-14 冻结）
+
+`config/default.yaml` 保持"本地 `cargo run -f config/default.yaml` 直接可启"不变（`database.url` 为 localhost）。
+BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖（不动冻结的 platform-core）：
+
+| 环境变量 | 覆盖字段 | 说明 |
+|---|---|---|
+| `DATABASE_URL` | `database.url` | 容器内指向 `db:5432` |
+| `PLATFORM_STATS_ADDR` | `stats.addr` | 容器内设为 `0.0.0.0:15020`，否则只监听容器回环，host 端口映射抓不到 |
+| `PLATFORM_SERVER_ADDR` | `server.addr` | 可选 |
+| `PLATFORM_MCP_HTTP_ADDR` | `mcp.http_addr` | 可选 |
+
+`PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
+未设置的环境变量不改变配置；覆盖后仍要跑一次 `validate()`。
+
+## 8. platform-datasource / platform-mcp-server 契约（v1，2026-10-14 冻结）
+
+> 由「根据开发文件进行开发」实现，gateway / admin / server 按此调用。**不要**在别的 crate 里重复实现。
+
+### 8.1 platform-datasource
+
+```rust
+// 凭证引用（serde tag = "type"，小写）
+pub enum CredentialRef { Env{var}, Vault{path,key}, K8s{namespace,name,key}, Inline{value} }
+pub fn parse_credential_ref(v: &serde_json::Value) -> Result<CredentialRef, PlatformError>;
+
+#[async_trait] pub trait CredentialResolver: Send + Sync {
+    async fn resolve(&self, r: &CredentialRef) -> Result<secret::SecretString, PlatformError>;
+}
+pub struct EnvResolver;                                     // Env 可用；Inline 一律拒绝
+pub struct VaultResolver;   pub fn new(addr, token) -> Self; // Vault KV（v1/v2 自动识别）
+pub struct K8sSecretResolver; pub async fn try_default() -> Result<Self, PlatformError>;
+pub struct CompositeResolver; pub fn new(env: EnvResolver, vault: Option<VaultResolver>, k8s: Option<K8sSecretResolver>, allow_inline: bool) -> Self;
+
+pub struct PoolConfig { pub max_connections: u32, pub acquire_timeout_secs: u64 }
+pub struct DataSourceSpec {
+    pub id: String, pub name: String, pub db_type: DatabaseType,
+    pub host: Option<String>, pub port: Option<u16>, pub database: Option<String>,
+    pub username: Option<String>, pub credential_ref: CredentialRef,
+    pub pool: PoolConfig, pub readonly: bool, pub allowed_schemas: Vec<String>,
+    pub statement_timeout_secs: u64,
+}
+
+#[async_trait] pub trait DatabaseAdapter: Send + Sync {
+    fn db_type(&self) -> DatabaseType;
+    async fn ping(&self) -> Result<(), PlatformError>;
+    async fn list_schemas(&self) -> Result<Vec<String>, PlatformError>;
+    async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError>;
+    async fn describe_table(&self, schema: Option<&str>, table: &str) -> Result<TableSchema, PlatformError>;
+    async fn execute_readonly(&self, sql: &str, limit: usize) -> Result<QueryResult, PlatformError>;
+    async fn sample_data(&self, schema: Option<&str>, table: &str, limit: usize) -> Result<QueryResult, PlatformError>;
+    async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError>;
+}
+
+pub struct DataSourceHandle;  // Clone
+impl DataSourceHandle {
+    pub fn id(&self) -> &str;
+    pub fn db_type(&self) -> DatabaseType;
+    pub fn readonly(&self) -> bool;
+    pub fn allowed_schemas(&self) -> &[String];
+    pub fn adapter(&self) -> Arc<dyn DatabaseAdapter>;
+}
+
+pub struct DataSourceRegistry; // Clone，DashMap 内部
+impl DataSourceRegistry {
+    pub fn new() -> Self;
+    pub fn register(&self, handle: DataSourceHandle);
+    pub fn get(&self, id: &str) -> Option<DataSourceHandle>;
+    pub fn remove(&self, id: &str) -> Option<DataSourceHandle>;
+    pub fn contains(&self, id: &str) -> bool;
+    pub fn ids(&self) -> Vec<String>;
+    pub fn len(&self) -> usize;
+    pub async fn health_check(&self, id: &str) -> Result<HealthReport, PlatformError>;
+    pub async fn health_check_all(&self) -> Vec<(String, HealthReport)>;
+    pub async fn register_from_spec(&self, spec: &DataSourceSpec, resolver: &dyn CredentialResolver) -> Result<DataSourceHandle, PlatformError>;
+}
+```
+
+### 8.2 platform-mcp-server
+
+```rust
+pub struct Limits { pub max_rows: usize, pub max_bytes: usize, pub timeout_secs: u64 }
+
+/// 只读 SQL 守卫：单语句 + AST 白名单（仅 Query/Explain/Show），递归检查 CTE/子查询。
+pub fn guard_sql(db: DatabaseType, sql: &str) -> Result<(), PlatformError>;
+
+pub struct ToolSpec { pub name: String, pub description: String, pub input_schema: serde_json::Value }
+
+pub struct DatabaseTools;
+impl DatabaseTools {
+    pub fn new(registry: Arc<DataSourceRegistry>, limits: Limits) -> Self;
+    /// 只列出 ctx 有权访问的数据源的工具；工具名 = `<datasource_id>_<base>`（六种 base 见 §BE-04）。
+    pub fn list(&self, ctx: &TenantContext) -> Vec<ToolSpec>;
+    pub async fn call(&self, ctx: &TenantContext, tool_name: &str, args: &serde_json::Value) -> Result<serde_json::Value, PlatformError>;
+}
+```
+
+六个 base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。

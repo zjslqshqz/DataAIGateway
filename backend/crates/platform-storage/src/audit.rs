@@ -1,0 +1,183 @@
+//! `audit_logs` table: append a call record, query with filters + pagination (BE-09).
+
+use chrono::{DateTime, Utc};
+use platform_core::PlatformError;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Postgres, QueryBuilder};
+
+use crate::page::Page;
+
+/// A recorded MCP tool call.
+#[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
+pub struct AuditLog {
+    pub id: i64,
+    pub tenant_id: String,
+    pub user_id: Option<String>,
+    pub tool_name: String,
+    pub datasource_id: Option<String>,
+    pub params: Option<serde_json::Value>,
+    pub result_rows: Option<i32>,
+    pub duration_ms: Option<i64>,
+    /// Free-form outcome label, e.g. `ok` / `error` / `denied`.
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Payload for [`AuditRepo::record`].
+#[derive(Debug, Clone)]
+pub struct NewAuditLog {
+    pub tenant_id: String,
+    pub user_id: Option<String>,
+    pub tool_name: String,
+    pub datasource_id: Option<String>,
+    pub params: Option<serde_json::Value>,
+    pub result_rows: Option<i32>,
+    pub duration_ms: Option<i64>,
+    pub status: String,
+}
+
+impl NewAuditLog {
+    pub fn new(
+        tenant_id: impl Into<String>,
+        tool_name: impl Into<String>,
+        status: impl Into<String>,
+    ) -> Self {
+        Self {
+            tenant_id: tenant_id.into(),
+            user_id: None,
+            tool_name: tool_name.into(),
+            datasource_id: None,
+            params: None,
+            result_rows: None,
+            duration_ms: None,
+            status: status.into(),
+        }
+    }
+
+    pub fn with_user(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+
+    pub fn with_datasource(mut self, datasource_id: impl Into<String>) -> Self {
+        self.datasource_id = Some(datasource_id.into());
+        self
+    }
+
+    pub fn with_params(mut self, params: serde_json::Value) -> Self {
+        self.params = Some(params);
+        self
+    }
+
+    pub fn with_result(mut self, rows: usize, duration_ms: u64) -> Self {
+        self.result_rows = Some(rows as i32);
+        self.duration_ms = Some(duration_ms as i64);
+        self
+    }
+}
+
+/// Filter + pagination for [`AuditRepo::query`]. `tenant_id` is mandatory so a
+/// query can never leak another tenant's logs.
+#[derive(Debug, Clone)]
+pub struct AuditQuery {
+    pub tenant_id: String,
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    pub tool_name: Option<String>,
+    pub status: Option<String>,
+    pub datasource_id: Option<String>,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+impl AuditQuery {
+    pub fn for_tenant(tenant_id: impl Into<String>) -> Self {
+        Self {
+            tenant_id: tenant_id.into(),
+            from: None,
+            to: None,
+            tool_name: None,
+            status: None,
+            datasource_id: None,
+            limit: 50,
+            offset: 0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AuditRepo {
+    pool: PgPool,
+}
+
+impl AuditRepo {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Append one audit record; returns the generated `id`.
+    pub async fn record(&self, entry: &NewAuditLog) -> Result<i64, PlatformError> {
+        let id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO audit_logs \
+             (tenant_id, user_id, tool_name, datasource_id, params, result_rows, duration_ms, status) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+        )
+        .bind(&entry.tenant_id)
+        .bind(&entry.user_id)
+        .bind(&entry.tool_name)
+        .bind(&entry.datasource_id)
+        .bind(&entry.params)
+        .bind(entry.result_rows)
+        .bind(entry.duration_ms)
+        .bind(&entry.status)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Filtered, paginated query. Newest first, plus the total matching count.
+    pub async fn query(&self, filter: &AuditQuery) -> Result<Page<AuditLog>, PlatformError> {
+        let mut count_qb = QueryBuilder::<Postgres>::new(
+            "SELECT COUNT(*)::BIGINT FROM audit_logs WHERE tenant_id = ",
+        );
+        count_qb.push_bind(&filter.tenant_id);
+        push_filters(&mut count_qb, filter);
+        let total: i64 = count_qb.build_query_scalar().fetch_one(&self.pool).await?;
+
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
+             duration_ms, status, created_at FROM audit_logs WHERE tenant_id = ",
+        );
+        qb.push_bind(&filter.tenant_id);
+        push_filters(&mut qb, filter);
+        qb.push(" ORDER BY created_at DESC, id DESC LIMIT ")
+            .push_bind(filter.limit)
+            .push(" OFFSET ")
+            .push_bind(filter.offset);
+
+        let items = qb
+            .build_query_as::<AuditLog>()
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(Page::new(items, total))
+    }
+}
+
+/// Appends the optional WHERE clauses shared by the count and page queries.
+fn push_filters(qb: &mut QueryBuilder<Postgres>, filter: &AuditQuery) {
+    if let Some(from) = filter.from {
+        qb.push(" AND created_at >= ").push_bind(from);
+    }
+    if let Some(to) = filter.to {
+        qb.push(" AND created_at <= ").push_bind(to);
+    }
+    if let Some(tool) = &filter.tool_name {
+        qb.push(" AND tool_name = ").push_bind(tool);
+    }
+    if let Some(status) = &filter.status {
+        qb.push(" AND status = ").push_bind(status);
+    }
+    if let Some(ds) = &filter.datasource_id {
+        qb.push(" AND datasource_id = ").push_bind(ds);
+    }
+}

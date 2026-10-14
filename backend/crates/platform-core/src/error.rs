@@ -1,0 +1,83 @@
+//! Unified error type shared by every crate in the platform.
+
+use thiserror::Error;
+
+/// Errors surfaced across the platform.
+///
+/// `Display` output always carries enough context to be logged verbatim
+/// (resource identifiers, offending SQL, etc.).
+#[derive(Debug, Error)]
+pub enum PlatformError {
+    #[error("data source not found: {0}")]
+    DataSourceNotFound(String),
+
+    #[error("credential not found: {0}")]
+    CredentialNotFound(String),
+
+    #[error("SQL rejected by read-only guard: {0}")]
+    SqlRejected(String),
+
+    #[error("SQL parse error: {0}")]
+    SqlParseError(String),
+
+    #[error("tool not found: {0}")]
+    ToolNotFound(String),
+
+    #[error("unauthorized")]
+    Unauthorized,
+
+    #[error("forbidden")]
+    Forbidden,
+
+    #[error("invalid configuration: {0}")]
+    Config(String),
+
+    #[error("database error: {0}")]
+    DatabaseError(#[from] sqlx::Error),
+
+    #[error("{0}")]
+    Internal(String),
+}
+
+impl PlatformError {
+    /// HTTP status code that best represents this error for the admin API.
+    pub fn http_status(&self) -> u16 {
+        match self {
+            PlatformError::Unauthorized => 401,
+            PlatformError::Forbidden => 403,
+            PlatformError::DataSourceNotFound(_)
+            | PlatformError::CredentialNotFound(_)
+            | PlatformError::ToolNotFound(_) => 404,
+            PlatformError::SqlRejected(_) | PlatformError::SqlParseError(_) => 400,
+            PlatformError::Config(_) => 500,
+            PlatformError::DatabaseError(_) | PlatformError::Internal(_) => 500,
+        }
+    }
+
+    /// Machine-readable error code used by the `{ code, data, message }` API envelope.
+    /// `0` is reserved for success, so every error uses a non-zero code.
+    pub fn api_code(&self) -> i64 {
+        self.http_status() as i64
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_carries_context() {
+        let e = PlatformError::DataSourceNotFound("prod-pg".into());
+        assert!(e.to_string().contains("prod-pg"));
+        let e = PlatformError::SqlRejected("INSERT is not allowed".into());
+        assert!(e.to_string().contains("INSERT"));
+    }
+
+    #[test]
+    fn http_status_mapping() {
+        assert_eq!(PlatformError::Unauthorized.http_status(), 401);
+        assert_eq!(PlatformError::Forbidden.http_status(), 403);
+        assert_eq!(PlatformError::ToolNotFound("x".into()).http_status(), 404);
+        assert_eq!(PlatformError::SqlParseError("x".into()).http_status(), 400);
+    }
+}

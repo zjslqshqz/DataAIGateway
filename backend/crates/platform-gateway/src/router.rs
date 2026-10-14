@@ -1,0 +1,518 @@
+//! Tool-name resolution and routing (BE-07), plus the federation seam (BE-16).
+//!
+//! In a multi-target deployment every advertised tool is prefixed with its
+//! target name: `<target>_<tool>` (e.g. `prod-postgres_list_tables`). Tool
+//! names themselves contain underscores, so resolution matches against the set
+//! of *known* target names rather than naively splitting on `_`.
+//!
+//! [`McpRouter`] merges one or more [`ToolBackend`]s (data sources, external MCP
+//! federation, …) and exposes the two entry points the admin API (BE-10) and the
+//! MCP handler call:
+//! * [`McpRouter::list_tools`] — the merged tool list visible to a caller.
+//! * [`McpRouter::dispatch`] — resolve, authorize and invoke one tool.
+//!
+//! The visible target set is derived **live** from the backends, so data sources
+//! registered after startup are routed without rebuilding the router.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use platform_core::{PlatformError, TenantContext};
+
+use crate::error::GatewayError;
+
+/// One MCP tool as advertised to clients. The admin DTO (`ToolDescriptorDto`)
+/// mirrors these three fields 1:1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolDescriptor {
+    /// Tool name — bare (`list_tables`) for a single target, qualified
+    /// (`prod-pg_list_tables`) when the platform exposes several targets.
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the tool arguments.
+    pub input_schema: Value,
+}
+
+impl ToolDescriptor {
+    pub fn new(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        input_schema: Value,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description: description.into(),
+            input_schema,
+        }
+    }
+}
+
+/// A tool name split into its optional target prefix and the bare tool name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualifiedTool {
+    /// Target prefix (data source id or external MCP target name). `None` means
+    /// a bare tool name, which is only valid in single-target mode.
+    pub target: Option<String>,
+    /// The bare MCP tool name, e.g. `list_tables`.
+    pub tool: String,
+}
+
+impl QualifiedTool {
+    /// Re-render the qualified name.
+    pub fn as_string(&self) -> String {
+        match &self.target {
+            Some(t) => qualify_tool_name(t, &self.tool),
+            None => self.tool.clone(),
+        }
+    }
+}
+
+/// Format a prefixed tool name: `<target>_<tool>`.
+pub fn qualify_tool_name(target: &str, tool: &str) -> String {
+    format!("{target}_{tool}")
+}
+
+/// Resolve `name` against a set of known target names.
+///
+/// The longest matching target prefix wins (so `prod-pg` beats `prod`). If no
+/// target prefix matches, the whole string is treated as a bare tool name and
+/// `target` is `None`.
+pub fn resolve_tool_name(name: &str, targets: &[String]) -> QualifiedTool {
+    let mut best: Option<&String> = None;
+    for t in targets {
+        let is_prefix = name.len() > t.len()
+            && name.starts_with(t.as_str())
+            && name.as_bytes()[t.len()] == b'_';
+        if is_prefix && best.is_none_or(|b| t.len() > b.len()) {
+            best = Some(t);
+        }
+    }
+    match best {
+        Some(t) => QualifiedTool {
+            target: Some(t.clone()),
+            tool: name[t.len() + 1..].to_string(),
+        },
+        None => QualifiedTool {
+            target: None,
+            tool: name.to_string(),
+        },
+    }
+}
+
+/// The executor behind [`McpRouter`]: lists tools and invokes them for a caller.
+///
+/// Implemented by [`crate::datasource_backend::DatasourceToolBackend`] (data
+/// sources, BE-04) and [`crate::federation::FederationBackend`] (external MCP,
+/// BE-16). Kept as a trait so the router stays free of the concrete registries.
+#[async_trait]
+pub trait ToolBackend: Send + Sync {
+    /// Target names this backend currently exposes (data source ids / external
+    /// target names). Read live so newly registered targets route without a
+    /// rebuild. Defaults to none.
+    fn targets(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Tool descriptors visible to `ctx`. Names are already qualified for their
+    /// target and the list is scoped to what the caller may access.
+    fn list_tools(&self, ctx: &TenantContext) -> Vec<ToolDescriptor>;
+
+    /// Invoke `tool_name` — the *advertised* (qualified) name from
+    /// [`ToolBackend::list_tools`] — with `args` for `ctx`.
+    async fn call(
+        &self,
+        ctx: &TenantContext,
+        tool_name: &str,
+        args: Value,
+    ) -> Result<Value, GatewayError>;
+}
+
+/// Routes tool listings and calls across one or more [`ToolBackend`]s, enforcing
+/// tenant authorization.
+///
+/// Holds explicitly declared target names (rarely needed) plus the backends. The
+/// effective target set and tool list are the union across backends. Cheap to
+/// clone so it can live in shared application state.
+#[derive(Clone, Default)]
+pub struct McpRouter {
+    declared_targets: Vec<String>,
+    backends: Vec<Arc<dyn ToolBackend>>,
+}
+
+impl std::fmt::Debug for McpRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpRouter")
+            .field("declared_targets", &self.declared_targets)
+            .field("backends", &self.backends.len())
+            .finish()
+    }
+}
+
+impl McpRouter {
+    /// Build a router with no backends yet. Duplicates are dropped.
+    pub fn new(declared_targets: Vec<String>) -> Self {
+        Self {
+            declared_targets: normalize(declared_targets),
+            backends: Vec::new(),
+        }
+    }
+
+    /// Build a router with a single backend attached. `declared_targets` are
+    /// extra targets known up front; backend targets are unioned in live.
+    pub fn with_backend(declared_targets: Vec<String>, backend: Arc<dyn ToolBackend>) -> Self {
+        Self {
+            declared_targets: normalize(declared_targets),
+            backends: vec![backend],
+        }
+    }
+
+    /// Append a backend (e.g. add federation to the data-source backend).
+    pub fn add_backend(&mut self, backend: Arc<dyn ToolBackend>) {
+        self.backends.push(backend);
+    }
+
+    /// Replace all backends with a single one.
+    pub fn set_backend(&mut self, backend: Arc<dyn ToolBackend>) {
+        self.backends = vec![backend];
+    }
+
+    /// Number of attached backends.
+    pub fn backend_count(&self) -> usize {
+        self.backends.len()
+    }
+
+    /// Whether any backend is attached.
+    pub fn has_backend(&self) -> bool {
+        !self.backends.is_empty()
+    }
+
+    /// The effective target set: declared targets ∪ every backend's live targets.
+    pub fn targets(&self) -> Vec<String> {
+        let mut all = self.declared_targets.clone();
+        for backend in &self.backends {
+            all.extend(backend.targets());
+        }
+        normalize(all)
+    }
+
+    /// `true` when at most one target is currently exposed (bare tool names).
+    pub fn is_single_target(&self) -> bool {
+        self.targets().len() <= 1
+    }
+
+    /// Resolve a raw tool name to its target + bare tool.
+    pub fn resolve(&self, tool_name: &str) -> QualifiedTool {
+        resolve_tool_name(tool_name, &self.targets())
+    }
+
+    /// Resolve and authorize a tool call for `ctx`.
+    ///
+    /// A call is rejected with [`GatewayError::Forbidden`] when it targets a
+    /// target the caller cannot see. Bare names are always allowed — there is no
+    /// prefix to scope them.
+    pub fn authorize(
+        &self,
+        tool_name: &str,
+        ctx: &TenantContext,
+    ) -> Result<QualifiedTool, GatewayError> {
+        let qualified = self.resolve(tool_name);
+        if let Some(target) = &qualified.target {
+            if !ctx.allows_datasource(target) {
+                return Err(GatewayError::Forbidden);
+            }
+        }
+        Ok(qualified)
+    }
+
+    /// Merged tools visible to `ctx` across every backend.
+    pub fn list_tools(&self, ctx: &TenantContext) -> Vec<ToolDescriptor> {
+        self.backends
+            .iter()
+            .flat_map(|backend| backend.list_tools(ctx))
+            .collect()
+    }
+
+    /// Resolve, authorize and invoke a tool call, routing to the backend that
+    /// owns the target.
+    ///
+    /// A bare name is qualified against the sole target (single-target mode).
+    /// Errors: [`GatewayError::Forbidden`] when the caller cannot reach the
+    /// target; a `404 ToolNotFound` (wrapped) when a bare name is used with
+    /// several targets, no backend owns the target, or no backend is attached.
+    pub async fn dispatch(
+        &self,
+        name: &str,
+        args: Value,
+        ctx: &TenantContext,
+    ) -> Result<Value, GatewayError> {
+        if self.backends.is_empty() {
+            return Err(GatewayError::Platform(PlatformError::Internal(
+                "mcp router has no backend".into(),
+            )));
+        }
+        let qualified = self.authorize(name, ctx)?;
+
+        // The backends address tools by their advertised (qualified) name, so a
+        // bare name in single-target mode is rewritten before delegation.
+        let target = match qualified.target {
+            Some(target) => target,
+            None => match self.targets().as_slice() {
+                [only] => only.clone(),
+                _ => {
+                    return Err(GatewayError::Platform(PlatformError::ToolNotFound(
+                        name.to_string(),
+                    )))
+                }
+            },
+        };
+        let effective = qualify_tool_name(&target, &qualified.tool);
+
+        let backend = self
+            .backends
+            .iter()
+            .find(|backend| backend.targets().iter().any(|t| t == &target))
+            .ok_or_else(|| GatewayError::Platform(PlatformError::ToolNotFound(name.to_string())))?;
+
+        backend.call(ctx, &effective, args).await
+    }
+}
+
+fn normalize(mut targets: Vec<String>) -> Vec<String> {
+    targets.sort();
+    targets.dedup();
+    targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_core::Role;
+    use std::sync::Mutex;
+
+    fn targets() -> Vec<String> {
+        vec![
+            "prod-pg".into(),
+            "prod-pg-analytics".into(),
+            "mysql-main".into(),
+        ]
+    }
+
+    /// Backend reporting tools for given targets and recording the last call.
+    struct MockBackend {
+        targets: Vec<String>,
+        names: Vec<String>,
+        last_call: Mutex<Option<String>>,
+    }
+
+    #[async_trait]
+    impl ToolBackend for MockBackend {
+        fn targets(&self) -> Vec<String> {
+            self.targets.clone()
+        }
+        fn list_tools(&self, _ctx: &TenantContext) -> Vec<ToolDescriptor> {
+            self.names
+                .iter()
+                .map(|n| ToolDescriptor::new(n.clone(), "d", serde_json::json!({"type": "object"})))
+                .collect()
+        }
+        async fn call(
+            &self,
+            _ctx: &TenantContext,
+            tool_name: &str,
+            args: Value,
+        ) -> Result<Value, GatewayError> {
+            *self.last_call.lock().unwrap() = Some(tool_name.to_string());
+            Ok(serde_json::json!({ "tool": tool_name, "args": args }))
+        }
+    }
+
+    fn backend(targets: &[&str], names: &[&str]) -> Arc<MockBackend> {
+        Arc::new(MockBackend {
+            targets: targets.iter().map(|s| s.to_string()).collect(),
+            names: names.iter().map(|s| s.to_string()).collect(),
+            last_call: Mutex::new(None),
+        })
+    }
+
+    #[test]
+    fn qualify_formats_with_prefix() {
+        assert_eq!(
+            qualify_tool_name("prod-pg", "list_tables"),
+            "prod-pg_list_tables"
+        );
+    }
+
+    #[test]
+    fn resolves_prefixed_name() {
+        let q = resolve_tool_name("prod-pg_list_tables", &targets());
+        assert_eq!(q.target.as_deref(), Some("prod-pg"));
+        assert_eq!(q.tool, "list_tables");
+    }
+
+    #[test]
+    fn longest_target_prefix_wins() {
+        let q = resolve_tool_name("prod-pg-analytics_execute_query", &targets());
+        assert_eq!(q.target.as_deref(), Some("prod-pg-analytics"));
+        assert_eq!(q.tool, "execute_query");
+    }
+
+    #[test]
+    fn bare_name_has_no_target() {
+        let q = resolve_tool_name("list_tables", &targets());
+        assert_eq!(q.target, None);
+        assert_eq!(q.tool, "list_tables");
+    }
+
+    #[test]
+    fn underscore_in_tool_name_is_preserved() {
+        let q = resolve_tool_name("mysql-main_search_schema", &targets());
+        assert_eq!(q.target.as_deref(), Some("mysql-main"));
+        assert_eq!(q.tool, "search_schema");
+    }
+
+    #[test]
+    fn unknown_prefix_is_treated_as_bare() {
+        let q = resolve_tool_name("ghost_list_tables", &targets());
+        assert_eq!(q.target, None);
+        assert_eq!(q.tool, "ghost_list_tables");
+    }
+
+    #[test]
+    fn authorize_rejects_unauthorized_datasource() {
+        let router = McpRouter::new(targets());
+        let mut ctx = TenantContext::new("t1", Role::Viewer);
+        ctx.datasource_ids = vec!["mysql-main".into()];
+
+        assert!(router.authorize("mysql-main_list_tables", &ctx).is_ok());
+        assert!(matches!(
+            router.authorize("prod-pg_list_tables", &ctx),
+            Err(GatewayError::Forbidden)
+        ));
+    }
+
+    #[test]
+    fn authorize_allows_bare_and_admin() {
+        let router = McpRouter::new(targets());
+        let viewer = TenantContext::new("t1", Role::Viewer);
+        assert!(router.authorize("prod-pg_list_tables", &viewer).is_ok());
+        assert!(router.authorize("list_tables", &viewer).is_ok());
+    }
+
+    #[test]
+    fn list_tools_merges_backends() {
+        let mut router =
+            McpRouter::with_backend(vec![], backend(&["prod-pg"], &["prod-pg_list_tables"]));
+        router.add_backend(backend(&["ext"], &["ext_ds-a_echo"]));
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let mut names: Vec<String> = router
+            .list_tools(&ctx)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["ext_ds-a_echo", "prod-pg_list_tables"]);
+        assert_eq!(router.backend_count(), 2);
+    }
+
+    #[test]
+    fn targets_union_all_backends() {
+        let mut router =
+            McpRouter::with_backend(vec!["declared".to_string()], backend(&["prod-pg"], &[]));
+        router.add_backend(backend(&["ext"], &[]));
+        assert_eq!(router.targets(), vec!["declared", "ext", "prod-pg"]);
+    }
+
+    #[test]
+    fn list_tools_empty_without_backend() {
+        let router = McpRouter::new(targets());
+        assert!(router
+            .list_tools(&TenantContext::new("t1", Role::Viewer))
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn dispatch_routes_to_owning_backend() {
+        let ds = backend(&["prod-pg"], &["prod-pg_list_tables"]);
+        let ext = backend(&["ext"], &["ext_ds-a_echo"]);
+        let mut router = McpRouter::new(vec![]);
+        router.add_backend(ds.clone());
+        router.add_backend(ext.clone());
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        router
+            .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        router
+            .dispatch("ext_ds-a_echo", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            ds.last_call.lock().unwrap().as_deref(),
+            Some("prod-pg_list_tables")
+        );
+        assert_eq!(
+            ext.last_call.lock().unwrap().as_deref(),
+            Some("ext_ds-a_echo")
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_qualifies_bare_name_for_sole_target() {
+        let b = backend(&["only-pg"], &["only-pg_list_tables"]);
+        let router = McpRouter::with_backend(vec![], b.clone());
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        router
+            .dispatch("list_tables", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(
+            b.last_call.lock().unwrap().as_deref(),
+            Some("only-pg_list_tables")
+        );
+    }
+
+    #[tokio::test]
+    async fn dispatch_bare_name_ambiguous_with_many_targets() {
+        let router = McpRouter::with_backend(targets(), backend(&["a", "b"], &["list_tables"]));
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        assert!(matches!(
+            router
+                .dispatch("list_tables", serde_json::json!({}), &ctx)
+                .await,
+            Err(GatewayError::Platform(PlatformError::ToolNotFound(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_forbidden_for_unauthorized_target() {
+        let router = McpRouter::with_backend(
+            vec![],
+            backend(&["prod-pg", "mysql-main"], &["prod-pg_list_tables"]),
+        );
+        let mut ctx = TenantContext::new("t1", Role::Viewer);
+        ctx.datasource_ids = vec!["mysql-main".into()];
+        assert!(matches!(
+            router
+                .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+                .await,
+            Err(GatewayError::Forbidden)
+        ));
+    }
+
+    #[tokio::test]
+    async fn dispatch_without_backend_is_internal_error() {
+        let router = McpRouter::new(targets());
+        let ctx = TenantContext::new("t1", Role::Admin);
+        assert!(matches!(
+            router
+                .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+                .await,
+            Err(GatewayError::Platform(PlatformError::Internal(_)))
+        ));
+    }
+}

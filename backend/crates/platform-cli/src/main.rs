@@ -1,0 +1,276 @@
+//! platform-cli — data source & user provisioning and configuration management (BE-12).
+//!
+//! ```text
+//! platform-cli datasource add --id prod-pg --type postgres \
+//!   --host pg.internal --port 5432 --database analytics --username mcp_readonly \
+//!   --credential-ref '{"type":"env","var":"PROD_PG_PASSWORD"}'
+//! platform-cli datasource list
+//! platform-cli datasource test --id prod-pg
+//! platform-cli user add --username alice --password '...' --role admin
+//! platform-cli user list
+//! platform-cli config validate --file config.yaml
+//! ```
+//!
+//! The platform metadata database URL comes from `--database-url` or the
+//! `DATABASE_URL` environment variable.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use platform_core::{DatabaseType, Role};
+use platform_storage::Storage;
+use sqlx::postgres::PgPoolOptions;
+
+mod config_cmd;
+mod datasource;
+mod user;
+
+#[derive(Parser)]
+#[command(
+    name = "platform-cli",
+    version,
+    about = "DataAIGateway platform CLI — provision data sources & users, validate configuration"
+)]
+struct Cli {
+    /// Platform metadata database URL (PostgreSQL). Falls back to `DATABASE_URL`.
+    #[arg(long, env = "DATABASE_URL", global = true)]
+    database_url: Option<String>,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Manage registered data sources.
+    Datasource {
+        #[command(subcommand)]
+        cmd: DatasourceCmd,
+    },
+    /// Provision platform users.
+    User {
+        #[command(subcommand)]
+        cmd: UserCmd,
+    },
+    /// Configuration utilities.
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum DatasourceCmd {
+    /// Register (or update) a data source.
+    Add(Box<DatasourceAddArgs>),
+    /// List a tenant's data sources.
+    List(DatasourceListArgs),
+    /// Probe connectivity for a registered data source.
+    Test(DatasourceTestArgs),
+}
+
+#[derive(Args)]
+pub struct DatasourceAddArgs {
+    /// Data source id (primary key).
+    #[arg(long)]
+    pub id: String,
+    /// Engine type.
+    #[arg(long = "type", value_enum)]
+    pub db_type: DbTypeArg,
+    /// Display name (defaults to `--id`).
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub host: Option<String>,
+    #[arg(long)]
+    pub port: Option<i32>,
+    #[arg(long)]
+    pub database: Option<String>,
+    #[arg(long)]
+    pub username: Option<String>,
+    /// Credential reference as JSON, e.g. `{"type":"env","var":"PG_PASSWORD"}`.
+    #[arg(long)]
+    pub credential_ref: String,
+    /// Comma-separated allow-list of schemas (empty = all allowed).
+    #[arg(long, default_value = "")]
+    pub allowed_schemas: String,
+    /// Connection-pool configuration as JSON.
+    #[arg(long, default_value = "{}")]
+    pub pool_config: String,
+    /// Allow writes (default: read-only).
+    #[arg(long)]
+    pub allow_write: bool,
+    /// Owning tenant (created if missing).
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+}
+
+#[derive(Args)]
+pub struct DatasourceListArgs {
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+}
+
+#[derive(Args)]
+pub struct DatasourceTestArgs {
+    #[arg(long)]
+    pub id: String,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum DbTypeArg {
+    Postgres,
+    Mysql,
+    Sqlite,
+}
+
+impl From<DbTypeArg> for DatabaseType {
+    fn from(value: DbTypeArg) -> Self {
+        match value {
+            DbTypeArg::Postgres => DatabaseType::Postgres,
+            DbTypeArg::Mysql => DatabaseType::Mysql,
+            DbTypeArg::Sqlite => DatabaseType::Sqlite,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum UserCmd {
+    /// Create a user (password is hashed with Argon2id before storage).
+    Add(UserAddArgs),
+    /// List a tenant's users.
+    List(UserListArgs),
+}
+
+#[derive(Args)]
+pub struct UserAddArgs {
+    #[arg(long)]
+    pub username: String,
+    /// Plaintext password. Hashed immediately; never stored or logged.
+    #[arg(long)]
+    pub password: String,
+    #[arg(long, value_enum, default_value = "viewer")]
+    pub role: RoleArg,
+    /// Owning tenant (created if missing).
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+}
+
+#[derive(Args)]
+pub struct UserListArgs {
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum RoleArg {
+    Admin,
+    Operator,
+    Viewer,
+}
+
+impl From<RoleArg> for Role {
+    fn from(value: RoleArg) -> Self {
+        match value {
+            RoleArg::Admin => Role::Admin,
+            RoleArg::Operator => Role::Operator,
+            RoleArg::Viewer => Role::Viewer,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Validate a configuration YAML file. Exits non-zero when invalid.
+    Validate {
+        #[arg(long)]
+        file: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli).await {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    match cli.command {
+        Command::Config {
+            cmd: ConfigCmd::Validate { file },
+        } => config_cmd::validate(&file),
+        Command::Datasource { cmd } => {
+            let storage = connect(&require_db_url(cli.database_url)?).await?;
+            match cmd {
+                DatasourceCmd::Add(args) => datasource::add(&storage, *args).await,
+                DatasourceCmd::List(args) => datasource::list(&storage, &args.tenant).await,
+                DatasourceCmd::Test(args) => datasource::test(&storage, &args.id).await,
+            }
+        }
+        Command::User { cmd } => {
+            let storage = connect(&require_db_url(cli.database_url)?).await?;
+            match cmd {
+                UserCmd::Add(args) => user::add(&storage, args).await,
+                UserCmd::List(args) => user::list(&storage, &args.tenant).await,
+            }
+        }
+    }
+}
+
+fn require_db_url(url: Option<String>) -> anyhow::Result<String> {
+    url.context("--database-url or the DATABASE_URL environment variable is required")
+}
+
+/// Connect to the metadata database and ensure the schema is up to date.
+async fn connect(url: &str) -> anyhow::Result<Storage> {
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .acquire_timeout(Duration::from_secs(5))
+        .connect(url)
+        .await
+        .context("failed to connect to the platform database")?;
+    let storage = Storage::new(pool);
+    storage
+        .migrate()
+        .await
+        .context("failed to apply platform migrations")?;
+    Ok(storage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_well_formed() {
+        // Fails if the clap derive setup is internally inconsistent.
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn db_type_arg_maps_to_core_enum() {
+        assert_eq!(
+            DatabaseType::from(DbTypeArg::Postgres),
+            DatabaseType::Postgres
+        );
+        assert_eq!(DatabaseType::from(DbTypeArg::Mysql), DatabaseType::Mysql);
+        assert_eq!(DatabaseType::from(DbTypeArg::Sqlite), DatabaseType::Sqlite);
+    }
+
+    #[test]
+    fn role_arg_maps_to_core_enum() {
+        assert_eq!(Role::from(RoleArg::Admin), Role::Admin);
+        assert_eq!(Role::from(RoleArg::Operator), Role::Operator);
+        assert_eq!(Role::from(RoleArg::Viewer), Role::Viewer);
+    }
+}

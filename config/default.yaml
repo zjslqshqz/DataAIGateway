@@ -1,0 +1,36 @@
+server:
+  addr: "0.0.0.0:3000"        # 管理 API（/api/v1/*）
+  request_timeout_secs: 30
+
+stats:
+  addr: "127.0.0.1:15020"     # Prometheus 指标，仅回环
+
+database:
+  url: "postgres://postgres:postgres@localhost:5432/platform"
+  max_connections: 10
+  acquire_timeout_secs: 5
+
+auth:
+  jwt_secret: "${PLATFORM_JWT_SECRET}"   # 仅允许环境变量注入，禁止明文
+  jwt_ttl_secs: 3600
+  oauth2:
+    enabled: false
+    issuer: ""
+    audience: ""
+
+mcp:
+  http_addr: "0.0.0.0:3001"    # MCP Streamable HTTP 独立监听
+  max_result_rows: 1000
+  max_result_bytes: 5242880    # 5MB
+  query_timeout_secs: 15       # 语句级超时
+
+rate_limit:
+  global_qps: 100
+  per_datasource_qps: 20
+
+audit:
+  enabled: true
+
+logging:
+  level: "info"
+  format: "json"

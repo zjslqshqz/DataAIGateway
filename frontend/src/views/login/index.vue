@@ -1,0 +1,83 @@
+<template>
+  <div class="login-page">
+    <a-card class="login-card" :bordered="false">
+      <div class="brand">{{ $t('common.appName') }}</div>
+      <a-form layout="vertical" :model="form" @finish="onSubmit">
+        <a-form-item
+          name="username"
+          :label="$t('login.username')"
+          :rules="[{ required: true, message: $t('login.usernameRequired') }]"
+        >
+          <a-input v-model:value="form.username" size="large" allow-clear :placeholder="$t('login.username')">
+            <template #prefix><UserOutlined /></template>
+          </a-input>
+        </a-form-item>
+        <a-form-item
+          name="password"
+          :label="$t('login.password')"
+          :rules="[{ required: true, message: $t('login.passwordRequired') }]"
+        >
+          <a-input-password v-model:value="form.password" size="large" :placeholder="$t('login.password')">
+            <template #prefix><LockOutlined /></template>
+          </a-input-password>
+        </a-form-item>
+        <a-form-item>
+          <a-button type="primary" html-type="submit" size="large" block :loading="loading">
+            {{ $t('login.submit') }}
+          </a-button>
+        </a-form-item>
+      </a-form>
+    </a-card>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { reactive, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import { LockOutlined, UserOutlined } from '@ant-design/icons-vue'
+import { useUserStore } from '@/stores/user'
+
+const router = useRouter()
+const route = useRoute()
+const { t } = useI18n()
+const userStore = useUserStore()
+
+const loading = ref(false)
+const form = reactive({ username: '', password: '' })
+
+async function onSubmit() {
+  loading.value = true
+  try {
+    await userStore.doLogin(form.username, form.password)
+    message.success(t('login.success'))
+    const redirect = (route.query.redirect as string) || '/dashboard'
+    router.push(redirect)
+  } catch {
+    // 错误提示由 request 响应拦截器统一弹出
+  } finally {
+    loading.value = false
+  }
+}
+</script>
+
+<style scoped>
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(22, 119, 255, 0.12), rgba(114, 46, 209, 0.12));
+}
+.login-card {
+  width: 380px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
+}
+.brand {
+  text-align: center;
+  font-size: 20px;
+  font-weight: 600;
+  margin-bottom: 24px;
+}
+</style>

@@ -1,0 +1,12 @@
+//! platform-auth — JWT issuing/verification, RBAC and password hashing (BE-08).
+//!
+//! Consumed by the gateway middleware chain (BE-06 / BE-13) and the admin
+//! login endpoint (BE-10).
+
+pub mod jwt;
+pub mod password;
+pub mod rbac;
+
+pub use jwt::{AuthService, Claims};
+pub use password::{hash_password, verify_password};
+pub use rbac::{authorize, Permission, Role};

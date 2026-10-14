@@ -1,0 +1,32 @@
+[package]
+name = "platform-server"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "platform-server"
+path = "src/main.rs"
+
+[dependencies]
+platform-core = { path = "../platform-core" }
+platform-storage = { path = "../platform-storage" }
+platform-datasource = { path = "../platform-datasource" }
+platform-mcp-server = { path = "../platform-mcp-server" }
+platform-gateway = { path = "../platform-gateway" }
+platform-auth = { path = "../platform-auth" }
+platform-admin = { path = "../platform-admin" }
+sqlx = { workspace = true }
+clap = { workspace = true }
+tokio = { workspace = true }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+metrics = { workspace = true }
+metrics-exporter-prometheus = { workspace = true }
+chrono = { workspace = true }
