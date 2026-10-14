@@ -38,6 +38,18 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.mcpTools', icon: 'ApiOutlined' },
       },
       {
+        path: 'mcp-resources',
+        name: 'mcp-resources',
+        component: () => import('@/views/mcp-resources/index.vue'),
+        meta: { title: 'menu.mcpResources', icon: 'FolderOpenOutlined' },
+      },
+      {
+        path: 'mcp-prompts',
+        name: 'mcp-prompts',
+        component: () => import('@/views/mcp-prompts/index.vue'),
+        meta: { title: 'menu.mcpPrompts', icon: 'MessageOutlined' },
+      },
+      {
         path: 'tool-policies',
         name: 'tool-policies',
         component: () => import('@/views/tool-policies/index.vue'),

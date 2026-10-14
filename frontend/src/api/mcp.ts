@@ -1,5 +1,15 @@
 import { request } from './request'
-import type { ExternalTarget, McpTool, ToolCallResult, ToolPolicy, ToolPolicyPayload } from '@/types/mcp'
+import type {
+  ExternalTarget,
+  McpTool,
+  PromptBody,
+  PromptList,
+  ResourceBody,
+  ResourceList,
+  ToolCallResult,
+  ToolPolicy,
+  ToolPolicyPayload,
+} from '@/types/mcp'
 
 export function listTools() {
   return request<McpTool[]>({ url: '/mcp/tools', method: 'get' })
@@ -40,4 +50,30 @@ export function createExternal(data: Partial<ExternalTarget>) {
 
 export function removeExternal(id: string) {
   return request<void>({ url: `/mcp/external/${id}`, method: 'delete' })
+}
+
+/**
+ * MCP 资源 / 提示词的 REST 镜像（`docs/interfaces.md` §12 / §12.1）。
+ *
+ * 响应形状在此冻结：`list` 返回 `{ items, templates }` / `{ items }`，
+ * `read` / `render` 返回资源正文 / 渲染后的提示词消息。
+ */
+export function listResources() {
+  return request<ResourceList>({ url: '/mcp/resources', method: 'get' })
+}
+
+export function readResource(uri: string) {
+  return request<ResourceBody>({ url: '/mcp/resources/read', method: 'post', data: { uri } })
+}
+
+export function listPrompts() {
+  return request<PromptList>({ url: '/mcp/prompts', method: 'get' })
+}
+
+export function renderPrompt(name: string, args: Record<string, unknown>) {
+  return request<PromptBody>({
+    url: `/mcp/prompts/${encodeURIComponent(name)}/render`,
+    method: 'post',
+    data: { arguments: args },
+  })
 }

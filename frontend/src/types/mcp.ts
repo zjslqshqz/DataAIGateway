@@ -66,3 +66,61 @@ export interface ToolPolicyPayload {
   confirm_required: boolean
   qps?: number | null
 }
+
+/**
+ * MCP 资源（`docs/interfaces.md` §12 / §12.1）。
+ *
+ * URI 形如 `db://<datasource_id>/schemas`、`db://<datasource_id>/tables`；
+ * 资源模板的 URI 形如 `db://<datasource_id>/table/<schema>/<table>/ddl`。
+ */
+export interface ResourceSpec {
+  uri: string
+  /** 展示名，含数据源名。 */
+  name: string
+  description: string
+  /** `application/json`（schemas / tables）或 `application/sql`（ddl）。 */
+  mime_type: string
+}
+
+/** `GET /mcp/resources` 响应：物化资源 + 资源模板（§12.1）。 */
+export interface ResourceList {
+  items: ResourceSpec[]
+  templates: ResourceSpec[]
+}
+
+/** `POST /mcp/resources/read` 响应。 */
+export interface ResourceBody {
+  uri: string
+  mime_type: string
+  text: string
+}
+
+export interface PromptArgument {
+  name: string
+  description: string
+  required: boolean
+}
+
+/** 提示词模板（全局，不随数据源变化）。 */
+export interface PromptSpec {
+  name: string
+  description: string
+  arguments: PromptArgument[]
+}
+
+/** `GET /mcp/prompts` 响应。 */
+export interface PromptList {
+  items: PromptSpec[]
+}
+
+/** 渲染后的提示词消息；`role` 为 `user | assistant`。 */
+export interface PromptMessageBody {
+  role: string
+  text: string
+}
+
+/** `POST /mcp/prompts/{name}/render` 响应。 */
+export interface PromptBody {
+  description: string
+  messages: PromptMessageBody[]
+}
