@@ -1,36 +1,29 @@
-# OPS-03: 本地/单机编排
-# 启动前：复制 .env.example 为 .env 并设置 JWT_SECRET
+# OPS-03b: 从「制品镜像」部署（默认 compose，无需源码、无需本地构建）。
+#
+#   cp .env.example .env      # 设置 JWT_SECRET（可选 APP_IMAGE/APP_TAG）
+#   docker compose up -d
+#
+# 打开 http://<host>:8080 即为管理界面；MCP 端点为 http://<host>:8080/mcp 。
+# 需要从源码构建镜像时，用 docker-compose.dev.yml（见 README）。
 services:
-  backend:
-    build: ./backend
+  app:
+    image: ${APP_IMAGE:-docker.cnb.cool/scduan/dataaigateway/app}:${APP_TAG:-latest}
     ports:
-      - "3000:3000"               # 管理 API（/api/v1/*）
-      - "3001:3001"               # MCP Streamable HTTP（/mcp）
+      - "8080:80"                 # SPA + /api、/mcp（容器内 nginx 反代）
       - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
     environment:
       - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
       - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
-      # 容器内需绑 0.0.0.0 才能被 host 端口映射抓到；host 侧仍只映射 127.0.0.1
       - PLATFORM_STATS_ADDR=0.0.0.0:15020
       - RUST_LOG=info
-    volumes:
-      - ./config:/etc/platform:ro
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/v1/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1"]
       interval: 10s
       timeout: 3s
       retries: 5
-      start_period: 15s
+      start_period: 20s
     depends_on:
       db:
-        condition: service_healthy
-
-  frontend:
-    build: ./frontend
-    ports:
-      - "8080:80"
-    depends_on:
-      backend:
         condition: service_healthy
 
   db:

@@ -1,0 +1,53 @@
+# OPS-03: 本地源码编排 —— 从仓库源码构建镜像（需要完整仓库，含 backend/、frontend/）。
+# 部署/生产请用默认的 docker-compose.yml（直接拉制品镜像，无需源码）。
+#
+#   cp .env.example .env
+#   docker compose -f docker-compose.dev.yml up -d
+services:
+  backend:
+    build: ./backend
+    ports:
+      - "3000:3000"               # 管理 API（/api/v1/*）
+      - "3001:3001"               # MCP Streamable HTTP（/mcp）
+      - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
+    environment:
+      - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
+      - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
+      # 容器内需绑 0.0.0.0 才能被 host 端口映射抓到；host 侧仍只映射 127.0.0.1
+      - PLATFORM_STATS_ADDR=0.0.0.0:15020
+      - RUST_LOG=info
+    volumes:
+      - ./config:/etc/platform:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/v1/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  db:
+    image: postgres:16
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=platform
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d platform"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:

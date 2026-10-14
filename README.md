@@ -17,14 +17,16 @@
 
 ## 快速开始
 
-### A. 用制品镜像部署（推荐，无需源码/构建）
+### A. 用制品镜像部署（推荐，默认方式，无需源码/构建）
 
 制品是**一个即开即用的镜像**：内置前端静态站点 + 后端 API/MCP + nginx 反向代理。
 同时提供 **amd64 与 arm64** 两种架构（多架构 manifest，`docker pull` 自动选择）。
 
+部署只需两个文件：`docker-compose.yml` 与 `.env.example`（复制为 `.env`）：
+
 ```bash
 cp .env.example .env          # 按需修改 JWT_SECRET（必填）、APP_IMAGE/APP_TAG
-docker compose -f docker-compose.deploy.yml up -d
+docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL）
 ```
 
 - 管理界面：`http://<host>:8080`
@@ -59,11 +61,11 @@ cd frontend && pnpm install && pnpm dev
 | `PLATFORM_MCP_HTTP_ADDR` | MCP 监听地址（默认 `0.0.0.0:3001`） |
 | `PLATFORM_STATS_ADDR` | 指标监听地址（默认 `127.0.0.1:15020`） |
 
-### C. 本地源码编排（前后端分离容器）
+### C. 本地源码编排（从源码构建镜像，需要完整仓库）
 
 ```bash
 cp .env.example .env
-docker compose up -d          # 使用 docker-compose.yml，本地构建镜像
+docker compose -f docker-compose.dev.yml up -d
 ```
 
 ## 构建制品镜像
