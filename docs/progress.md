@@ -208,10 +208,11 @@ docker compose up -d          # 界面 http://<host>:8080
 
 构建缓存：buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）+ Dockerfile 依赖层拆分（第三方依赖编译层可复用）。
 
-> **变更（2026-10-15）：main 发布改为「仅 Tag 触发」**。删除 `main.push`，新增顶层 `"*".tag_push`
-> （匹配任意 Tag）：**推送 Tag 才**构建/发布多架构镜像，镜像 tag 用 **Tag 名**（`tag_push` 事件下
-> `CNB_BRANCH` 即 Tag 名），并同时更新 `:latest`。**main 普通 push 不再构建/发布**；PR 门禁
-> （`backend-ci` / `frontend-ci` / `image-build-ci` / `e2e-ci`）不变。发布方式：
+> **变更（2026-10-15）：main 发布改为「仅 Tag 触发」**。删除 `main.push`，在 **`$` 兜底分支**下新增
+> `tag_push`（仓库级事件与分支名无关，**不能**写在 `"*"` 通配分支——否则语义校验失败；见
+> `docs.cnb.cool/zh/build/trigger-rule.md`）：**推送 Tag 才**构建/发布多架构镜像，镜像 tag 用 **Tag 名**
+> （`tag_push` 事件下 `CNB_BRANCH` 即 Tag 名），并同时更新 `:latest`。**main 普通 push 不再构建/发布**；
+> PR 门禁（`backend-ci` / `frontend-ci` / `image-build-ci` / `e2e-ci`）不变。发布方式：
 > `git tag v1.0.0 && git push origin v1.0.0`。
 
 > **M4-C4 变更（2026-10-15）**：PR 门禁新增 `backend-ci` 的 `container-tests` stage 与独立作业 `e2e-ci`（此前容器用例与 e2e **从不随 CI 执行**）；**首跑修复（`3e01805`）**：`e2e` stage 改 dash 兼容（`set -eu` + `if …; then break; fi`），`container-tests` 注入 `PLATFORM_TESTCONTAINERS_HOST=127.0.0.1`（配 `tests/support/mod.rs::host_override`，`7ff2296`）。⚠️ **CI 首跑仍未验证**（本沙箱无法执行 CNB 流水线）；兜底假设见 `.cnb.yml` 注释：① DinD 下作业容器经 `localhost:5432` 可达 PG（若为远程 `DOCKER_HOST` 需改指向 daemon 主机）；② CNB DinD 放行 testcontainers 随机端口（否则 `container-tests` 需移出门禁）。**首个触发这两项门禁的是 PR #17**（2026-10-15）：`container-tests` 因随机宿主端口不可达报 `PoolTimedOut`，已修复，见下。
