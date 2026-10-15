@@ -131,7 +131,7 @@ impl DataSourceUpsertRequest {
 
     /// Validate an opaque credential reference, if one was supplied. A
     /// malformed body is a client error, so it maps to HTTP 400.
-    pub fn validate_credential_ref(&self) -> Result<(), ApiError> {
+    pub fn validate_credential_ref(&self, allow_inline: bool) -> Result<(), ApiError> {
         let Some(value) = self.credential_ref.as_ref() else {
             return Ok(());
         };
@@ -141,9 +141,15 @@ impl DataSourceUpsertRequest {
             .unwrap_or_default();
         match kind {
             "env" | "vault" | "k8s" => Ok(()),
-            "inline" => Err(ApiError::bad_request(
-                "inline credentials are only allowed in local tests",
-            )),
+            "inline" => {
+                if allow_inline {
+                    Ok(())
+                } else {
+                    Err(ApiError::bad_request(
+                        "inline credentials are only allowed in local tests (set PLATFORM_ALLOW_INLINE_CREDENTIALS=true)",
+                    ))
+                }
+            }
             other => Err(ApiError::bad_request(format!(
                 "unknown credential reference type: `{other}`"
             ))),
@@ -636,7 +642,7 @@ mod tests {
             readonly: true,
             allowed_schemas: vec![],
         };
-        assert!(req.validate_credential_ref().is_err());
+        assert!(req.validate_credential_ref(false).is_err());
     }
 
     #[test]
@@ -655,7 +661,7 @@ mod tests {
             readonly: true,
             allowed_schemas: vec![],
         };
-        assert!(req.validate_credential_ref().is_ok());
+        assert!(req.validate_credential_ref(false).is_ok());
     }
 
     #[test]
@@ -697,7 +703,7 @@ mod tests {
             readonly: true,
             allowed_schemas: vec![],
         };
-        assert!(req.validate_credential_ref().is_ok());
+        assert!(req.validate_credential_ref(false).is_ok());
     }
 
     fn record_with(credential_ref: Value, encrypted: bool) -> DataSourceRecord {

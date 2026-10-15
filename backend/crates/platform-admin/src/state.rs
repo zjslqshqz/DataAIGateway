@@ -55,6 +55,8 @@ pub struct AdminState {
     /// Tenant the login endpoint resolves usernames against when the request
     /// does not name one (`docs/interfaces.md` §4).
     pub default_tenant: String,
+    /// Whether `inline` (plaintext) credentials are accepted (local test only).
+    pub allow_inline_credentials: bool,
 }
 
 impl AdminState {
@@ -77,6 +79,7 @@ impl AdminState {
         role_grants: RoleGrantRepo,
         grants: GrantStore,
         default_tenant: impl Into<String>,
+        allow_inline_credentials: bool,
     ) -> Self {
         Self {
             datasources,
@@ -96,6 +99,7 @@ impl AdminState {
             role_grants,
             grants,
             default_tenant: default_tenant.into(),
+            allow_inline_credentials,
         }
     }
 

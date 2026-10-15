@@ -20,6 +20,7 @@ import {
   DatabaseOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
+  GlobalOutlined,
   MessageOutlined,
   SafetyOutlined,
   SettingOutlined,
@@ -40,6 +41,7 @@ const ICONS: Record<string, Component> = {
   FileTextOutlined,
   SettingOutlined,
   TeamOutlined,
+  GlobalOutlined,
 }
 
 interface MenuItem {

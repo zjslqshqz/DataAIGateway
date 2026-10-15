@@ -50,6 +50,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.mcpPrompts', icon: 'MessageOutlined' },
       },
       {
+        path: 'mcp-external',
+        name: 'mcp-external',
+        component: () => import('@/views/mcp-external/index.vue'),
+        meta: { title: 'menu.mcpExternal', icon: 'GlobalOutlined', roles: ['admin'] },
+      },
+      {
         path: 'mcp-debug',
         name: 'mcp-debug',
         component: () => import('@/views/mcp-debug/index.vue'),

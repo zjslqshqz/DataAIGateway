@@ -107,6 +107,10 @@ pub struct McpConfig {
     pub max_result_bytes: usize,
     /// Statement-level timeout applied per query.
     pub query_timeout_secs: u64,
+    /// Allow `inline` (plaintext) credentials for local testing. Defaults to
+    /// `false`; set `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` to enable.
+    #[serde(default)]
+    pub allow_inline_credentials: bool,
 }
 
 impl Default for McpConfig {
@@ -116,6 +120,7 @@ impl Default for McpConfig {
             max_result_rows: 1000,
             max_result_bytes: 5 * 1024 * 1024,
             query_timeout_secs: 15,
+            allow_inline_credentials: false,
         }
     }
 }

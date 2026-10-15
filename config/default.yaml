@@ -23,6 +23,7 @@ mcp:
   max_result_rows: 1000
   max_result_bytes: 5242880    # 5MB
   query_timeout_secs: 15       # 语句级超时
+  allow_inline_credentials: false  # 仅本地测试用；生产环境必须 false
 
 rate_limit:
   global_qps: 100

@@ -71,7 +71,7 @@ pub async fn create(
     Json(req): Json<DataSourceUpsertRequest>,
 ) -> ApiResult<DataSourceDto> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
-    req.validate_credential_ref()?;
+    req.validate_credential_ref(state.allow_inline_credentials)?;
 
     // `save` is an upsert keyed on `id`: refuse to clobber a row owned by another
     // tenant (which would also silently move it between tenants).
@@ -108,7 +108,7 @@ pub async fn update(
     Json(req): Json<DataSourceUpsertRequest>,
 ) -> ApiResult<DataSourceDto> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
-    req.validate_credential_ref()?;
+    req.validate_credential_ref(state.allow_inline_credentials)?;
     if req.id != id {
         return Err(ApiError::bad_request("path id does not match body id"));
     }

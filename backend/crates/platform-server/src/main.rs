@@ -24,6 +24,7 @@ use platform_auth::{hash_password, AuthService};
 use platform_core::{DataSourceStatus, GrantStore, HotReloadConfig, PolicyStore, Role};
 use platform_datasource::{
     CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
+    EnvResolver,
 };
 use platform_gateway::{
     serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
@@ -87,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
     // once configured.
     let registry = Arc::new(DataSourceRegistry::new());
     let resolver: Arc<dyn CredentialResolver> = Arc::new(
-        CompositeResolver::environment_only()
+        CompositeResolver::new(EnvResolver, None, None, cfg.mcp.allow_inline_credentials)
             .with_encrypted(EncryptedResolver::new((*cipher).clone())),
     );
     register_stored_datasources(
@@ -179,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
         storage.role_grants(),
         grants,
         DEFAULT_TENANT,
+        cfg.mcp.allow_inline_credentials,
     );
 
     let admin_app = Router::new()

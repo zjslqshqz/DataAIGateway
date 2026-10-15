@@ -28,7 +28,15 @@ pub async fn add(storage: &Storage, args: DatasourceAddArgs) -> anyhow::Result<E
          {\"type\":\"vault\",...} or {\"type\":\"k8s\",...}",
     )?;
     if matches!(credential_ref, CredentialRef::Inline { .. }) {
-        anyhow::bail!("inline (plaintext) credentials are not allowed; use env / vault / k8s");
+        let allow = std::env::var("PLATFORM_ALLOW_INLINE_CREDENTIALS")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false);
+        if !allow {
+            anyhow::bail!(
+                "inline (plaintext) credentials are not allowed; use env / vault / k8s, \
+                 or set PLATFORM_ALLOW_INLINE_CREDENTIALS=true for local testing"
+            );
+        }
     }
     let credential_ref =
         serde_json::to_value(&credential_ref).context("failed to serialize credential_ref")?;

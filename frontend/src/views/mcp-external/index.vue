@@ -1,0 +1,154 @@
+<template>
+  <AppListPage :title="$t('mcpExternal.title')" :data-source="targets" :loading="loading" row-key="id">
+    <template #extra>
+      <a-button type="primary" data-testid="ext-create" @click="openCreate">
+        <template #icon><PlusOutlined /></template>
+        {{ $t('mcpExternal.create') }}
+      </a-button>
+    </template>
+
+    <a-table-column key="name" :title="$t('mcpExternal.name')" data-index="name" />
+    <a-table-column key="transport" :title="$t('mcpExternal.transport')" :width="100">
+      <template #default="{ record }">
+        <a-tag :color="record.transport === 'http' ? 'blue' : 'green'">{{ record.transport }}</a-tag>
+      </template>
+    </a-table-column>
+    <a-table-column key="url" :title="$t('mcpExternal.url')" data-index="url" />
+    <a-table-column key="enabled" :title="$t('mcpExternal.enabled')" :width="80">
+      <template #default="{ record }">
+        <a-tag :color="record.enabled ? 'success' : 'default'">
+          {{ record.enabled ? $t('common.enabled') : $t('common.disabled') }}
+        </a-tag>
+      </template>
+    </a-table-column>
+    <a-table-column key="created_at" :title="$t('mcpExternal.createdAt')" data-index="created_at" />
+    <a-table-column key="actions" :title="$t('common.actions')" :width="100">
+      <template #default="{ record }">
+        <a-popconfirm
+          :title="$t('mcpExternal.deleteConfirm', { name: record.name })"
+          @confirm="onDelete(record)"
+        >
+          <a class="danger">{{ $t('common.delete') }}</a>
+        </a-popconfirm>
+      </template>
+    </a-table-column>
+  </AppListPage>
+
+  <a-drawer :open="drawerOpen" :title="$t('mcpExternal.create')" :width="480" @close="close">
+    <a-form ref="formRef" layout="vertical" :model="form">
+      <a-form-item
+        :label="$t('mcpExternal.name')"
+        name="name"
+        :rules="[{ required: true, message: $t('mcpExternal.nameRequired') }]"
+      >
+        <a-input v-model:value="form.name" data-testid="ext-name" :placeholder="$t('mcpExternal.nameHint')" />
+      </a-form-item>
+      <a-form-item
+        :label="$t('mcpExternal.url')"
+        name="url"
+        :rules="[{ required: true, message: $t('mcpExternal.urlRequired') }]"
+      >
+        <a-input v-model:value="form.url" data-testid="ext-url" placeholder="https://..." />
+      </a-form-item>
+      <a-form-item :label="$t('mcpExternal.transport')" name="transport">
+        <a-select v-model:value="form.transport" data-testid="ext-transport">
+          <a-select-option value="http">HTTP</a-select-option>
+          <a-select-option value="stdio">stdio</a-select-option>
+        </a-select>
+      </a-form-item>
+      <a-form-item :label="$t('mcpExternal.enabled')">
+        <a-switch v-model:checked="form.enabled" data-testid="ext-enabled" />
+      </a-form-item>
+    </a-form>
+    <template #footer>
+      <a-space>
+        <a-button @click="close">{{ $t('common.cancel') }}</a-button>
+        <a-button type="primary" :loading="saving" data-testid="ext-save" @click="onSave">
+          {{ $t('common.save') }}
+        </a-button>
+      </a-space>
+    </template>
+  </a-drawer>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import { PlusOutlined } from '@ant-design/icons-vue'
+import type { FormInstance } from 'ant-design-vue'
+import AppListPage from '@/components/AppListPage.vue'
+import * as mcpApi from '@/api/mcp'
+import type { ExternalTarget } from '@/types/mcp'
+
+const { t } = useI18n()
+const formRef = ref<FormInstance>()
+const loading = ref(false)
+const saving = ref(false)
+const targets = ref<ExternalTarget[]>([])
+const drawerOpen = ref(false)
+
+const form = reactive({
+  name: '',
+  url: '',
+  transport: 'http' as 'http' | 'stdio',
+  enabled: true,
+})
+
+async function load() {
+  loading.value = true
+  try {
+    targets.value = await mcpApi.listExternal()
+  } finally {
+    loading.value = false
+  }
+}
+
+function openCreate() {
+  form.name = ''
+  form.url = ''
+  form.transport = 'http'
+  form.enabled = true
+  drawerOpen.value = true
+}
+
+function close() {
+  drawerOpen.value = false
+}
+
+async function onSave() {
+  try {
+    await formRef.value?.validate()
+  } catch {
+    return
+  }
+  saving.value = true
+  try {
+    await mcpApi.createExternal({
+      name: form.name,
+      url: form.url,
+      transport: form.transport,
+      enabled: form.enabled,
+    })
+    message.success(t('common.save'))
+    close()
+    await load()
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onDelete(record: ExternalTarget) {
+  await mcpApi.removeExternal(record.id)
+  message.success(t('common.delete'))
+  await load()
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.danger {
+  color: var(--app-error);
+}
+</style>
