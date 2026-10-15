@@ -61,9 +61,10 @@ impl TenantRepo {
         Ok(tenant)
     }
 
+    /// Every tenant, newest first (`docs/interfaces.md` §5.4).
     pub async fn list(&self) -> Result<Vec<Tenant>, PlatformError> {
         let tenants = sqlx::query_as::<_, Tenant>(
-            "SELECT id, name, created_at FROM tenants ORDER BY created_at ASC",
+            "SELECT id, name, created_at FROM tenants ORDER BY created_at DESC, id DESC",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -81,11 +82,12 @@ impl TenantRepo {
         Ok(())
     }
 
-    /// One page of tenants, oldest first. `id` breaks ties so paging is stable.
+    /// One page of tenants, **newest first**. `id` breaks ties so paging is
+    /// stable (`docs/interfaces.md` §5.4).
     pub async fn list_page(&self, limit: i64, offset: i64) -> Result<Vec<Tenant>, PlatformError> {
         let tenants = sqlx::query_as::<_, Tenant>(
             "SELECT id, name, created_at FROM tenants \
-             ORDER BY created_at ASC, id ASC LIMIT $1 OFFSET $2",
+             ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
         )
         .bind(limit)
         .bind(offset)
