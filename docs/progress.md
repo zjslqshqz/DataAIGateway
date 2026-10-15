@@ -227,7 +227,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **288 passed / 0 failed / 5 ignored**（2026-10-15 本批实测；gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
+| `cargo test --workspace` | ✅ **288 passed / 0 failed / 5 ignored**（2026-10-15 本批实测；gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例**只认显式 `TEST_DATABASE_URL`**（无 `DATABASE_URL` 回退），未设时自动跳过） |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
@@ -254,7 +254,7 @@ docker compose up -d          # 界面 http://<host>:8080
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
-9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需 `TEST_DATABASE_URL`/`DATABASE_URL`，未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
+9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需显式 `TEST_DATABASE_URL`（**无 `DATABASE_URL` 回退**），未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
 10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，PR #18 首跑转绿**。
 
 ---

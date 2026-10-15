@@ -89,12 +89,12 @@ pub fn lazy_pool() -> PgPool {
 
 /// The live platform DB, if the test environment provides one.
 ///
-/// Mirrors `tests/audit_sink.rs`: returns `None` when neither `TEST_DATABASE_URL`
-/// nor `DATABASE_URL` is set, so `cargo test` stays green without a database.
+/// Mirrors `tests/audit_sink.rs`: returns `None` unless `TEST_DATABASE_URL` is
+/// set, so `cargo test` stays green without a database. Deliberately no
+/// `DATABASE_URL` fallback — that would let a plain `cargo test` write into the
+/// dev database.
 pub async fn live_pool() -> Option<PgPool> {
-    let url = std::env::var("TEST_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .ok()?;
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let pool = PgPool::connect(&url).await.ok()?;
     platform_storage::migrator().run(&pool).await.ok()?;
     Some(pool)

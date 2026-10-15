@@ -1,11 +1,14 @@
 //! Repository integration tests against a real PostgreSQL instance.
 //!
-//! These are skipped (early return) unless `TEST_DATABASE_URL` or `DATABASE_URL`
-//! is set, so `cargo test` stays green without a database. Point either env var
-//! at any scratch PostgreSQL 16 database to exercise them:
+//! These are skipped (early return) unless `TEST_DATABASE_URL` is set, so
+//! `cargo test` stays green without a database. Point it at a **scratch**
+//! PostgreSQL 16 database — **never the dev database**: these tests create
+//! tenants / users / audit rows and do not always clean up, so writing them into
+//! the shared dev DB pollutes it. That is exactly why this variable is
+//! `TEST_DATABASE_URL` and there is deliberately **no** `DATABASE_URL` fallback.
 //!
 //! ```bash
-//! TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/platform \
+//! TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/platform_test \
 //!   cargo test -p platform-storage
 //! ```
 
@@ -22,9 +25,9 @@ use platform_storage::{
 use sqlx::PgPool;
 
 async fn setup() -> Option<PgPool> {
-    let url = std::env::var("TEST_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .ok()?;
+    // `TEST_DATABASE_URL` only — a `DATABASE_URL` fallback would let a plain
+    // `cargo test` write into the dev database (see the module docs).
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let pool = PgPool::connect(&url).await.ok()?;
     migrator().run(&pool).await.ok()?;
     Some(pool)
