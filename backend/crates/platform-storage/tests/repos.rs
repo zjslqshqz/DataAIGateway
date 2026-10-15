@@ -622,6 +622,21 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
     );
 }
 
+/// Serialises the audit tests that share the **global** `audit_logs` table.
+///
+/// `purge_once` and `fetch_older_than` are not tenant-scoped — a live retention
+/// purge deletes rows for *every* tenant older than the cutoff. Run in parallel
+/// (the default), a purge in one test steals rows from another test's
+/// assertions. These three tests take this lock so they never overlap.
+static AUDIT_TABLE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+async fn lock_audit_table() -> tokio::sync::MutexGuard<'static, ()> {
+    AUDIT_TABLE_LOCK
+        .get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
+}
+
 /// Insert an audit row with an explicit `created_at` (the repo always stamps
 /// `NOW()`), so the retention cutoff can be exercised deterministically.
 async fn insert_audit_at(pool: &PgPool, tenant: &str, tool: &str, created_at: &str) -> i64 {
@@ -640,6 +655,7 @@ async fn insert_audit_at(pool: &PgPool, tenant: &str, tool: &str, created_at: &s
 #[tokio::test]
 async fn audit_repo_fetches_oldest_first_and_deletes_by_id() {
     let Some(pool) = setup().await else { return };
+    let _guard = lock_audit_table().await;
     let repo = AuditRepo::new(pool.clone());
     let tenant = uid();
 
@@ -675,6 +691,7 @@ async fn audit_repo_fetches_oldest_first_and_deletes_by_id() {
 #[tokio::test]
 async fn retention_purges_expired_rows_and_archives_them_first() {
     let Some(pool) = setup().await else { return };
+    let _guard = lock_audit_table().await;
     let repo = AuditRepo::new(pool.clone());
     let tenant = uid();
 
@@ -722,6 +739,7 @@ async fn retention_purges_expired_rows_and_archives_them_first() {
 #[tokio::test]
 async fn count_expired_previews_without_deleting() {
     let Some(pool) = setup().await else { return };
+    let _guard = lock_audit_table().await;
     let repo = AuditRepo::new(pool.clone());
     let tenant = uid();
 
