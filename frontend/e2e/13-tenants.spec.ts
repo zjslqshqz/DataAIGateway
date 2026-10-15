@@ -34,12 +34,16 @@ test('租户管理：新建 → 重命名 → 删除 全链路', async ({ page }
   const name = `e2e 租户 ${id}`
   const renamed = `${name} 改`
 
+  // antd 弹窗关闭后 DOM 仍保留 ⇒ 必须按「所属弹窗」限定，否则同时命中多个主按钮（strict mode violation）
+  const createModal = page.locator('.ant-modal', { has: page.getByTestId('tenant-id') })
+  const renameModal = page.locator('.ant-modal', { has: page.getByTestId('tenant-rename-name') })
+
   // 新建
   await page.getByTestId('tenant-create').click()
   await page.getByTestId('tenant-id').fill(id)
   await page.getByTestId('tenant-name').fill(name)
   // antd 会在两个汉字间插空格（「保 存」），故用 class 选择器而非文案匹配
-  await page.locator('.ant-modal-footer button.ant-btn-primary').click()
+  await createModal.locator('.ant-modal-footer button.ant-btn-primary').click()
   await expect(page.getByRole('cell', { name: id, exact: true })).toBeVisible({ timeout: 10_000 })
 
   // 重命名
@@ -48,7 +52,7 @@ test('租户管理：新建 → 重命名 → 删除 全链路', async ({ page }
     .getByText('编辑')
     .click()
   await page.getByTestId('tenant-rename-name').fill(renamed)
-  await page.locator('.ant-modal-footer button.ant-btn-primary').click()
+  await renameModal.locator('.ant-modal-footer button.ant-btn-primary').click()
   await expect(page.getByRole('cell', { name: renamed, exact: true })).toBeVisible({ timeout: 10_000 })
 
   // 删除（popconfirm 二次确认）；新建的空租户可删
@@ -56,6 +60,6 @@ test('租户管理：新建 → 重命名 → 删除 全链路', async ({ page }
     .getByRole('row', { name: new RegExp(id) })
     .getByText('删除')
     .click()
-  await page.locator('.ant-popover button.ant-btn-primary').click()
+  await page.locator('.ant-popover:not(.ant-popover-hidden) button.ant-btn-primary').click()
   await expect(page.getByRole('cell', { name: id, exact: true })).toHaveCount(0, { timeout: 10_000 })
 })
