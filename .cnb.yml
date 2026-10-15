@@ -1,15 +1,3 @@
-$:
-  vscode:
-    clouddev:
-      docker:
-        build: .ide/Dockerfile
-        devcontainer: .devcontainer/devcontainer.json
-        image: cnbcool/default-dev-env
-      runner:
-        cpus: 16
-      services:
-        - vscode
-        - docker
 # OPS-06: 持续集成 + 制品发布
 # - PR（目标分支 main）：全量校验（后端 fmt/clippy/test，前端 install/lint/build 等）
 # - 推送 Tag：构建「单镜像制品」（内置前端静态站点 + 后端 API/MCP + nginx），
@@ -250,12 +238,23 @@ main:
               || echo "WARN: rolldown native binding missing"
             pnpm e2e
 
-# 推送 Tag 时构建并发布镜像（main 分支普通 push 不再触发）。
-# tag_push 事件下 CNB_BRANCH = Tag 名（见 docs.cnb.cool/zh/build/trigger-rule.md、
-# build-in-env.md）；顶层 key 为 Tag 模式，`*` 匹配任意（不含 `/` 的）Tag。
-# 键加引号：YAML 里 `*` 是别名指示符。要限定前缀改成 `"v*":`；含 `/` 的 Tag 用 `"**":`。
-# 产物：<Tag>（多架构 manifest）与 :latest，均指向该 Tag 的构建。
-"*":
+$:
+  vscode:
+    clouddev:
+      docker:
+        build: .ide/Dockerfile
+        devcontainer: .devcontainer/devcontainer.json
+        image: cnbcool/default-dev-env
+      runner:
+        cpus: 16
+      services:
+        - vscode
+        - docker
+  # 推送 Tag 时构建并发布镜像（main 分支普通 push 不再触发）。
+  # `tag_push` 是仓库级事件、与分支名无关，**只能写在 `$` 兜底分支下**
+  # （写在 `"*"` 通配分支会被校验器拒绝，见 docs.cnb.cool/zh/build/trigger-rule.md）。
+  # tag_push 事件下 CNB_BRANCH = Tag 名（见 build-in-env.md）。
+  # 产物：<Tag>（多架构 manifest）与 :latest，均指向该 Tag 的构建。
   tag_push:
     # 1) amd64：原生构建并推送 <tag>-amd64
     # 后端校验（fmt/clippy/test）已在 PR `backend-ci` 合并前把关；本仓禁止直推 main
