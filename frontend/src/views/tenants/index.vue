@@ -1,5 +1,13 @@
 <template>
-  <AppListPage :title="$t('tenants.title')" :data-source="rows" :loading="loading" row-key="id" size="small">
+  <AppListPage
+    :title="$t('tenants.title')"
+    :data-source="rows"
+    :loading="loading"
+    row-key="id"
+    size="small"
+    :pagination="pagination"
+    @change="onTableChange"
+  >
     <template #extra>
       <a-button type="primary" data-testid="tenant-create" @click="openCreate">
         <template #icon><PlusOutlined /></template>
@@ -76,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
@@ -96,6 +104,9 @@ const { t } = useI18n()
 const rows = ref<Tenant[]>([])
 const loading = ref(false)
 const saving = ref(false)
+const page = ref(1)
+const pageSize = ref(20)
+const total = ref(0)
 const createOpen = ref(false)
 const renameOpen = ref(false)
 const createFormRef = ref<FormInstance>()
@@ -122,13 +133,39 @@ function deleteBlockReason(record: Tenant): string {
   return isDefaultTenant(record) ? t('tenants.defaultLocked') : ''
 }
 
+/** 服务端分页（`docs/interfaces.md` §2）：`total` 来自响应，控件接管翻页与页大小。 */
+const pagination = computed(() => ({
+  current: page.value,
+  pageSize: pageSize.value,
+  total: total.value,
+  showSizeChanger: true,
+  showTotal: (totalCount: number) => `${totalCount}`,
+}))
+
+function onTableChange(p: any) {
+  page.value = p.current
+  pageSize.value = p.pageSize
+  load()
+}
+
 async function load() {
   loading.value = true
   try {
-    const page = await tenantsApi.list({ page: 1, page_size: 100 })
-    rows.value = page.items
+    const res = await tenantsApi.list({ page: page.value, page_size: pageSize.value })
+    rows.value = res.items
+    total.value = res.total
   } finally {
     loading.value = false
+  }
+}
+
+/** 列表按 `created_at` 升序（后端 `list_page`），新租户落在末页 ⇒ 跳到末页展示它。 */
+async function gotoLastPage() {
+  await load()
+  const last = Math.max(1, Math.ceil(total.value / pageSize.value))
+  if (page.value !== last) {
+    page.value = last
+    await load()
   }
 }
 
@@ -149,7 +186,7 @@ async function onCreate() {
     await tenantsApi.create({ name: createForm.name, ...(createForm.id ? { id: createForm.id } : {}) })
     message.success(t('tenants.created'))
     createOpen.value = false
-    await load()
+    await gotoLastPage()
   } catch {
     // 400（name 空 / id 非法）/ 409（id 重复）已由响应拦截器提示；保留弹窗让用户修改
   } finally {
@@ -186,6 +223,10 @@ async function onDelete(record: Tenant) {
   // 非空租户 / default 由后端 409 拒绝，提示由响应拦截器负责
   await tenantsApi.remove(record.id)
   message.success(t('tenants.deleted'))
+  // 删空当前页且非首页时回退一页，避免停在空页
+  if (page.value > 1 && rows.value.length === 1) {
+    page.value -= 1
+  }
   await load()
 }
 
