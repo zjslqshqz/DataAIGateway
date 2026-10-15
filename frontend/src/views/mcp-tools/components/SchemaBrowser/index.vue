@@ -23,7 +23,11 @@
         :key="i"
         class="hit"
         data-testid="catalog-hit"
+        role="button"
+        tabindex="0"
         @click="openTable(hit.schema ?? undefined, hit.table)"
+        @keydown.enter.prevent="openTable(hit.schema ?? undefined, hit.table)"
+        @keydown.space.prevent="openTable(hit.schema ?? undefined, hit.table)"
       >
         <span class="hit-table">{{ hit.schema ? `${hit.schema}.` : '' }}{{ hit.table }}</span>
         <a-tag v-if="hit.column" size="small">{{ hit.column }}</a-tag>
@@ -277,6 +281,11 @@ const sampleData = computed(() =>
 
 .hit:hover {
   background: var(--app-hover-bg);
+}
+
+.hit:focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: 2px;
 }
 
 .hit-table {

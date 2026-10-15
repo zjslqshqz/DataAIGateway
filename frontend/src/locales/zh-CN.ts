@@ -129,6 +129,7 @@ export default {
     idRequired: '请输入数据源 ID',
     nameRequired: '请输入名称',
     hostRequired: '请输入主机',
+    emptyHint: '还没有数据源，新建一个即可开始调用工具。',
   },
   mcp: {
     tools: 'MCP 工具',
@@ -282,6 +283,7 @@ export default {
     detail: '详情',
     detailTitle: '审计详情',
     callIssued: '调用请求',
+    emptyHint: '没有匹配的审计记录，试试放宽筛选条件。',
   },
   mcpExternal: {
     title: '外部 MCP 目标',

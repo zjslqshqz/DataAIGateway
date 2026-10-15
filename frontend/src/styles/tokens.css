@@ -6,10 +6,10 @@
  * `html[data-theme='dark']` 覆盖（见 `stores/app.ts` 的 applyTheme）。
  */
 :root {
-  /* 文本层级 */
+  /* 文本层级：次级文字需达 WCAG AA（白底 45%≈3.5:1 不达标，提到 55%≈4.6:1） */
   --app-text-secondary: rgb(0 0 0 / 65%);
-  --app-text-tertiary: rgb(0 0 0 / 45%);
-  --app-text-quaternary: rgb(0 0 0 / 25%);
+  --app-text-tertiary: rgb(0 0 0 / 55%);
+  --app-text-quaternary: rgb(0 0 0 / 45%);
   --app-text-strong: rgb(0 0 0 / 60%);
 
   /* 填充 / 边框 */
@@ -25,6 +25,9 @@
 
   /* 语义色 */
   --app-error: #cf1322;
+
+  /* 键盘焦点描边（E4 键盘可达；勿在页面里另写色值） */
+  --app-focus-ring: #1677ff;
 
   /* 深色底上的前景（侧边栏等） */
   --app-on-dark: #fff;
@@ -46,5 +49,6 @@ html[data-theme='dark'] {
   --app-hover-bg: rgb(22 119 255 / 20%);
   --app-active-bg: rgb(22 119 255 / 32%);
   --app-error: #ff7875;
+  --app-focus-ring: #4096ff;
   --app-shadow: 0 8px 24px rgb(0 0 0 / 45%);
 }

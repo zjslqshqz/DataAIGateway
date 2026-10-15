@@ -5,6 +5,7 @@
     :loading="store.loading"
     row-key="id"
     :pagination="pagination"
+    scroll-x="max-content"
     @change="onTableChange"
   >
     <template #extra>
@@ -36,6 +37,12 @@
           <a-button style="margin-left: 8px" @click="onReset">{{ $t('common.reset') }}</a-button>
         </a-form-item>
       </a-form>
+    </template>
+
+    <template #empty>
+      <a-empty :description="$t('audit.emptyHint')">
+        <a-button @click="onReset">{{ $t('common.reset') }}</a-button>
+      </a-empty>
     </template>
 
     <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />

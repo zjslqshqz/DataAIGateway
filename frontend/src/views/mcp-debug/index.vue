@@ -1,7 +1,7 @@
 <template>
   <PageContainer :title="$t('mcpDebug.title')">
     <a-row :gutter="16">
-      <a-col :span="12">
+      <a-col :xs="24" :lg="12">
         <a-card :title="$t('mcpDebug.templates')" size="small">
           <AsyncState :empty="!templates.length" :empty-text="$t('mcpDebug.noTemplates')">
             <a-table
@@ -57,7 +57,7 @@
         </a-card>
       </a-col>
 
-      <a-col :span="12">
+      <a-col :xs="24" :lg="12">
         <a-card :title="$t('mcpDebug.snippet')" size="small">
           <a-radio-group v-model:value="transport" button-style="solid" class="block">
             <a-radio-button value="http">HTTP</a-radio-button>

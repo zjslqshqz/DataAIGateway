@@ -131,6 +131,7 @@ export default {
     idRequired: 'Please enter data source ID',
     nameRequired: 'Please enter name',
     hostRequired: 'Please enter host',
+    emptyHint: 'No data sources yet. Create one to start calling tools.',
   },
   mcp: {
     tools: 'MCP Tools',
@@ -307,6 +308,7 @@ export default {
     detail: 'Detail',
     detailTitle: 'Audit detail',
     callIssued: 'Call request',
+    emptyHint: 'No matching audit records. Try widening the filters.',
   },
   mcpExternal: {
     title: 'External MCP Targets',

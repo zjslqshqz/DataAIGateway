@@ -1,7 +1,7 @@
 <template>
   <PageContainer :title="$t('mcp.tools')">
     <a-row :gutter="16">
-      <a-col :span="8">
+      <a-col :xs="24" :md="8">
         <AsyncState
           :loading="store.loading"
           :empty="!store.tools.length"
@@ -15,8 +15,13 @@
                 :key="tool.name"
                 class="tool-item"
                 data-testid="mcp-tool"
+                role="button"
+                tabindex="0"
+                :aria-pressed="selected?.name === tool.name"
                 :class="{ active: selected?.name === tool.name }"
                 @click="selected = tool"
+                @keydown.enter.prevent="selected = tool"
+                @keydown.space.prevent="selected = tool"
               >
                 {{ tool.name }}
               </div>
@@ -27,7 +32,7 @@
         <SchemaBrowser class="schema-browser" :datasource-id="selectedGroup" />
       </a-col>
 
-      <a-col :span="16">
+      <a-col :xs="24" :md="16">
         <ToolInvoker :tool="selected" :prefill="prefill" @called="onCalled" />
         <a-divider>{{ $t('mcp.history') }}</a-divider>
         <AsyncState :empty="!store.callHistory.length" :empty-text="$t('mcp.historyEmpty')">
@@ -134,6 +139,11 @@ function parseArgs(raw: unknown): Record<string, unknown> | null {
 
 .tool-item:hover {
   background: var(--app-hover-bg);
+}
+
+.tool-item:focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: 2px;
 }
 
 .tool-item.active {

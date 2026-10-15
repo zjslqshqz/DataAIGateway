@@ -22,5 +22,9 @@ test('选择工具 → 调用 → 结果渲染 → 审计出现记录', async ({
   await expect(page.getByTestId('mcp-result')).toBeVisible({ timeout: 15_000 })
 
   await page.goto('/audit')
-  await expect(page.locator('tbody tr').first()).toBeVisible({ timeout: 15_000 })
+  // 审计表开启了横向滚动（AppListPage scroll-x），antd 会插入一行隐藏的
+  // `ant-table-measure-row` 作为首个 tr，需排除掉再断言数据行。
+  await expect(page.locator('tbody tr:not(.ant-table-measure-row)').first()).toBeVisible({
+    timeout: 15_000,
+  })
 })

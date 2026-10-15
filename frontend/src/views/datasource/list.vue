@@ -6,6 +6,7 @@
     row-key="id"
     :pagination="pagination"
     :row-selection="rowSelection"
+    scroll-x="max-content"
     @change="onTableChange"
   >
     <template #extra>
@@ -72,6 +73,15 @@
           {{ $t('datasource.clearSelection') }}
         </a-button>
       </div>
+    </template>
+
+    <template #empty>
+      <a-empty :description="$t('datasource.emptyHint')">
+        <a-button type="primary" data-testid="ds-empty-create" @click="openCreate">
+          <template #icon><PlusOutlined /></template>
+          {{ $t('datasource.create') }}
+        </a-button>
+      </a-empty>
     </template>
 
     <a-table-column key="name" :title="$t('datasource.name')" data-index="name" />

@@ -86,11 +86,13 @@ async function onSubmit() {
   display: flex;
   align-items: center;
   justify-content: center;
+  padding: 24px;
   background: linear-gradient(135deg, var(--app-brand-from), var(--app-brand-to));
 }
 
 .login-card {
-  width: 380px;
+  width: 100%;
+  max-width: 380px;
   box-shadow: var(--app-shadow);
 }
 

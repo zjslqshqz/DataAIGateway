@@ -19,6 +19,7 @@
       :pagination="pagination"
       :size="size"
       :row-selection="rowSelection"
+      :scroll="scrollX ? { x: scrollX } : undefined"
       @change="onChange"
     >
       <slot />
@@ -57,6 +58,8 @@ withDefaults(
     emptyText?: string
     /** 透传给 `<a-table>` 的行选择配置（批量操作页用；含 selectedRowKeys / onChange）。 */
     rowSelection?: Record<string, unknown>
+    /** 窄屏横向滚动；列多时传 `'max-content'`，避免列被挤压（E4 响应式）。 */
+    scrollX?: string
   }>(),
   {
     title: '',
@@ -67,6 +70,7 @@ withDefaults(
     size: 'middle',
     emptyText: '',
     rowSelection: undefined,
+    scrollX: '',
   },
 )
 
