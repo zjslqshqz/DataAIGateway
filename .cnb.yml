@@ -207,7 +207,7 @@ main:
           script: |
             if [ ! -d /workspace/frontend/node_modules ] || [ -z "$(ls -A /workspace/frontend/node_modules 2>/dev/null)" ]; then
               mkdir -p /workspace/frontend/node_modules
-              cp -a /cache-node_modules/. /workspace/frontend/node_modules/
+              cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
             fi
             if [ -z "$(ls -A /workspace/backend/target 2>/dev/null)" ]; then
               mkdir -p /workspace/backend/target

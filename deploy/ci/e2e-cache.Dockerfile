@@ -44,14 +44,13 @@ RUN pnpm e2e:install
 #    产物落到与 CI 一致的 target 路径，保证指纹可复用（只有本仓 crate 会在 CI 重编）。
 COPY backend/ /src/backend/
 WORKDIR /src/backend
+# 单条 RUN 内完成 fetch → build → 精简 → 挪位：若把 `mv` 单独成一条 RUN，会让 target
+# 被再复制一整个层（实测 +3.6GB）。合并后该层只留 /cache-target 与 registry。
+# /workspace 在 CI 会被 copy-on-write 卷遮蔽，故产物要挪到非遮蔽路径，由 hydrate 回填
+# （路径不变 ⇒ 指纹仍有效）。
+# 注：node_modules 不挪，hydrate 直接从 /src/frontend/node_modules 拷（省一层）。
 RUN cargo fetch --locked \
- && cargo build -p platform-server -p platform-cli --target-dir /workspace/backend/target
-
-# 精简：删 incremental 与本仓最终可执行文件（源码变更会重链接，缓存无意义）。
-RUN rm -rf /workspace/backend/target/debug/incremental \
- && find /workspace/backend/target/debug -maxdepth 1 -type f -executable ! -name '*.so' -delete
-
-# ⑥ /workspace 在 CI 会被 copy-on-write 卷遮蔽，故把预热产物挪到非遮蔽路径，
-#    由 e2e-ci 的 hydrate 阶段在冷节点回填（路径不变 ⇒ 指纹仍有效）。
-RUN mv /workspace/backend/target /cache-target \
- && mv /src/frontend/node_modules /cache-node_modules
+ && cargo build -p platform-server -p platform-cli --target-dir /workspace/backend/target \
+ && rm -rf /workspace/backend/target/debug/incremental \
+ && find /workspace/backend/target/debug -maxdepth 1 -type f -executable ! -name '*.so' -delete \
+ && mv /workspace/backend/target /cache-target
