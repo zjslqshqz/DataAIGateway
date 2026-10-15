@@ -157,10 +157,11 @@ main:
         - docker
       docker:
         image: node:20-bookworm
-        volumes:
-          # 只缓存后端 target（节点本地复用；冷节点由 hydrate 回填）。
-          # 不再缓存 node_modules：pnpm 的硬链接/symlink 结构跨层拷贝会丢可选原生依赖。
-          - /workspace/backend/target:copy-on-write
+        # ⚠️ 不要挂 /workspace/backend/target 卷：它与 backend-ci **共用同一节点级卷**，
+        #    而 backend-ci 是 rust:1.94-slim(trixie, **glibc 2.41**)、本作业是
+        #    node:20-bookworm(**glibc 2.36**)。混用时 e2e 会链到 2.41 编的产物
+        #    （含 glibc≥2.38 的 `__isoc23_sscanf`）→ `undefined symbol`。
+        #    本作业 target 一律由 hydrate 从本镜像回填（bookworm 一致）。
       env:
         # config 加载要求非空 JWT secret（fail-fast）；CI 用占位值
         PLATFORM_JWT_SECRET: e2e-only-not-a-real-secret
@@ -205,7 +206,8 @@ main:
             #   optionalDependencies 的已知 bug（npm/cli#4828），丢掉原生 binding 导致 vite 起不来。
             mkdir -p /workspace/frontend/node_modules
             cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
-            # 后端 target：仅冷节点回填（体积大）。
+            # 后端 target：本作业无节点级卷，始终从镜像回填（bookworm 一致，避免与
+            #   backend-ci 的 trixie/glibc 2.41 产物混用）。
             if [ -z "$(ls -A /workspace/backend/target 2>/dev/null)" ]; then
               mkdir -p /workspace/backend/target
               cp -a /cache-target/. /workspace/backend/target/
