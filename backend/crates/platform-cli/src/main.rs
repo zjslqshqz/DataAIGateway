@@ -10,6 +10,7 @@
 //! platform-cli user list
 //! platform-cli credential reencrypt --from-version 1 --old-key-file old.key
 //! platform-cli config validate --file config.yaml
+//! platform-cli audit purge --older-than-days 90 [--archive-dir DIR] [--dry-run]
 //! ```
 //!
 //! The platform metadata database URL comes from `--database-url` or the
@@ -25,6 +26,7 @@ use platform_core::{DatabaseType, Role};
 use platform_storage::Storage;
 use sqlx::postgres::PgPoolOptions;
 
+mod audit;
 mod config_cmd;
 mod credential;
 mod datasource;
@@ -66,6 +68,11 @@ enum Command {
     Config {
         #[command(subcommand)]
         cmd: ConfigCmd,
+    },
+    /// Audit-log retention maintenance.
+    Audit {
+        #[command(subcommand)]
+        cmd: AuditCmd,
     },
 }
 
@@ -199,6 +206,12 @@ enum ConfigCmd {
 }
 
 #[derive(Subcommand)]
+enum AuditCmd {
+    /// Purge audit rows older than a retention window (archiving first when asked).
+    Purge(audit::PurgeArgs),
+}
+
+#[derive(Subcommand)]
 enum CredentialCmd {
     /// Re-encrypt stored credentials onto a newer master-key version.
     Reencrypt(Box<ReencryptArgs>),
@@ -271,6 +284,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 CredentialCmd::Reencrypt(args) => credential::reencrypt(&storage, *args).await,
             }
         }
+        Command::Audit { cmd } => {
+            let storage = connect(&require_db_url(cli.database_url)?).await?;
+            match cmd {
+                AuditCmd::Purge(args) => audit::purge(&storage, args).await,
+            }
+        }
     }
 }
 
@@ -297,12 +316,49 @@ async fn connect(url: &str) -> anyhow::Result<Storage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::CommandFactory;
+    use clap::{CommandFactory, Parser};
 
     #[test]
     fn cli_definition_is_well_formed() {
         // Fails if the clap derive setup is internally inconsistent.
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn audit_purge_parses_its_flags() {
+        let cli = Cli::try_parse_from([
+            "platform-cli",
+            "audit",
+            "purge",
+            "--older-than-days",
+            "30",
+            "--archive-dir",
+            "/tmp/audit",
+            "--dry-run",
+        ])
+        .expect("valid audit purge invocation");
+
+        match cli.command {
+            Command::Audit {
+                cmd: AuditCmd::Purge(args),
+            } => {
+                assert_eq!(args.older_than_days, 30);
+                assert_eq!(
+                    args.archive_dir.as_deref(),
+                    Some(std::path::Path::new("/tmp/audit"))
+                );
+                assert!(args.dry_run);
+            }
+            _ => panic!("expected `audit purge`"),
+        }
+    }
+
+    #[test]
+    fn audit_purge_requires_older_than_days() {
+        let err = Cli::try_parse_from(["platform-cli", "audit", "purge"])
+            .err()
+            .expect("missing --older-than-days must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     #[test]

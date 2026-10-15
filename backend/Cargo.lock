@@ -3370,6 +3370,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "csv",
+ "metrics",
  "platform-core",
  "serde",
  "serde_json",

@@ -8,6 +8,10 @@
 //!
 //! Best-effort by design: errors are logged and retried on the next tick, never
 //! propagated — a retention failure must not take the platform down.
+//!
+//! `platform-cli audit purge` reuses [`purge_once`] (and [`count_expired`] for
+//! its `--dry-run` preview) so a manual purge archives-before-delete exactly
+//! like the scheduled loop.
 
 use std::time::Duration;
 
@@ -75,8 +79,13 @@ pub async fn purge_once(
         }
 
         let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
-        report.deleted += repo.delete_ids(&ids).await?;
+        let deleted = repo.delete_ids(&ids).await?;
+        report.deleted += deleted;
         report.batches += 1;
+        // Emit per batch so a later failure still accounts for what was purged.
+        if deleted > 0 {
+            metrics::counter!("platform_audit_purged_total").increment(deleted);
+        }
 
         if rows.len() < DEFAULT_BATCH_LIMIT as usize {
             break;
@@ -84,6 +93,13 @@ pub async fn purge_once(
     }
 
     Ok(report)
+}
+
+/// Rows a purge would delete right now, without deleting or archiving anything.
+/// Backs `platform-cli audit purge --dry-run`.
+pub async fn count_expired(repo: &AuditRepo, audit: &AuditConfig) -> Result<u64, PlatformError> {
+    let cutoff = retention_cutoff(Utc::now(), audit.retention_days);
+    repo.count_older_than(cutoff).await
 }
 
 /// The retention task. Reads the live config every iteration and never returns;

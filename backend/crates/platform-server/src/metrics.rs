@@ -34,6 +34,10 @@ pub fn install() -> PrometheusHandle {
         "platform_datasource_health",
         "1 when a data source is healthy, 0 otherwise."
     );
+    metrics::describe_counter!(
+        "platform_audit_purged_total",
+        "Audit rows deleted by the retention task or `platform-cli audit purge`."
+    );
     metrics::describe_gauge!(
         "platform_build_info",
         "Constant 1; carries the build version label."
