@@ -22,11 +22,12 @@ main:
       services:
         - docker
       docker:
+        # 仅作为 `docker:cache` 构建缓存镜像时的基底；真正的编译阶段改用缓存镜像
+        # （见 stages 的 `image: $BACKEND_CACHE_IMAGE`）。
         image: rust:1.94-slim
         volumes:
-          # 注意：不要挂载 /usr/local/rustup —— 它会遮蔽镜像自带的 rustup home，
-          # 导致 rustup 找不到默认工具链（"no default is configured"）。
-          - /usr/local/cargo/registry:copy-on-write
+          # 只缓存 target。注意：**不再挂 /usr/local/cargo/registry** —— 依赖已随缓存
+          # 镜像固化，再挂一个空的节点级卷反而会遮蔽镜像内已 fetch 的 registry。
           - /workspace/backend/target:copy-on-write
       env:
         # config 加载要求 PLATFORM_JWT_SECRET 非空（fail-fast）；CI 用占位值
@@ -35,26 +36,45 @@ main:
         # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
         PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       stages:
-        # rust:*-slim 默认不含 clippy / rustfmt，需显式安装
-        - name: toolchain
-          script: rustup component add clippy rustfmt
-        # 原生构建依赖：openssl-sys(via hashicorp_vault→native-tls) 需要
-        # pkg-config + libssl-dev；aws-lc-sys(via rust-mcp-sdk→jsonwebtoken) 需要 cmake。
-        - name: native-deps
-          script: >-
-            apt-get update && apt-get install -y --no-install-recommends
-            pkg-config libssl-dev cmake perl
+        # 跨节点缓存：把 toolchain / native-deps / registry / 预热 target 固化成镜像。
+        # 版本键 = sha1(deploy/ci/backend-cache.Dockerfile + backend/Cargo.lock)——
+        # **只有 Cargo.lock（或该 Dockerfile）变化才重建**，源码变更不触发重建，于是
+        # 冷节点也能复用第三方依赖的编译产物（消掉「冷节点全量重编」这一最坏情况）。
+        # `sync: true` 确保镜像 push 完成后再进入后续阶段。
+        - name: backend cache image
+          type: docker:cache
+          options:
+            dockerfile: deploy/ci/backend-cache.Dockerfile
+            by:
+              - backend
+            versionBy:
+              - backend/Cargo.lock
+            sync: true
+          exports:
+            name: BACKEND_CACHE_IMAGE
+        # 把镜像内预热的 target 回填到作业的 copy-on-write 卷（同节点跨运行也能复用）。
+        # 镜像里产物位于 /cache-target（/workspace/backend/target 在 CI 会被上面的卷遮蔽）。
+        - name: hydrate warm target
+          image: $BACKEND_CACHE_IMAGE
+          script: |
+            mkdir -p /workspace/backend/target
+            cp -a /cache-target/. /workspace/backend/target/
+        # 以下编译阶段统一使用缓存镜像：自带 clippy/rustfmt、原生构建依赖与已 fetch 的 registry。
         - name: fmt
+          image: $BACKEND_CACHE_IMAGE
           script: cd backend && cargo fmt --all -- --check
         - name: clippy
+          image: $BACKEND_CACHE_IMAGE
           script: cd backend && cargo clippy --workspace --all-targets -- -D warnings
         - name: test
+          image: $BACKEND_CACHE_IMAGE
           script: cd backend && cargo test --workspace
         # C4：容器集成用例（testcontainers：PG / MySQL / Vault）。默认 `#[ignore]`，
         # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
         # 注：本沙箱（CNB 云开发）与 CNB Runner 均只放行白名单宿主端口，随机端口不可达，
         # 故把容器固定映射到白名单端口（见下方 env 与 docs/local-dev.md §10.1）。
         - name: container-tests
+          image: $BACKEND_CACHE_IMAGE
           env:
             # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
             # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
