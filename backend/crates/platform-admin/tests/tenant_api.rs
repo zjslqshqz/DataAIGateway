@@ -87,9 +87,8 @@ async fn tenant_crud_roundtrip() {
     assert_eq!(envelope["data"]["id"], id);
     assert_eq!(envelope["data"]["name"], "Acme Corp");
 
-    // List is paginated and well-formed. Rows are ordered oldest-first, so the
-    // just-created tenant sits on the last page — assert the envelope shape and
-    // count here, and rely on the `GET {id}` below to prove the row is readable.
+    // List is paginated and **newest-first** (§5.4): the just-created tenant
+    // must land on page 1 — that ordering is exactly what this test locks in.
     let (status, envelope) = call(&harness.app, "GET", "/api/v1/tenants", Some(&admin), None).await;
     assert_eq!(status.as_u16(), 200, "list envelope: {envelope}");
     assert!(
@@ -99,8 +98,8 @@ async fn tenant_crud_roundtrip() {
     assert!(
         envelope["data"]["items"]
             .as_array()
-            .is_some_and(|a| !a.is_empty()),
-        "list should return a non-empty page: {envelope}"
+            .is_some_and(|a| a.iter().any(|t| t["id"] == id)),
+        "newest-first: the just-created tenant `{id}` must appear on page 1: {envelope}"
     );
 
     // Read one.

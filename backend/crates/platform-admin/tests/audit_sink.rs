@@ -1,8 +1,9 @@
 //! Integration test: the SQL-backed audit sink actually persists records.
 //!
-//! Skipped (early return) unless `TEST_DATABASE_URL` or `DATABASE_URL` is set,
-//! matching the convention in `platform-storage/tests/repos.rs`, so `cargo test`
-//! stays green without a database.
+//! Skipped (early return) unless `TEST_DATABASE_URL` is set, matching the
+//! convention in `platform-storage/tests/repos.rs`, so `cargo test` stays green
+//! without a database. No `DATABASE_URL` fallback — point it at a scratch DB,
+//! never the dev database.
 
 use platform_admin::StorageAuditSink;
 use platform_gateway::{status, AuditRecord, AuditSink};
@@ -10,9 +11,8 @@ use platform_storage::{migrator, AuditQuery, AuditRepo};
 use sqlx::PgPool;
 
 async fn setup() -> Option<PgPool> {
-    let url = std::env::var("TEST_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .ok()?;
+    // `TEST_DATABASE_URL` only — see the module docs.
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let pool = PgPool::connect(&url).await.ok()?;
     migrator().run(&pool).await.ok()?;
     Some(pool)

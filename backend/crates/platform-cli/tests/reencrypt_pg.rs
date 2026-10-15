@@ -6,8 +6,8 @@
 //! unit tests cannot — the database sweep, the mirrored columns
 //! (`credential_ref` / `credential_enc` / `key_version`) and idempotency.
 //!
-//! Requires a PostgreSQL reachable via `TEST_DATABASE_URL` / `DATABASE_URL`;
-//! skipped when unset, matching `platform-admin/tests/audit_sink.rs`.
+//! Requires a PostgreSQL reachable via `TEST_DATABASE_URL` (a **scratch** DB, not
+//! the dev database); skipped when unset, matching `platform-admin/tests/audit_sink.rs`.
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -27,18 +27,16 @@ fn master_key(byte: u8) -> MasterKey {
 }
 
 async fn setup() -> Option<PgPool> {
-    let url = std::env::var("TEST_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .ok()?;
+    // `TEST_DATABASE_URL` only — no `DATABASE_URL` fallback, so a plain
+    // `cargo test` cannot write into the dev database.
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
     let pool = PgPool::connect(&url).await.ok()?;
     platform_storage::migrator().run(&pool).await.ok()?;
     Some(pool)
 }
 
 fn db_url() -> String {
-    std::env::var("TEST_DATABASE_URL")
-        .or_else(|_| std::env::var("DATABASE_URL"))
-        .expect("checked by setup()")
+    std::env::var("TEST_DATABASE_URL").expect("checked by setup()")
 }
 
 /// Build the record the CLI is expected to rotate: an encrypted credential at
