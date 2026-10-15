@@ -35,6 +35,8 @@ main:
         # 主密钥在 platform-server 启动时才读取（cargo test 本身不需要）；
         # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
         PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        # 与缓存镜像一致：关掉增量编译，保证两侧 fingerprint 一致、且省磁盘
+        CARGO_INCREMENTAL: "0"
       stages:
         # 跨节点缓存：把 toolchain / native-deps / registry / 预热 target 固化成镜像。
         # 版本键 = sha1(deploy/ci/backend-cache.Dockerfile + backend/Cargo.lock)——
@@ -52,13 +54,19 @@ main:
             sync: true
           exports:
             name: BACKEND_CACHE_IMAGE
-        # 把镜像内预热的 target 回填到作业的 copy-on-write 卷（同节点跨运行也能复用）。
-        # 镜像里产物位于 /cache-target（/workspace/backend/target 在 CI 会被上面的卷遮蔽）。
+        # 把镜像内预热的 target 回填到作业的 copy-on-write 卷。
+        # 仅在**冷节点**（卷为空）时才回填：热节点的卷里已有上一次的依赖产物，直接复用即可，
+        # 避免每次都拷一份数 GB 的 target。镜像里产物位于 /cache-target（该路径在 CI 会被卷遮蔽）。
         - name: hydrate warm target
           image: $BACKEND_CACHE_IMAGE
           script: |
-            mkdir -p /workspace/backend/target
-            cp -a /cache-target/. /workspace/backend/target/
+            if [ -z "$(ls -A /workspace/backend/target/debug/deps 2>/dev/null)" ]; then
+              echo "cold node → hydrate warm target from cache image"
+              mkdir -p /workspace/backend/target
+              cp -a /cache-target/. /workspace/backend/target/
+            else
+              echo "warm node → reuse existing target volume"
+            fi
         # 以下编译阶段统一使用缓存镜像：自带 clippy/rustfmt、原生构建依赖与已 fetch 的 registry。
         - name: fmt
           image: $BACKEND_CACHE_IMAGE

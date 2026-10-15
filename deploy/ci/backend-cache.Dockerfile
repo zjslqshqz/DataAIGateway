@@ -20,6 +20,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # rust:*-slim 默认不含 clippy / rustfmt。
 RUN rustup component add clippy rustfmt
 
+# CI 不需要增量编译：既省镜像体积（incremental 目录曾达 ~2GB），也避免跨容器的
+# 指纹不一致。.cnb.yml 的 backend-ci 同步设了同名 env，保证两侧指纹一致。
+ENV CARGO_INCREMENTAL=0
+
 # 源码放在 /src（不占用 /workspace，避免与 CI 侧 git checkout 到 /workspace 冲突）；
 # 编译产物统一输出到 /workspace/backend/target —— 与 CI 编译时的 target 路径**完全一致**，
 # 否则 cargo/rustc 会因输出目录不同判指纹失效、全量重编，缓存就白做了。
@@ -27,11 +31,20 @@ WORKDIR /src
 COPY backend/ /src/
 
 RUN cargo fetch --locked
+# 预热第三方依赖（含 dev-dependencies：--all-targets 才会带上 testcontainers 等）。
+# 这是冷节点最耗时的部分。
 RUN cargo build  --workspace --all-targets --target-dir /workspace/backend/target
-# 同时预热 clippy 产物（clippy 与 build 的 fingerprint 不同，只 prewarm build 的话
-# CI 的 clippy 门禁仍会全量重编）。
+# 再预热 clippy 的 rmeta（clippy 与 build 的 fingerprint 不同；只 prewarm build 的话
+# CI 的 clippy 门禁仍会重编依赖）。
 RUN cargo clippy --workspace --all-targets --target-dir /workspace/backend/target -- -D warnings
 
+# 精简镜像：删掉 incremental，以及本仓 crate 的**最终二进制/测试可执行文件**
+# （每次 PR 都会因源码变更重新链接，缓存它们无意义）。保留 deps/ 的 rlib|rmeta 与
+# build/ 的构建脚本输出——它们才是可跨 PR 复用的依赖产物。
+RUN rm -rf /workspace/backend/target/debug/incremental \
+ && find /workspace/backend/target/debug/deps -maxdepth 1 -type f -executable ! -name '*.so' -delete \
+ && find /workspace/backend/target/debug      -maxdepth 1 -type f -executable ! -name '*.so' -delete
+
 # /workspace/backend/target 在 CI 会被 copy-on-write 卷遮蔽，故把预热产物挪到非遮蔽
-# 路径，由 backend-ci 的 hydrate 阶段回填到卷里（路径不变 ⇒ 指纹仍有效）。
+# 路径，由 backend-ci 的 hydrate 阶段在冷节点回填（路径不变 ⇒ 指纹仍有效）。
 RUN mv /workspace/backend/target /cache-target
