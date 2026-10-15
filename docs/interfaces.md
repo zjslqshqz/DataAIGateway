@@ -495,10 +495,16 @@ impl McpCatalog {
 1. **产出必须落在 `/workspace`**。成员会话可能被隔离在 `.codebuddy/worktrees/bg-*`（系统级
    worktree 隔离），只写那里**不算交付**。写完须同步到 `/workspace` 再验证——
    在隔离 worktree 里跑测试等于自测空气。
+   **交付机制**（本批实测）：在各自 worktree 生成 patch —— `git add -N . && git diff > p.patch` —— 再到
+   `/workspace` `git apply p.patch`；**共享文件走 3-way merge，不得覆盖**；`backend/Cargo.lock` 以
+   **`/workspace` 重新生成**为准（不在本地 worktree 生成）。
 2. **汇报必须附真实命令输出**，「声称完成」一律不采信。本批出现过「零改动却报完成」与
    「编译不过却报全绿」。统一验收口径：`git status --short` 能看到自己新增的文件 +
    后端 `cargo fmt --check` / `clippy --all-targets -D warnings` / 相关 crate `cargo test` +
    前端 `corepack pnpm verify`。
+   **标 done 前必须先落 `/workspace` 并附证据**：`git status --short` 可见自己改动 + 门禁输出；
+   缺少落盘证据的 done 一律视为**未完成**，集成方有权重开。（本批 t16 在文档零改动的情况下被标
+   done，后重开为 t18。）
 3. **不越界改文件**：严格按本节的 owner 划分；`docs/**` 只有 docs owner（CodeBuddy）能改。
 4. **契约先冻结再并行**：动手前先读本文件对应章节并按其形状实现，不要自创；
    发现契约缺口或有异议，回报 docs owner 由其更新后再动代码（§10.1/§11.1/§12.1 即此机制产物）。
@@ -510,6 +516,8 @@ impl McpCatalog {
 6. **提交权收归集成方**：成员不 `git commit` / `git push`；由集成方在全员空闲（冻结）
    后统一跑门禁并提交，既避免半成品入库，也避免并发构建使门禁结果不可信。
 7. **一个文件一个 owner**：需要两人改同一文件时，串行派发并等待完成事件，不要并行。
+   **共享文件细则**：`platform-admin/src/dto.rs`、各 `Cargo.toml`、`backend/Cargo.lock` 被多人改动时
+   **串行**处理并用 **3-way 合并**；`Cargo.lock` 只在交付树（`/workspace`）生成。
 8. **收到「任务」先验证它真实存在**：确认 `ChannelTasks list` 里有该任务、且本文件里有对应的
    契约章节，两者缺一就**不要动代码**，回报文档 owner 澄清。理由：曾出现「任务创建事件已送达、
    但看板无该任务且契约章节不存在」的幽灵任务（§16.4「token 采样」），若照做会产出无人认领、
@@ -517,8 +525,12 @@ impl McpCatalog {
 9. **文档准确性双向门禁**：`progress.md` / 契约里宣称「已实现」的每一项须有**代码路径佐证**
    （文件 / 路由 / 符号）；既禁**漏记**（已实现未写）也禁**反向漏记**（写了未实现）。发现不一致
    立即回报文档 owner 更正，**不得据错误文档动工**。本批两例：凭证加密漏记、用户管理 API 反向漏记。
+   **代码落地后须在同一批回改受影响的「已知限制」段落**，避免文档滞后。（本批 §7.9/§7.10 因
+   C1–C3 落地而过时，后由 t19 修正。）
 10. **接单先验证前置假设**：任务里「XX 已就绪」属**待验证断言**，接单第一步用命令核实
     （`grep` / `ls` / 契约章节）；不成立即报阻塞，不空等、不按假设开工。
+   **本批案例**：B1 任务写「后端 API 已就绪」，实际 `platform-admin` 无任何 `/api/v1/users*` 路由、
+   `UserRepo` 无改角色/删除方法；接单方先核实（`grep` / `ls` / 契约章节）后才报阻塞，避免了空做。
 11. **完成定义（DoD）**：① 变更落在 `/workspace`；② `git status --short` 可见新增/修改文件；
     ③ 贴**真实命令与输出**（后端 `cargo fmt --check` / `clippy --all-targets -D warnings` /
     相关 crate `cargo test`；前端 `pnpm verify`）；④ 涉及契约**已先冻结**；⑤ 频道一句话报
@@ -527,6 +539,9 @@ impl McpCatalog {
 13. **`tests/` 目录单一 owner**（本批 = 测试工程）；其余成员单测写在各自 `src` 的 `#[cfg(test)]` 内。
 14. **契约单写者**：`docs/interfaces.md` 同一时刻只允许**一个**写者（本批 = 文档同步），
     他人只提供文本、**禁止并发编辑**。
+15. **越界即回退（细化）**：`docs/**` 仅文档 owner 可改。本批出现非文档 owner 直接编辑
+    `docs/progress.md`（**内容对、流程错**）；同类改动应把**文本交给文档 owner 落笔**，
+    不要自己写该文件。
 
 > **契约本身**（`platform-core` 对外类型 / 错误 / `authorize` 签名）如需变更，**先在群里提出**，由 CodeBuddy 更新本文件后再动代码。
 
@@ -546,6 +561,15 @@ impl McpCatalog {
 | `docs/interfaces.md`、`docs/progress.md`、`docs/dev-plan-v2.md` | 文档同步 |
 | `deploy/**`、`docker-compose*.yml` | 本批**无 owner**（未开工） |
 | `README.md`、`.env.example` | 文档同步（本批由 t16 登记；文档/配置文本类型） |
+
+### 14.3 批次复盘（2026-10-15 v2）
+
+按主题记录本批（dev-plan-v2）暴露的问题（现象 → 触发规则 → 处置），供后续批次参考：
+
+- ① **交付位置**：多成员改动滞留各自 worktree（核实时仅 2/5 进 `/workspace`）→ #1 / #2 → 强制落盘（patch + 3-way）后于交付树重跑门禁。
+- ② **空标 done**：t16 文档零改动却标 done → #2 / #11 → 重开为 t18，要求先贴 `grep` / `git status` 证据。
+- ③ **文档双向失真**：凭证加密「漏记」+ 用户管理 API「反向漏记」+ §7.9/§7.10 过时 → #9 → 分别由 t1 / t13 / t19 修正。
+- ④ **共享文件冲突**：`dto.rs` / `Cargo.toml` / `Cargo.lock` 被多人改 → #7 → 串行 + 3-way 合并，`Cargo.lock` 于交付树重生成。
 
 ---
 
