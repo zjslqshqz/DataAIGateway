@@ -102,9 +102,9 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/mcp/prompts/{name}/render` | 渲染提示词（body `{"arguments"}`） |
 | POST | `/api/v1/mcp/sql/precheck` | SQL **只读预检**（不执行）：`{datasource_id, sql}` → `{allowed}` 或 `{allowed:false, reason}`；判定复用 `guard_sql`；数据源不存在 → 404。空串/语法错误返回裁决式 `allowed:false`（§15.1） |
 | GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
-| GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin）—— ⚠️ **未实现（B1）**，当前仅有规格，见 `interfaces.md §5.3` |
-| PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级）—— ⚠️ **未实现（B1）** |
-| DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删）—— ⚠️ **未实现（B1）** |
+| GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin）—— ✅ **已实现（B1，2026-10-15）**，见 `interfaces.md §5.3` |
+| PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级）—— ✅ **已实现（B1，2026-10-15）** |
+| DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删）—— ✅ **已实现（B1，2026-10-15）** |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
 | GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
@@ -225,15 +225,15 @@ docker compose up -d          # 界面 http://<host>:8080
 2. ~~**外部 MCP 目标无前端页面**~~：✅ 已完成（2026-10-15）。`/mcp-external` 页面已上线，支持列表/新增/删除。
 3. ~~**inline 明文凭证**~~：✅ 已完成（2026-10-15）。`PLATFORM_ALLOW_INLINE_CREDENTIALS` 环境变量控制开关（默认关闭）；DTO 层 `validate_credential_ref(allow_inline)` 参数化；`CompositeResolver` 用配置构建；CLI 同步支持。
 4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
-   用户管理**后端 REST API 与前端页面均未实现**（原文「后端 API 已就绪」有误，2026-10-15 更正）：`platform-admin` 的 `ADMIN_ROUTES` 无任何 `/api/v1/users*` 路由，存储层 `UserRepo` 仅有 `create`/`get`/`get_by_username`/`list_by_tenant`（**无**改角色、**无**删除方法），用户当前只能经 `platform-cli user add/list`（§3.7）或启动引导（§3.8）创建。`GET/POST /api/v1/users`、`PATCH /api/v1/users/{id}/role`、`DELETE /api/v1/users/{id}` 属 **B1** 待实现，规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
-5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
+   用户管理**后端 API（t11，2026-10-15）与前端 `/users` 页（t5）均已实现**：`platform-admin` 新增 `handlers/users.rs` 与 4 条 `/api/v1/users*` 路由；存储层 `UserRepo` 增加改角色 / 删除（事务化，含防自删与防最后一个 admin 降级/删除）。规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
+5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `TESTCONTAINERS_HOST_OVERRIDE` + `tests/support::host_of` 解析）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；CI 尚未接入（候选见 `docs/dev-plan-v2.md` §5 / `.cnb.yml`）。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
-7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。
+7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（9 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**，是否纳入 CI 门禁待定（见 `docs/dev-plan-v2.md` §5）。
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
-   仍**未实现**：`daily_quota`（每日配额，需按日持久化计数器 + 跨天重置）。
-9. **SQL 预检端点的 404 与权限分支没有自动化回归**：`platform-admin` 目前没有 HTTP 级测试脚手架（建真实例需手拼 `AppConfig` + MasterKey 环境变量 + 15 参 `AdminState`，成本/脆弱度高）。已自动化的部分：把判定抽成纯函数 `precheck_verdict` 后有 4 个用例（allowed / DROP 拒 / 空串拒 / wire 形状）+ 路由登记用例；**「数据源不存在→404」与「无 tool:call→403」仅由端到端冒烟覆盖**（本次已实测通过，但无回归保护）。若将来加脚手架应优先补这两条。
-10. **PG/MySQL 自省新路径无自动化测试**：`describe_table` 的 `comment`/`foreign_keys`/`estimated_rows` 在 SQLite 有单测覆盖；PG 由集成方**用真实 PG 实测验证过**（列注释、真实外键约束名、ANALYZE 后的 `reltuples` 估算），MySQL 仅经编译与 SQL 审阅，三方言均**无**容器化回归（testcontainers 默认 `#[ignore]`）。
+   `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
+9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需 `TEST_DATABASE_URL`/`DATABASE_URL`，未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
+10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`），CI 未接。
 
 ---
 
