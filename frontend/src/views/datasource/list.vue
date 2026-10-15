@@ -103,8 +103,8 @@
       </template>
     </a-table-column>
 
-    <DataSourceForm v-model:open="drawerOpen" :editing="editing" @saved="load" />
   </AppListPage>
+  <DataSourceForm v-model:open="drawerOpen" :editing="editing" @saved="load" />
 </template>
 
 <script setup lang="ts">
