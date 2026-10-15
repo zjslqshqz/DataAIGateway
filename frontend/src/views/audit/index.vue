@@ -9,7 +9,9 @@
     @change="onTableChange"
   >
     <template #extra>
-      <a-button @click="onExport">{{ $t('audit.export') }}</a-button>
+      <a-button :loading="exporting" data-testid="audit-export" @click="onExport">
+        {{ exporting ? $t('audit.exporting') : $t('audit.export') }}
+      </a-button>
     </template>
 
     <template #filters>
@@ -112,6 +114,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
 import AppListPage from '@/components/AppListPage.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
@@ -119,9 +123,12 @@ import { useAuditStore } from '@/stores/audit'
 import { AUDIT_STATUSES, auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
 import type { AuditLog } from '@/types/audit'
 
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const store = useAuditStore()
+/** 导出进行中：按钮转圈并禁用重复点击（optimization-plan §3.3 导出进度）。 */
+const exporting = ref(false)
 const range = ref<any>(null)
 /** 由仪表盘下钻带入的时间窗（`/audit?from=&to=`）；选择器为空时优先生效。 */
 const presetFrom = ref<string>()
@@ -176,13 +183,21 @@ function onTableChange(p: any) {
 }
 
 async function onExport() {
-  const blob = await auditApi.exportLogs(buildParams())
-  const url = URL.createObjectURL(blob as unknown as Blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `audit-logs-${Date.now()}.csv`
-  a.click()
-  URL.revokeObjectURL(url)
+  exporting.value = true
+  try {
+    const blob = await auditApi.exportLogs(buildParams())
+    const url = URL.createObjectURL(blob as unknown as Blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `audit-logs-${Date.now()}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+    message.success(t('audit.exportSuccess'))
+  } catch {
+    message.error(t('audit.exportFailed'))
+  } finally {
+    exporting.value = false
+  }
 }
 
 onMounted(() => {

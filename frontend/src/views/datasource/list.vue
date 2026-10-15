@@ -10,10 +10,18 @@
     @change="onTableChange"
   >
     <template #extra>
-      <a-button type="primary" data-testid="ds-create" @click="openCreate">
-        <template #icon><PlusOutlined /></template>
-        {{ $t('datasource.create') }}
-      </a-button>
+      <a-space>
+        <a-tooltip :title="$t('datasource.refreshHealthHint')">
+          <a-button data-testid="ds-refresh-health" :loading="refreshing" @click="onRefresh">
+            <template #icon><ReloadOutlined /></template>
+            {{ $t('datasource.refreshHealth') }}
+          </a-button>
+        </a-tooltip>
+        <a-button type="primary" data-testid="ds-create" @click="openCreate">
+          <template #icon><PlusOutlined /></template>
+          {{ $t('datasource.create') }}
+        </a-button>
+      </a-space>
     </template>
 
     <template #filters>
@@ -143,7 +151,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { PlusOutlined } from '@ant-design/icons-vue'
+import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import AppListPage from '@/components/AppListPage.vue'
 import DataSourceForm from './components/DataSourceForm/index.vue'
 import { useDataSourceStore } from '@/stores/datasource'
@@ -165,6 +173,8 @@ const query = reactive<dsApi.DataSourceQuery>({ type: undefined, status: undefin
 /** 批量操作勾选的行 id。 */
 const selectedKeys = ref<string[]>([])
 const bulkBusy = ref(false)
+/** 手动刷新（重拉列表 + 重测当前页健康度）进行中。 */
+const refreshing = ref(false)
 
 const rowSelection = computed(() => ({
   selectedRowKeys: selectedKeys.value,
@@ -181,7 +191,7 @@ const pagination = computed(() => ({
 }))
 
 function load() {
-  store.fetchList({ ...query, page: page.value, page_size: pageSize.value })
+  return store.fetchList({ ...query, page: page.value, page_size: pageSize.value })
 }
 function onSearch() {
   page.value = 1
@@ -257,6 +267,36 @@ async function bulkDelete() {
   } finally {
     bulkBusy.value = false
   }
+}
+
+/** 手动刷新：先重拉列表，再对当前页逐行重测连接刷新健康度（optimization-plan §3.3）。 */
+async function onRefresh() {
+  refreshing.value = true
+  try {
+    await load()
+    await refreshHealth()
+    message.success(t('datasource.healthRefreshed'))
+  } finally {
+    refreshing.value = false
+  }
+}
+
+async function refreshHealth() {
+  await Promise.all(
+    store.list.map(async (record) => {
+      try {
+        const res = await dsApi.testConnection(record.id)
+        healthMap[record.id] = {
+          datasource_id: record.id,
+          healthy: res.status === 'healthy',
+          latency_ms: res.latency_ms ?? undefined,
+          error: res.error ?? undefined,
+        }
+      } catch {
+        // 单行检测失败不阻断其它行
+      }
+    }),
+  )
 }
 
 onMounted(load)
