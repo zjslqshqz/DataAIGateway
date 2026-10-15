@@ -43,13 +43,19 @@ test('租户管理：新建 → 重命名 → 删除 全链路', async ({ page }
   await expect(page.getByRole('cell', { name: id, exact: true })).toBeVisible({ timeout: 10_000 })
 
   // 重命名
-  await page.getByRole('row', { name: new RegExp(id) }).getByText('编辑').click()
+  await page
+    .getByRole('row', { name: new RegExp(id) })
+    .getByText('编辑')
+    .click()
   await page.getByTestId('tenant-rename-name').fill(renamed)
   await page.locator('.ant-modal-footer button.ant-btn-primary').click()
   await expect(page.getByRole('cell', { name: renamed, exact: true })).toBeVisible({ timeout: 10_000 })
 
   // 删除（popconfirm 二次确认）；新建的空租户可删
-  await page.getByRole('row', { name: new RegExp(id) }).getByText('删除').click()
+  await page
+    .getByRole('row', { name: new RegExp(id) })
+    .getByText('删除')
+    .click()
   await page.locator('.ant-popover button.ant-btn-primary').click()
   await expect(page.getByRole('cell', { name: id, exact: true })).toHaveCount(0, { timeout: 10_000 })
 })
