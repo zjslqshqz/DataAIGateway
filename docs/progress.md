@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-14 · 对应 `main`（PR #1–#12 + P0/P1 治理批次：限流与审计落地、工具策略 §10、权限矩阵 §11、resources/prompts §12）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-15 · 对应 `main`（PR #1–#12 + P0/P1 治理批次 + 外部 MCP 目标管理页面 + inline 凭证测试模式开关）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 
 ---
@@ -48,7 +48,7 @@ config/   默认配置 default.yaml
 ### 3.1 数据源管理（platform-datasource / platform-admin）
 
 - 支持 **PostgreSQL / MySQL / SQLite**；连接信息、连接池参数、只读开关、允许 schema 列表。
-- **凭据三种引用方式**（禁止明文落库）：`env`（环境变量）、`vault`（HashiCorp Vault，自动识别 KV v1/v2 并按 key 取值）、`k8s`（Kubernetes Secret）；`inline` 明文默认被拒。
+- **凭据三种引用方式**（禁止明文落库）：`env`（环境变量）、`vault`（HashiCorp Vault，自动识别 KV v1/v2 并按 key 取值）、`k8s`（Kubernetes Secret）；`inline` 明文默认被拒，可通过 `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` 开启测试模式（默认关闭，生产环境必须关闭）。
 - 连接池**启动时创建一次**（非按请求），注册表为内存 `DashMap`，支持健康检查（不可达返回 unhealthy 而非 panic）。
 - 每次查询设语句级超时（PG `SET LOCAL statement_timeout` / MySQL 只读事务 + `MAX_EXECUTION_TIME` / SQLite tokio 超时）。
 
@@ -101,6 +101,9 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/mcp/prompts/{name}/render` | 渲染提示词（body `{"arguments"}`） |
 | POST | `/api/v1/mcp/sql/precheck` | SQL **只读预检**（不执行）：`{datasource_id, sql}` → `{allowed}` 或 `{allowed:false, reason}`；判定复用 `guard_sql`；数据源不存在 → 404。空串/语法错误返回裁决式 `allowed:false`（§15.1） |
 | GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
+| GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin） |
+| PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级） |
+| DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删） |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
 | GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
@@ -140,6 +143,7 @@ config/   默认配置 default.yaml
 | `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps` + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
 | `/mcp-resources` | 资源浏览 | 列出可见资源与资源模板，点击读取并按 mimeType 展示（JSON 美化 / SQL 原文） |
 | `/mcp-prompts` | 提示词 | 按 `PromptSpec.arguments` 生成表单（必填校验）→ 渲染 → 展示 role + 消息正文 |
+| `/mcp-external` | 外部 MCP 目标 | 列表（名称/传输方式/地址/状态）、新增抽屉（name/url/transport/enabled）、删除（仅 admin） |
 | `/mcp-debug` | 调试与联调 | 调用模板（**存 localStorage**，`dai.toolTemplates.v1`）保存/加载/一键复现；生成 stdio 与 HTTP 的 MCP 客户端配置片段（含协议版本与 `Mcp-Name` 提示） |
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
@@ -154,7 +158,7 @@ config/   默认配置 default.yaml
 
 > **§3.1/§3.2 设计基线与组件层（2026-10-14）**：新增 `src/theme/tokens.ts` + `src/theme/antd.ts` + `src/styles/tokens.css`（经 `a-config-provider` 注入，`main.ts` 引入），页面不再散写色值/尺寸；抽出共享组件 `AppListPage`（筛选栏+表格+分页+空态/错误态）、`AsyncState`、`FormDrawer`、`StatusTag`（沿用「单一来源」模式），并**已迁移 8 个页面**（datasource 列表/表单、audit、mcp-tools、tool-policies、roles、mcp-resources、mcp-prompts）。
 >
-> 注：**外部 MCP 目标管理**前端已封装 API（`listExternal/createExternal/removeExternal`），但**暂无对应页面**（后端接口已就绪）。
+> 注：**外部 MCP 目标管理**前端页面已上线（`/mcp-external`），API 封装（`listExternal/createExternal/removeExternal`）与后端接口均已就绪。
 
 ---
 
@@ -217,10 +221,10 @@ docker compose up -d          # 界面 http://<host>:8080
 ## 7. 已知限制与未完成
 
 1. **MCP 协议版本**：`rust-mcp-sdk` 2.0 实测仅支持草稿协议 `2026-07-28`（握手为 **`server/discover`**，没有 `initialize`），会拒绝已发布版本（2024-11-05 / 2025-06-18 等）。**因此使用 2025-06-18 的主流 MCP 客户端目前无法连接**。已确认不兼容旧版；如需兼容需换 SDK 或自研 JSON-RPC 端点。详见 `docs/interfaces.md §6.1`。
-2. **外部 MCP 目标无前端页面**：后端 API 已就绪，前端仅封装了 API 调用。
-3. **inline 明文凭证**：默认被服务端拒绝（合规要求）；目前没有「测试模式」开关；如需本地联调可加显式的 `PLATFORM_ALLOW_INLINE_CREDENTIALS`（默认关闭）。
+2. ~~**外部 MCP 目标无前端页面**~~：✅ 已完成（2026-10-15）。`/mcp-external` 页面已上线，支持列表/新增/删除。
+3. ~~**inline 明文凭证**~~：✅ 已完成（2026-10-15）。`PLATFORM_ALLOW_INLINE_CREDENTIALS` 环境变量控制开关（默认关闭）；DTO 层 `validate_credential_ref(allow_inline)` 参数化；`CompositeResolver` 用配置构建；CLI 同步支持。
 4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
-   用户管理仍**没有前端页面**（仅 CLI 与登录）；权限矩阵已有编辑页 `/roles`（见 §11）。
+   用户管理后端 API 已就绪（`GET/POST /api/v1/users`、`PATCH /api/v1/users/{id}/role`、`DELETE /api/v1/users/{id}`），前端页面**尚未创建**；权限矩阵已有编辑页 `/roles`（见 §11）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
 7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。
@@ -243,6 +247,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |
 | `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |
 | `RUST_LOG` | 日志级别（如 `debug`） |
+| `PLATFORM_ALLOW_INLINE_CREDENTIALS` | 允许 inline 明文凭证（仅本地测试，默认 `false`） |
 | 任意数据源凭证变量 | 写进 `.env`，compose 会注入容器，供「env」型凭证解析 |
 
 ---
