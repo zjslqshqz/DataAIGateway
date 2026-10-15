@@ -11,9 +11,11 @@ $:
         - vscode
         - docker
 # OPS-06: 持续集成 + 制品发布
-# - PR（目标分支 main）：全量校验（后端 fmt/clippy/test，前端 install/lint/build）
-# - main push：全量校验 + 构建「单镜像制品」（内置前端静态站点 + 后端 API/MCP + nginx），
-#   推送到 CNB Docker 制品库。部署方无需源码，直接：
+# - PR（目标分支 main）：全量校验（后端 fmt/clippy/test，前端 install/lint/build 等）
+# - 推送 Tag：构建「单镜像制品」（内置前端静态站点 + 后端 API/MCP + nginx），
+#   以 **Tag 名** 推送多架构镜像到 CNB Docker 制品库（同时更新 :latest）。
+#   —— main 分支的普通 push 不再构建/发布（2026-10-15 起改为「仅 Tag 触发」）。
+#   部署方无需源码，直接：
 #     docker compose -f docker-compose.deploy.yml up -d
 main:
   pull_request:
@@ -219,9 +221,14 @@ main:
             # 5) 全量 e2e
             pnpm e2e
 
-  # main 合并后：分架构在「原生节点」构建 → 合成多架构 manifest（arm64 不再走 QEMU 模拟）
-  push:
-    # 1) amd64：原生构建并推送 <sha>-amd64
+# 推送 Tag 时构建并发布镜像（main 分支普通 push 不再触发）。
+# tag_push 事件下 CNB_BRANCH = Tag 名（见 docs.cnb.cool/zh/build/trigger-rule.md、
+# build-in-env.md）；顶层 key 为 Tag 模式，`*` 匹配任意（不含 `/` 的）Tag。
+# 键加引号：YAML 里 `*` 是别名指示符。要限定前缀改成 `"v*":`；含 `/` 的 Tag 用 `"**":`。
+# 产物：<Tag>（多架构 manifest）与 :latest，均指向该 Tag 的构建。
+"*":
+  tag_push:
+    # 1) amd64：原生构建并推送 <tag>-amd64
     # 后端校验（fmt/clippy/test）已在 PR `backend-ci` 合并前把关；本仓禁止直推 main
     # （docs/progress.md §14.1「一律走 PR」），故此处不再重复，只做构建与发布。
     - name: release-amd64
@@ -244,9 +251,9 @@ main:
               --cache-from type=registry,ref="${IMAGE}:buildcache-amd64" \
               --cache-to type=registry,ref="${IMAGE}:buildcache-amd64",mode=max \
               -f deploy/Dockerfile.allinone \
-              -t "${IMAGE}:${CNB_COMMIT_SHORT}-amd64" \
+              -t "${IMAGE}:${CNB_BRANCH}-amd64" \
               --push .
-        # 注意：dev 镜像（deploy/Dockerfile.dev）**不再由 main 流水线发布**。
+        # 注意：dev 镜像（deploy/Dockerfile.dev）**不由流水线发布**。
         # 需要 dev 环境时请本地构建：docker build -f deploy/Dockerfile.dev -t app:dev .
         # （或直接用 docker-compose.dev.yml，它从源码构建。）
         - name: resolve amd64
@@ -254,7 +261,7 @@ main:
           options:
             key: built-amd64
 
-    # 2) arm64：原生 arm64/v8 节点构建并推送 <sha>-arm64（比模拟快很多）
+    # 2) arm64：原生 arm64/v8 节点构建并推送 <tag>-arm64（比模拟快很多）
     - name: release-arm64
       runner:
         tags: cnb:arch:arm64:v8
@@ -279,14 +286,14 @@ main:
               --cache-from type=registry,ref="${IMAGE}:buildcache-arm64" \
               --cache-to type=registry,ref="${IMAGE}:buildcache-arm64",mode=max \
               -f deploy/Dockerfile.allinone \
-              -t "${IMAGE}:${CNB_COMMIT_SHORT}-arm64" \
+              -t "${IMAGE}:${CNB_BRANCH}-arm64" \
               --push .
         - name: resolve arm64
           type: cnb:resolve
           options:
             key: built-arm64
 
-    # 3) 等两个架构都完成，用 imagetools 合成多架构 manifest（:latest 与提交号 tag）
+    # 3) 等两个架构都完成，用 imagetools 合成多架构 manifest（<Tag> 与 :latest）
     - name: release-manifest
       services:
         - docker
@@ -313,7 +320,7 @@ main:
         - name: create and push multi-arch manifest
           script: |
             docker buildx imagetools create \
-              -t "${IMAGE}:${CNB_COMMIT_SHORT}" \
+              -t "${IMAGE}:${CNB_BRANCH}" \
               -t "${IMAGE}:latest" \
-              "${IMAGE}:${CNB_COMMIT_SHORT}-amd64" \
-              "${IMAGE}:${CNB_COMMIT_SHORT}-arm64"
+              "${IMAGE}:${CNB_BRANCH}-amd64" \
+              "${IMAGE}:${CNB_BRANCH}-arm64"
