@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-平台功能已闭环：注册数据源 → 自动暴露为 MCP 工具 → 凭证隔离 / 只读守卫 / 多租户 / 限流 / 审计 / 工具治理 / 资源提示词 / 外部联邦，前端 13 页，单镜像多架构 + CI 门禁（M4-C4 新增 e2e / 容器用例作业，**首跑待验证**）。
+平台功能已闭环：注册数据源 → 自动暴露为 MCP 工具 → 凭证隔离 / 只读守卫 / 多租户 / 限流 / 审计 / 工具治理 / 资源提示词 / 外部联邦，前端 13 页，单镜像多架构 + CI 门禁（M4-C4 新增 e2e / 容器用例作业；**PR #17 首跑：e2e 通过，容器用例暴露端口白名单问题、已修复**）。
 
 剩余工作收敛为四类：**文档一致性、凭证体系收尾、测试纵深、UI 收口**，外加一项**需拍板才能排期的协议兼容问题**。
 
@@ -35,7 +35,7 @@
 ## 2. 待办清单（按优先级）
 
 > **状态订正（2026-10-15，t12）**：以下待办**已落地**，无需再排期——**A1**（`crypto.rs` FILE 来源）、**A2**（CLI `credential reencrypt`）、**B1**（`/users` 前后端 + t11）、**B2**（`daily_quota`）、**E2**（i18n 硬编码已清零）。**D1–D3** 已随 `progress.md` 本次修订一并完成。
-> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B4**（多租户 UI，最低优先）。**B3** ✅ 存储层 + 配置 + **服务端装配均已落盘**（t18，2026-10-15：`main.rs:110` spawn `run_retention_loop`；`retention_days` 缺省 0 = 不清理，见 `interfaces.md §17.4`）；**C4** ✅ 已接入 CI 门禁（PR `container-tests` + `e2e-ci`，首跑待验证）；**E1/E3/E4** M4-E 收口（E1 ✅ 已满足 / E4 ✅ 完成 / E3 ⚠️部分，余 3 项延后）。
+> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B4**（多租户 UI，最低优先）。**B3** ✅ 存储层 + 配置 + **服务端装配均已落盘**（t18，2026-10-15：`main.rs:110` spawn `run_retention_loop`；`retention_days` 缺省 0 = 不清理，见 `interfaces.md §17.4`）；**C4** ✅ 已接入 CI 门禁（PR `container-tests` + `e2e-ci`，首跑待验证）；**E1/E3/E4** M4-E 收口（E1 ✅ 已满足 / E4 ✅ 完成 / E3 ✅ 已完成，2026-10-15 补收尾）。
 
 ### D — 文档一致性（P0，成本最低，建议立即做）
 - **D1** 修正 `progress.md §3.1`：补「账号密码（默认）→ 服务端加密入库」路径，明确 env/vault/k8s 已降为「高级」可选，inline 仅测试。
@@ -71,13 +71,13 @@
 - **C1** SQL 预检端点 HTTP 回归脚手架：为 `platform-admin` 建最小 HTTP 测试器，补「数据源不存在→404」「无 `tool:call`→403」两条（progress §7.9）。
 - **C2** PG/MySQL 自省容器回归：`describe_table` 的 `comment` / `foreign_keys` / `estimated_rows` 的 testcontainers 用例（progress §7.10）。
 - **C3** 让 testcontainers 集成测试在 Docker 环境实际跑通（progress §7.5）。
-- **C4** 前端 e2e 恢复（progress §7.7）：补回 `package.json` 脚本 + `playwright install chromium` + `E2E_BASE_URL` 指向已起服务；是否纳入 CI 见 §5。✅ **已收口（2026-10-15）**：脚本已补回，且**已接入 CI 门禁**（PR `e2e-ci` + `backend-ci` 的 `container-tests`，首跑待验证），见 §5。
+- **C4** 前端 e2e 恢复（progress §7.7）：补回 `package.json` 脚本 + `playwright install chromium` + `E2E_BASE_URL` 指向已起服务；是否纳入 CI 见 §5。✅ **已收口（2026-10-15）**：脚本已补回，且**已接入 CI 门禁**（PR `e2e-ci` + `backend-ci` 的 `container-tests`）；**PR #17 首跑：`e2e-ci` 通过、`container-tests` 端口问题已修复**，见 §5。
 - **C5** 真机 / 真实 PostgreSQL 端到端验收：登录 → 建源（账号密码）→ 调用 → 审计 → 指标（optimization-plan §4.3）。
 
 ### E — UI 收口（P2）
 - **E1** ✅ 组件层迁移剩余页面：`dashboard` / `settings` / `login` / `error` / `mcp-debug` / `mcp-tools` / `datasource/detail` 迁到 `AppListPage` / `AsyncState` / `StatusTag` 等共享层。**收口（M4-E，2026-10-15）**：复用页面增至 13，其余已属基线接入。
 - **E2** i18n 收口：清零硬编码文案（`DataSourceForm` 的 `Vault` 等）。
-- **E3** ⚠️部分 页面打磨：数据源表单分组/分步、列表批量操作、仪表盘时间范围 + 下钻、审计详情抽屉 + 时间轴、骨架屏 / 空态 / 错误边界（optimization-plan §3.3）。**本批落地**：数据源列表与审计页空态（含 CTA）。
+- **E3** ✅ 页面打磨：数据源表单分组/分步、列表批量操作、仪表盘时间范围 + 下钻、审计详情抽屉 + 时间轴、骨架屏 / 空态 / 错误边界（optimization-plan §3.3）。**落地**：数据源列表与审计页空态（含 CTA）；**2026-10-15 复核**：上列「审计详情抽屉+时间轴 / 仪表盘时间范围+下钻 / 列表批量操作」在 main 已实现；本批另补「仪表盘空数据引导+错误条、审计页导出进度、数据源列表『刷新健康』」。
 - **E4** ✅ 响应式与可访问性：窄屏适配、键盘可达、对比度检查。**本批落地**：`AppListPage.scrollX` 横向滚动、登录/工具页窄屏布局、工具项键盘可达 + 焦点描边、对比度 token 达 WCAG AA（详见 `progress.md §4`）。
 
 ---
@@ -116,5 +116,5 @@ B3 / B4   低优先，最后
 
 1. **F1 协议兼容**走 A（维持）/ B（换 SDK）/ C（自研适配）？—— 决定是否/何时排期，以及对外兼容性叙事。
 2. **B4 多租户管理 UI** 是否本阶段做（还是继续引导 + CLI）？
-3. ~~**C4 e2e** 是否纳入 CI 门禁（还是仅本地 / 真机手动跑）？~~ → ✅ **已采纳（2026-10-15）**：PR 门禁新增 `e2e-ci` 与 `container-tests`（首跑待验证）。
+3. ~~**C4 e2e** 是否纳入 CI 门禁（还是仅本地 / 真机手动跑）？~~ → ✅ **已采纳（2026-10-15）**：PR 门禁新增 `e2e-ci` 与 `container-tests`；PR #17 首跑 `e2e-ci` 通过，`container-tests` 端口问题已修复。
 4. **D1–D3 文档修正**是否立即执行（我建议立即，成本极低且当前 progress.md 有实质遗漏）。

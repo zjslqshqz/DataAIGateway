@@ -63,7 +63,7 @@
 
 ## 5.3 用户管理端点（B1，2026-10-15 冻结）
 
-> ⚠️ **本批仅冻结规格，尚未实现**：`platform-admin` 的 `ADMIN_ROUTES` 目前**没有** `/api/v1/users*` 任何路由；存储层 `UserRepo` 只有 `create`/`get`/`get_by_username`/`list_by_tenant`（**无** `update_role`、**无** `delete`）。当前仅能经 `platform-cli user add/list`（§3.7）或启动引导（§3.8）建号。本规格供 **B1** 后端落地，落地前前端 `/users` 页不可联调；`docs/progress.md` §3.5 / §7.4 的旧「已就绪」表述已作废。
+> ✅ **已实现（B1，2026-10-15）**：`platform-admin` 的 `ADMIN_ROUTES` 已挂 `/api/v1/users`（`GET` 列表 / `POST` 创建）、`/api/v1/users/{id}/role`（`PATCH` 改角色）、`/api/v1/users/{id}`（`DELETE`）；存储层 `UserRepo` 已含 `update_role` / `delete`（事务化，含防自删与防最后一个 admin 降级/删除）。前端 `/users` 页已上线，可联调。（原文「尚未实现」的注记已作废。）
 
 **端点**
 
@@ -726,6 +726,10 @@ pub async fn purge_once(repo: &AuditRepo, audit: &AuditConfig) -> Result<PurgeRe
 - 约定：`platform-server` 在启动时 **`tokio::spawn(run_retention_loop(cfg, repo))`** 一次；循环**每 tick 从热重载配置重读** `audit.*`（改配置即时生效、无需重启）；best-effort（出错仅 `warn!`，不 panic、不阻塞）+ 随 graceful shutdown 退出。
 - **当前状态（2026-10-15，t18）**：已在 `platform-server/src/main.rs:110` **无条件**装配一次 `tokio::spawn(run_retention_loop(hot.clone(), storage.audit()))`；是否真正清理由循环每 tick 自门控（`audit.enabled && retention_days > 0 && cleanup_interval_secs > 0`），缺省 `retention_days = 0` ⇒ 空转、不清理（与旧版一致）。`retention.rs` 模块注释已同步。本批已 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 验证通过。
 
-### 17.5 本批未纳入
+### 17.5 CLI 手动 purge + 指标（**已实现，2026-10-15**）
 
-`platform-cli audit purge --older-than-days N [--archive-dir DIR] [--dry-run]` 与指标 `platform_audit_purged_total` **均未实现**（避免扩范围，待单独决策）。
+- `platform-cli audit purge --older-than-days N [--archive-dir DIR] [--dry-run]`：
+  - `--older-than-days` **必填且必须 > 0**（`0` 会清空全部，直接报错拒参）；`--archive-dir` 非空时复用 `purge_once` 的「先归档后删」；`--dry-run` 走 `count_expired` **只数不删**、不触碰数据。
+  - 输出 JSON：dry-run → `{ dry_run, older_than_days, would_delete }`；实删 → `{ batches, deleted, archived_rows }`。
+  - 与调度循环共用同一批存储原语（oldest-first、批量 1000），语义一致。
+- 指标 `platform_audit_purged_total`（counter）：`purge_once` 每批删除后按删除行数累加（中途失败也如实计数），前缀 `platform_`。仅在装配了 recorder 的进程（`platform-server` 的 `/metrics`、由保留循环触发）可见；CLI 单跑无 exporter，只输出上述 JSON。
