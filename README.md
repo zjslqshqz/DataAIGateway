@@ -44,12 +44,63 @@ cargo run -p platform-cli -- user add \
 
 ### B. 本地源码运行（开发）
 
+> 需要本机完整 toolchain；若想「零 toolchain」，见 §D 开发镜像。
+
+#### B.1 前置依赖（一次性）
+
+| 组件 | 版本 / 包 | 用途 |
+|---|---|---|
+| Rust | **1.94**（`backend/Cargo.toml` 的 `rust-version` 下限）+ `clippy`、`rustfmt` | 后端编译 |
+| Node | ≥ 20（建议 24 LTS） | 前端构建；`pnpm` 经 `corepack` 启用 |
+| 原生构建依赖 | `build-essential pkg-config libssl-dev cmake perl` | `openssl-sys`（native-tls）、`aws-lc-sys`（jsonwebtoken） |
+| PostgreSQL | 16 | 平台元数据库 |
+| Docker | ≥ 24（仅测试需要） | 集成测试的 testcontainers（`cargo test`） |
+
 ```bash
-# 后端（需要本机 PostgreSQL）
-cd backend && cargo run -p platform-server -- -f ../config/default.yaml
-# 前端
-cd frontend && pnpm install && pnpm dev
+# Debian/Ubuntu 示例
+apt-get update && apt-get install -y --no-install-recommends \
+  build-essential pkg-config libssl-dev cmake perl ca-certificates curl git
+curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.94
+rustup component add clippy rustfmt
+corepack enable pnpm
 ```
+
+#### B.2 起 PostgreSQL
+
+```bash
+docker run -d --name dataai-pg \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform \
+  -p 5432:5432 postgres:16
+```
+
+与 `config/default.yaml` 默认 `postgres://postgres:postgres@localhost:5432/platform` 一致；**表结构与迁移由后端启动时自动执行**，无需手工建表。
+
+#### B.3 生成 `.env`
+
+```bash
+cp .env.example .env
+sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+sed -i "s|^MASTER_KEY=.*|MASTER_KEY=$(openssl rand -base64 32)|" .env
+```
+
+> ⚠️ `platform-server` **不会自动读取 `.env`**：`cargo run` 时必须把密钥导入进程环境（见 B.4）；只有 docker compose 会从 `.env` 注入。
+
+#### B.4 启动
+
+```bash
+# 后端：加载密钥后按 config 启动（API :3000 / MCP :3001 / 指标 :15020）
+cd backend
+set -a; . ../.env; set +a
+PLATFORM_JWT_SECRET="$JWT_SECRET" PLATFORM_MASTER_KEY="$MASTER_KEY" \
+  cargo run -p platform-server -- -f ../config/default.yaml
+
+# 前端：Vite dev server（默认 0.0.0.0:5173，代理 /api→3000、/mcp→3001）
+cd frontend
+pnpm install
+pnpm dev
+```
+
+首次登录需要账号，用 `platform-cli` 创建（见 §A 末尾示例）。
 
 环境变量约定（含覆盖规则）见 `docs/interfaces.md` §7，常用：
 
@@ -72,6 +123,27 @@ cd frontend && pnpm install && pnpm dev
 - **fail-fast**：缺失 / base64 非法 / 解码后长度 ≠ 32B 时**拒绝启动**；不自动生成、不降级为明文。
 - **备选来源**：`PLATFORM_MASTER_KEY_FILE` 指向密钥文件（内容 `trim` 后 base64 解码须恰好 32B）；来源优先级 **KEY（非空）→ FILE**。
 - ⚠️ **切勿提交真实值到仓库**；更换主密钥会使已入库密文无法解密，轮换用 `platform-cli credential reencrypt --from-version N`（见 `docs/interfaces.md` §9.5）。
+
+#### B.5 对外访问（远程容器，如 CNB 云开发）
+
+- 服务须监听 `0.0.0.0`（`vite.config.ts` 与 `config/default.yaml` 默认已是）。
+- CNB 端口代理形如 `https://<token>-<port>.cnb.run`，`<token>` 取自环境变量 `CNB_VSCODE_PROXY_URI`（例如 Vite 5173 → `https://<token>-5173.cnb.run`）。
+- **Vite 8+ 默认校验 Host**，经代理访问会被拦（`Blocked request. This host ... is not allowed`）。免改源码的放行方式（前缀点匹配所有子域）：
+
+  ```bash
+  __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=.cnb.run pnpm dev
+  ```
+
+- 前端已把同源 `/api`、`/mcp` 代理到容器内后端，故**只需对外暴露 5173 一个端口**。
+
+#### B.6 常见问题
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| 后端启动即 `invalid configuration` 并退出 | `PLATFORM_JWT_SECRET` / `PLATFORM_MASTER_KEY` 缺失、base64 非法或解码 ≠ 32B（fail-fast，见上方主密钥小节） |
+| 前端报 `Blocked request ... not allowed` | Vite Host 校验；按 B.5 放行 |
+| 登录无账号 | 用 `platform-cli user add` 建号（§A 末尾） |
+| 数据源连不上 | 前端数据源列表点「测试连接」看失败原因，或看后端日志 |
 
 ### C. 本地源码编排（从源码构建镜像，需要完整仓库）
 
