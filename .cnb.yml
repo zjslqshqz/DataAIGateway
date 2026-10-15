@@ -138,19 +138,12 @@ main:
         - docker
       docker:
         image: rust:1.94-slim
-      env:
-        IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
       stages:
-        - name: docker login
-          script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
-        # PR 版也吃 buildx 的 registry 层缓存（与 main 发布同机制），避免每次都全量重建。
-        - name: build all-in-one image (with registry cache)
-          script: |
-            docker buildx build \
-              --cache-from type=registry,ref="${IMAGE}:buildcache-ci" \
-              --cache-to type=registry,ref="${IMAGE}:buildcache-ci",mode=max \
-              -f deploy/Dockerfile.allinone \
-              -t local/dataaigateway-app:ci --load .
+        # 注：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会
+        # "unauthorized: action: push" 失败，故 PR 版维持普通 build；层缓存留给
+        # main/tag 的 release 作业（CNB_TOKEN 登录后 push）。
+        - name: build all-in-one image
+          script: docker build -f deploy/Dockerfile.allinone -t local/dataaigateway-app:ci .
 
     # C4：前端 e2e 门禁（Playwright，12 个 spec）。
     # 在同一作业容器内：起 PG（DinD）→ 源码构建并启动 platform-server（复用 target 缓存）
@@ -163,9 +156,9 @@ main:
       docker:
         image: node:20-bookworm
         volumes:
-          # 节点本地缓存（跨运行复用；冷节点由 hydrate 阶段回填）
+          # 只缓存后端 target（节点本地复用；冷节点由 hydrate 回填）。
+          # 不再缓存 node_modules：pnpm 的硬链接/symlink 结构跨层拷贝会丢可选原生依赖。
           - /workspace/backend/target:copy-on-write
-          - /workspace/frontend/node_modules:copy-on-write
       env:
         # config 加载要求非空 JWT secret（fail-fast）；CI 用占位值
         PLATFORM_JWT_SECRET: e2e-only-not-a-real-secret
@@ -205,10 +198,12 @@ main:
         - name: hydrate
           image: $E2E_CACHE_IMAGE
           script: |
-            if [ ! -d /workspace/frontend/node_modules ] || [ -z "$(ls -A /workspace/frontend/node_modules 2>/dev/null)" ]; then
-              mkdir -p /workspace/frontend/node_modules
-              cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
-            fi
+            # node_modules：无条件从镜像回填（与镜像同 lockfile，含各平台原生可选依赖，
+            #   如 rolldown 的 binding-*.node）。**不要再 `pnpm install`**——重装会触发
+            #   optionalDependencies 的已知 bug（npm/cli#4828），丢掉原生 binding 导致 vite 起不来。
+            mkdir -p /workspace/frontend/node_modules
+            cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
+            # 后端 target：仅冷节点回填（体积大）。
             if [ -z "$(ls -A /workspace/backend/target 2>/dev/null)" ]; then
               mkdir -p /workspace/backend/target
               cp -a /cache-target/. /workspace/backend/target/
@@ -246,10 +241,11 @@ main:
               --database-url "postgres://postgres:postgres@127.0.0.1:5432/platform" \
               --tenant default --username viewer --password viewer123 --role viewer
 
-            # 4) 前端：node_modules / Chromium 已随镜像 hydrate；再 install 一次兜底热节点上的
-            #    陈旧卷（pnpm store 已随镜像预热，命中时基本是 no-op）。
+            # 4) 前端：node_modules / Chromium 均随镜像 hydrate（不做 install，见 hydrate 说明）
             cd ../frontend
-            pnpm install --frozen-lockfile --prefer-offline
+            ls node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@*/node_modules/@rolldown/binding-linux-x64-gnu/*.node >/dev/null 2>&1 \
+              && echo "rolldown native binding OK" \
+              || echo "WARN: rolldown native binding missing"
             pnpm e2e
 
   # main 合并后：分架构在「原生节点」构建 → 合成多架构 manifest（arm64 不再走 QEMU 模拟）
