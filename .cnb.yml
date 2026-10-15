@@ -52,13 +52,27 @@ main:
           script: cd backend && cargo test --workspace
         # C4：容器集成用例（testcontainers：PG / MySQL / Vault）。默认 `#[ignore]`，
         # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
-        # 注：本沙箱（CNB 云开发）因端口白名单跑不了，须在允许随机端口的 Docker 宿主/CI 上运行。
+        # 注：本沙箱（CNB 云开发）与 CNB Runner 均只放行白名单宿主端口，随机端口不可达，
+        # 故把容器固定映射到白名单端口（见下方 env 与 docs/local-dev.md §10.1）。
         - name: container-tests
-          # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
-          # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
           env:
+            # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
+            # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
             PLATFORM_TESTCONTAINERS_HOST: "127.0.0.1"
-          script: cd backend && cargo test --workspace -- --ignored
+            # 宿主只放行白名单端口，随机端口不可达 ⇒ connect to seed: PoolTimedOut。
+            # 把每组容器固定到不同白名单端口；必须互不相同——同一作业内 PG/MySQL
+            # 是并行起容器的，复用同一端口会撞 "port is already allocated"。
+            # 映射由 tests/support::with_optional_port 施加（未设则退回随机端口，本地照常）。
+            # 白名单见 docs/local-dev.md §10.1；若某端口未放行，改这里的值即可。
+            PLATFORM_TESTCONTAINERS_PG_PORT: "5432"
+            PLATFORM_TESTCONTAINERS_MYSQL_PORT: "8080"
+            PLATFORM_TESTCONTAINERS_VAULT_PORT: "3001"
+          # 只跑 platform-datasource 的容器用例（全仓唯一一组 `#[ignore]` 用例）；
+          # 不再 `--workspace -- --ignored` 空跑其余测试二进制。
+          script: >-
+            cd backend && cargo test -p platform-datasource
+            --test containers --test describe_table_containers --test vault
+            -- --ignored
 
     - name: frontend-ci
       docker:
@@ -84,7 +98,14 @@ main:
 
     # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
     # 防止 Dockerfile（原生依赖 / glibc / pnpm 策略等）在合并后才发现回归。
+    # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
+    # frontend-ci 覆盖，避免每次 PR 都与 main 的两架构发布构建重复。
     - name: image-build-ci
+      ifModify:
+        - deploy/**
+        - "**/Dockerfile*"
+        - docker-compose*.yml
+        - .dockerignore
       services:
         - docker
       docker:
@@ -172,7 +193,9 @@ main:
 
   # main 合并后：分架构在「原生节点」构建 → 合成多架构 manifest（arm64 不再走 QEMU 模拟）
   push:
-    # 1) amd64：全量校验 + 原生构建并推送 <sha>-amd64
+    # 1) amd64：原生构建并推送 <sha>-amd64
+    # 后端校验（fmt/clippy/test）已在 PR `backend-ci` 合并前把关；本仓禁止直推 main
+    # （docs/progress.md §14.1「一律走 PR」），故此处不再重复，只做构建与发布。
     - name: release-amd64
       runner:
         tags: cnb:arch:amd64
@@ -181,29 +204,9 @@ main:
         - docker
       docker:
         image: rust:1.94-slim
-        volumes:
-          - /usr/local/cargo/registry:copy-on-write
-          - /workspace/backend/target:copy-on-write
       env:
         IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
-        # 校验阶段需要非空 JWT secret 才能加载 config（fail-fast）
-        PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
-        # 主密钥在 platform-server 启动时才读取（cargo test 本身不需要）；
-        # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
-        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
       stages:
-        - name: toolchain
-          script: rustup component add clippy rustfmt
-        - name: native-deps
-          script: >-
-            apt-get update && apt-get install -y --no-install-recommends
-            pkg-config libssl-dev cmake perl
-        - name: fmt
-          script: cd backend && cargo fmt --all -- --check
-        - name: clippy
-          script: cd backend && cargo clippy --workspace --all-targets -- -D warnings
-        - name: test
-          script: cd backend && cargo test --workspace
         - name: docker login
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         # 单架构（原生）构建 + 制品库缓存（依赖层可复用）

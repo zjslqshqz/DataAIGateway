@@ -1,5 +1,6 @@
 <template>
   <PageContainer :title="$t('dashboard.title')">
+    <a-alert v-if="error" class="mb-16" type="error" show-icon :message="$t('dashboard.loadFailed')" />
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :sm="12" :md="6">
         <a-card><a-statistic :title="$t('dashboard.totalDatasources')" :value="dsStore.total" /></a-card>
@@ -25,14 +26,23 @@
         </a-radio-group>
       </template>
       <AsyncState :loading="loading" skeleton>
-        <v-chart class="chart" :option="chartOption" autoresize @click="onChartClick" />
+        <a-empty v-if="!error && !hasTrendData" :description="$t('dashboard.emptyHint')">
+          <a-space>
+            <a-button type="primary" @click="router.push('/datasource')">
+              {{ $t('dashboard.gotoDatasource') }}
+            </a-button>
+            <a-button @click="router.push('/mcp-tools')">{{ $t('dashboard.gotoInvoke') }}</a-button>
+          </a-space>
+        </a-empty>
+        <v-chart v-else-if="!error" class="chart" :option="chartOption" autoresize @click="onChartClick" />
       </AsyncState>
     </a-card>
 
     <a-row :gutter="[16, 16]" class="mt-16">
       <a-col :xs="24" :md="10">
         <a-card :title="$t('dashboard.healthList')">
-          <a-list :data-source="dsStore.list" size="small">
+          <a-empty v-if="!dsStore.list.length" :description="$t('dashboard.noDatasources')" />
+          <a-list v-else :data-source="dsStore.list" size="small">
             <template #renderItem="{ item }">
               <a-list-item>
                 <span>{{ item.name }}</span>
@@ -47,7 +57,13 @@
       </a-col>
       <a-col :xs="24" :md="14">
         <a-card :title="$t('dashboard.recentEvents')">
-          <a-table :data-source="recent" row-key="id" :pagination="false" size="small">
+          <a-table
+            :data-source="recent"
+            row-key="id"
+            :pagination="false"
+            size="small"
+            :locale="{ emptyText: $t('dashboard.noEvents') }"
+          >
             <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />
             <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" />
             <a-table-column key="duration_ms" :title="$t('audit.duration')">
@@ -89,6 +105,7 @@ use([CanvasRenderer, LineChart, GridComponent, TooltipComponent])
 const dsStore = useDataSourceStore()
 const router = useRouter()
 const loading = ref(false)
+const error = ref('')
 const todayCalls = ref(0)
 const avgLatency = ref(0)
 const recent = ref<AuditLog[]>([])
@@ -97,6 +114,8 @@ const trend = ref<{ date: string; count: number }[]>([])
 const rangeDays = ref(7)
 
 const activeCount = computed(() => dsStore.list.filter((d) => d.status === 'enabled').length)
+/** 趋势范围内是否有点击数据；无则展示空态引导。 */
+const hasTrendData = computed(() => trend.value.some((t) => t.count > 0))
 
 const chartOption = computed(() => ({
   tooltip: { trigger: 'axis' },
@@ -145,6 +164,7 @@ function buildTrend(items: AuditLog[], days: number): { date: string; count: num
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     await dsStore.fetchList({ page: 1, page_size: 100 })
     const now = new Date().toISOString()
@@ -161,6 +181,8 @@ async function load() {
     avgLatency.value = span.items.length
       ? Math.round(span.items.reduce((a, l) => a + (l.duration_ms ?? 0), 0) / span.items.length)
       : 0
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e)
   } finally {
     loading.value = false
   }
@@ -180,6 +202,10 @@ onMounted(load)
 <style scoped>
 .mt-16 {
   margin-top: 16px;
+}
+
+.mb-16 {
+  margin-bottom: 16px;
 }
 
 .chart {

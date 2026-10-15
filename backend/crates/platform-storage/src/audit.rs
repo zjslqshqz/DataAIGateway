@@ -181,6 +181,18 @@ impl AuditRepo {
         Ok(rows)
     }
 
+    /// Rows created strictly before `cutoff`, counted without touching them.
+    /// Backs the `audit purge --dry-run` preview (`crate::retention`).
+    pub async fn count_older_than(&self, cutoff: DateTime<Utc>) -> Result<u64, PlatformError> {
+        let count: i64 = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*)::BIGINT FROM audit_logs WHERE created_at < $1",
+        )
+        .bind(cutoff)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count as u64)
+    }
+
     /// Delete the given rows by id in a single transaction. Returns the number
     /// of rows actually removed; an empty `ids` is a no-op returning `0`.
     pub async fn delete_ids(&self, ids: &[i64]) -> Result<u64, PlatformError> {

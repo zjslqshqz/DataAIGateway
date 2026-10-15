@@ -14,10 +14,10 @@ use platform_core::{
     PlatformError, Role, TenantContext, ToolPolicy,
 };
 use platform_storage::{
-    migrator, purge_once, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord,
-    DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
-    NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo, TenantRepo,
-    ToolPolicyRepo, UserRepo, CSV_HEADER,
+    count_expired, migrator, purge_once, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter,
+    DataSourceRecord, DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey,
+    NewAuditLog, NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo,
+    TenantRepo, ToolPolicyRepo, UserRepo, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -717,4 +717,34 @@ async fn retention_purges_expired_rows_and_archives_them_first() {
     assert!(content.contains("expired"), "purged row archived");
 
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn count_expired_previews_without_deleting() {
+    let Some(pool) = setup().await else { return };
+    let repo = AuditRepo::new(pool.clone());
+    let tenant = uid();
+
+    insert_audit_at(&pool, &tenant, "expired-a", "2000-01-01T00:00:00Z").await;
+    insert_audit_at(&pool, &tenant, "expired-b", "2001-01-01T00:00:00Z").await;
+    insert_audit_at(&pool, &tenant, "kept", "2999-01-01T00:00:00Z").await;
+
+    let audit = AuditConfig {
+        enabled: true,
+        retention_days: 7_300, // cutoff ≈ 2006 → both 2000/2001 rows expire
+        cleanup_interval_secs: 3_600,
+        archive_dir: String::new(),
+    };
+
+    // The preview counts what a purge would delete and mutates nothing.
+    let counted = count_expired(&repo, &audit).await.expect("count expired");
+    assert!(counted >= 2, "both expired rows counted, got {counted}");
+
+    let report = purge_once(&repo, &audit).await.expect("purge");
+    assert!(
+        report.deleted >= counted,
+        "dry-run undercounted: preview {counted} vs deleted {}",
+        report.deleted
+    );
+    assert_eq!(report.archived_rows, 0, "no archive dir ⇒ no archival");
 }

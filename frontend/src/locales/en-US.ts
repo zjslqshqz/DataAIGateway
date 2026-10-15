@@ -62,6 +62,12 @@ export default {
     healthy: 'Healthy',
     unhealthy: 'Unhealthy',
     ms: 'ms',
+    loadFailed: 'Failed to load statistics',
+    emptyHint: 'Create a data source and invoke a tool once to see trends and events here.',
+    gotoDatasource: 'Create data source',
+    gotoInvoke: 'Invoke a tool',
+    noEvents: 'No audit events yet',
+    noDatasources: 'No data sources yet',
   },
   datasource: {
     list: 'Data sources',
@@ -132,6 +138,9 @@ export default {
     nameRequired: 'Please enter name',
     hostRequired: 'Please enter host',
     emptyHint: 'No data sources yet. Create one to start calling tools.',
+    refreshHealth: 'Refresh health',
+    refreshHealthHint: 'Reload the list and re-check the health of data sources on this page',
+    healthRefreshed: 'Health status refreshed',
   },
   mcp: {
     tools: 'MCP Tools',
@@ -309,6 +318,9 @@ export default {
     detailTitle: 'Audit detail',
     callIssued: 'Call request',
     emptyHint: 'No matching audit records. Try widening the filters.',
+    exporting: 'Exporting…',
+    exportSuccess: 'Export started',
+    exportFailed: 'Export failed',
   },
   mcpExternal: {
     title: 'External MCP Targets',

@@ -14,7 +14,7 @@ use platform_core::{DatabaseType, HealthStatus};
 use platform_datasource::{
     CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver, PoolConfig,
 };
-use support::host_of;
+use support::{host_of, with_optional_port};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
@@ -29,7 +29,11 @@ fn pool_config() -> PoolConfig {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers)"]
 async fn postgres_builds_pool_and_lists_tables() {
-    let container = Postgres::default().start().await.expect("start postgres");
+    let container =
+        with_optional_port(Postgres::default(), 5432, "PLATFORM_TESTCONTAINERS_PG_PORT")
+            .start()
+            .await
+            .expect("start postgres");
     let host = host_of(&container).await;
     let port = container
         .get_host_port_ipv4(5432)
@@ -87,7 +91,11 @@ async fn postgres_builds_pool_and_lists_tables() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers)"]
 async fn mysql_builds_pool_and_lists_tables() {
-    let container = Mysql::default().start().await.expect("start mysql");
+    let container =
+        with_optional_port(Mysql::default(), 3306, "PLATFORM_TESTCONTAINERS_MYSQL_PORT")
+            .start()
+            .await
+            .expect("start mysql");
     let host = host_of(&container).await;
     let port = container
         .get_host_port_ipv4(3306)

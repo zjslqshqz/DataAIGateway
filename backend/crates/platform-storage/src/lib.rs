@@ -42,7 +42,7 @@ pub use external_target::{
 };
 pub use page::Page;
 pub use quota::QuotaRepo;
-pub use retention::{purge_once, retention_cutoff, run_retention_loop, PurgeReport};
+pub use retention::{count_expired, purge_once, retention_cutoff, run_retention_loop, PurgeReport};
 pub use role_grant::{RoleGrantRecord, RoleGrantRepo};
 pub use settings::{is_managed_key, SettingsRepo, MANAGED_KEYS};
 pub use tenant::{NewTenant, Tenant, TenantRepo};

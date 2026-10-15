@@ -62,6 +62,12 @@ export default {
     healthy: '健康',
     unhealthy: '异常',
     ms: '毫秒',
+    loadFailed: '统计数据加载失败',
+    emptyHint: '创建数据源并调用一次工具后，这里会展示调用趋势与审计事件。',
+    gotoDatasource: '去创建数据源',
+    gotoInvoke: '去调用工具',
+    noEvents: '暂无审计事件',
+    noDatasources: '暂无数据源',
   },
   datasource: {
     list: '数据源列表',
@@ -130,6 +136,9 @@ export default {
     nameRequired: '请输入名称',
     hostRequired: '请输入主机',
     emptyHint: '还没有数据源，新建一个即可开始调用工具。',
+    refreshHealth: '刷新健康',
+    refreshHealthHint: '刷新列表并重新检测当前页数据源的健康度',
+    healthRefreshed: '健康状态已刷新',
   },
   mcp: {
     tools: 'MCP 工具',
@@ -284,6 +293,9 @@ export default {
     detailTitle: '审计详情',
     callIssued: '调用请求',
     emptyHint: '没有匹配的审计记录，试试放宽筛选条件。',
+    exporting: '导出中…',
+    exportSuccess: '导出已开始',
+    exportFailed: '导出失败',
   },
   mcpExternal: {
     title: '外部 MCP 目标',
