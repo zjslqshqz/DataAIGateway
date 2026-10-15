@@ -31,7 +31,7 @@ use platform_gateway::{
     JwtSdkAuthProvider, McpRouter, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
-use platform_storage::{DataSourceFilter, NewTenant, NewUser, Storage};
+use platform_storage::{run_retention_loop, DataSourceFilter, NewTenant, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -102,6 +102,12 @@ async fn main() -> anyhow::Result<()> {
 
     // Publish `platform_datasource_health` for every registered data source.
     tokio::spawn(metrics::run_datasource_health_reporter(registry.clone()));
+
+    // Audit retention/archival loop (B3, `interfaces.md` §17). Self-gates on the
+    // hot-reloaded `audit.*` config: it purges only when `enabled` and
+    // `retention_days > 0`, and re-reads the config every tick, so changes take
+    // effect without a restart. Idles otherwise.
+    tokio::spawn(run_retention_loop(hot.clone(), storage.audit()));
 
     // --- MCP routing (BE-07) --------------------------------------------
     // Targets are the live data sources; `DatasourceToolBackend` executes them

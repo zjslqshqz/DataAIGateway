@@ -145,11 +145,24 @@ impl Default for RateLimitConfig {
 #[serde(default)]
 pub struct AuditConfig {
     pub enabled: bool,
+    /// How many days of audit history to keep. `0` (the default) keeps every
+    /// row forever — the behaviour before B3.
+    pub retention_days: u64,
+    /// How often the retention task runs, in seconds. `0` disables the task.
+    pub cleanup_interval_secs: u64,
+    /// Directory to export expired rows to (one CSV per run) before deleting
+    /// them. Empty (the default) purges without archiving.
+    pub archive_dir: String,
 }
 
 impl Default for AuditConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self {
+            enabled: true,
+            retention_days: 0,
+            cleanup_interval_secs: 3600,
+            archive_dir: String::new(),
+        }
     }
 }
 

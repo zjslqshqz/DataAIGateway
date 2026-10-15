@@ -31,6 +31,9 @@ rate_limit:
 
 audit:
   enabled: true
+  retention_days: 0            # 0 = 永久保留（默认）；>0 时删除更早的记录
+  cleanup_interval_secs: 3600  # 定时清理周期（秒）；0 = 关闭清理任务
+  archive_dir: ""              # 非空 = 删除前把过期记录导出为 CSV 到该目录；空 = 只删不归档
 
 logging:
   level: "info"

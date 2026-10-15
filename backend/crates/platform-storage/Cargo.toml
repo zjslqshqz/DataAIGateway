@@ -14,8 +14,9 @@ uuid = { workspace = true }
 async-trait = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
+csv = { workspace = true }
+tokio = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }

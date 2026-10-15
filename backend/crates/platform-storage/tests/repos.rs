@@ -10,14 +10,14 @@
 //! ```
 
 use platform_core::{
-    DataSourceStatus, DatabaseType, Grant, GrantKind, GrantStore, Permission, PlatformError, Role,
-    TenantContext, ToolPolicy,
+    AuditConfig, DataSourceStatus, DatabaseType, Grant, GrantKind, GrantStore, Permission,
+    PlatformError, Role, TenantContext, ToolPolicy,
 };
 use platform_storage::{
-    migrator, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord,
+    migrator, purge_once, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord,
     DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
     NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo, TenantRepo,
-    ToolPolicyRepo, UserRepo,
+    ToolPolicyRepo, UserRepo, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -620,4 +620,101 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
             .len(),
         3
     );
+}
+
+/// Insert an audit row with an explicit `created_at` (the repo always stamps
+/// `NOW()`), so the retention cutoff can be exercised deterministically.
+async fn insert_audit_at(pool: &PgPool, tenant: &str, tool: &str, created_at: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "INSERT INTO audit_logs (tenant_id, tool_name, status, created_at) \
+         VALUES ($1, $2, 'ok', $3::timestamptz) RETURNING id",
+    )
+    .bind(tenant)
+    .bind(tool)
+    .bind(created_at)
+    .fetch_one(pool)
+    .await
+    .expect("insert audit row")
+}
+
+#[tokio::test]
+async fn audit_repo_fetches_oldest_first_and_deletes_by_id() {
+    let Some(pool) = setup().await else { return };
+    let repo = AuditRepo::new(pool.clone());
+    let tenant = uid();
+
+    let old1 = insert_audit_at(&pool, &tenant, "old-1", "2000-01-01T00:00:00Z").await;
+    let old2 = insert_audit_at(&pool, &tenant, "old-2", "2000-01-02T00:00:00Z").await;
+    let recent = insert_audit_at(&pool, &tenant, "recent", "2999-01-01T00:00:00Z").await;
+    let cutoff = "2001-01-01T00:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+
+    // `limit` caps the batch and rows come back oldest-first.
+    let batch = repo.fetch_older_than(cutoff, 1).await.expect("fetch one");
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].id, old1, "oldest row first");
+
+    // Only rows strictly before the cutoff, never the recent one.
+    let all = repo.fetch_older_than(cutoff, 100).await.expect("fetch all");
+    let ids: Vec<i64> = all.iter().map(|row| row.id).collect();
+    assert_eq!(ids, vec![old1, old2]);
+    assert!(!ids.contains(&recent));
+
+    // Deletion is by id, transactional, and reports the affected count.
+    assert_eq!(repo.delete_ids(&[]).await.expect("empty delete"), 0);
+    assert_eq!(repo.delete_ids(&[old1, old2]).await.expect("delete"), 2);
+    assert_eq!(repo.delete_ids(&[old1]).await.expect("re-delete"), 0);
+    assert!(repo
+        .fetch_older_than(cutoff, 100)
+        .await
+        .expect("fetch after delete")
+        .is_empty());
+}
+
+#[tokio::test]
+async fn retention_purges_expired_rows_and_archives_them_first() {
+    let Some(pool) = setup().await else { return };
+    let repo = AuditRepo::new(pool.clone());
+    let tenant = uid();
+
+    // A 2000-dated row is expired by a 20-year window; a far-future row is not.
+    let old = insert_audit_at(&pool, &tenant, "expired", "2000-01-01T00:00:00Z").await;
+    let recent = insert_audit_at(&pool, &tenant, "kept", "2999-01-01T00:00:00Z").await;
+
+    let dir = std::env::temp_dir().join(format!("dsrc-retention-{}", uid()));
+    let audit = AuditConfig {
+        enabled: true,
+        retention_days: 7_300, // cutoff ≈ 2006 → only the 2000 row expires
+        cleanup_interval_secs: 3_600,
+        archive_dir: dir.to_string_lossy().into_owned(),
+    };
+
+    let report = purge_once(&repo, &audit).await.expect("purge");
+    assert!(report.deleted >= 1, "expired row should be purged");
+    assert_eq!(
+        report.archived_rows, report.deleted,
+        "archive precedes delete"
+    );
+
+    // The expired row is gone; the recent one survives.
+    let page = repo
+        .query(&AuditQuery::for_tenant(&tenant))
+        .await
+        .expect("query tenant");
+    let ids: Vec<i64> = page.items.iter().map(|row| row.id).collect();
+    assert!(!ids.contains(&old), "expired row must be deleted");
+    assert!(ids.contains(&recent), "recent row must survive");
+
+    // Exactly one archive file, with the frozen header and the purged row.
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("archive dir")
+        .filter_map(Result::ok)
+        .collect();
+    assert_eq!(files.len(), 1, "one archive file per run");
+    let content = std::fs::read_to_string(files[0].path()).expect("read archive");
+    assert!(content.starts_with(&CSV_HEADER.join(",")), "frozen header");
+    assert!(content.contains("expired"), "purged row archived");
+
+    std::fs::remove_dir_all(&dir).ok();
 }

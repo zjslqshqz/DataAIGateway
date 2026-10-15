@@ -161,6 +161,41 @@ impl AuditRepo {
             .await?;
         Ok(Page::new(items, total))
     }
+
+    /// Oldest-first batch of rows created strictly before `cutoff`, capped at
+    /// `limit`. Backs the retention task (`crate::retention`).
+    pub async fn fetch_older_than(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: i64,
+    ) -> Result<Vec<AuditLog>, PlatformError> {
+        let rows = sqlx::query_as::<_, AuditLog>(
+            "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
+             duration_ms, status, created_at FROM audit_logs \
+             WHERE created_at < $1 ORDER BY created_at ASC, id ASC LIMIT $2",
+        )
+        .bind(cutoff)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Delete the given rows by id in a single transaction. Returns the number
+    /// of rows actually removed; an empty `ids` is a no-op returning `0`.
+    pub async fn delete_ids(&self, ids: &[i64]) -> Result<u64, PlatformError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut tx = self.pool.begin().await?;
+        let affected = sqlx::query("DELETE FROM audit_logs WHERE id = ANY($1)")
+            .bind(ids.to_vec())
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        tx.commit().await?;
+        Ok(affected)
+    }
 }
 
 /// Appends the optional WHERE clauses shared by the count and page queries.

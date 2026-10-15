@@ -17,11 +17,13 @@
 //! mutations that target a row return `bool` (`false` = no row matched).
 
 pub mod api_key;
+pub mod archive;
 pub mod audit;
 pub mod datasource;
 pub mod external_target;
 pub mod page;
 pub mod quota;
+pub mod retention;
 pub mod role_grant;
 pub mod settings;
 pub mod tenant;
@@ -32,6 +34,7 @@ use platform_core::PlatformError;
 use sqlx::PgPool;
 
 pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
+pub use archive::{ArchiveWriter, CSV_HEADER};
 pub use audit::{AuditLog, AuditQuery, AuditRepo, NewAuditLog};
 pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo};
 pub use external_target::{
@@ -39,6 +42,7 @@ pub use external_target::{
 };
 pub use page::Page;
 pub use quota::QuotaRepo;
+pub use retention::{purge_once, retention_cutoff, run_retention_loop, PurgeReport};
 pub use role_grant::{RoleGrantRecord, RoleGrantRepo};
 pub use settings::{is_managed_key, SettingsRepo, MANAGED_KEYS};
 pub use tenant::{NewTenant, Tenant, TenantRepo};
