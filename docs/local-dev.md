@@ -151,6 +151,22 @@ docker stop dataai-pg                     # 停 PostgreSQL（保留容器与数�
 
 ## 10. 环境差异记录（CNB 云开发沙箱）
 
-2026-10-15 实测，本沙箱（Debian 13，`CNB_*` 环境变量）默认**预装** Node 24 / npm / corepack / Docker；
-**缺失** Rust、PostgreSQL、build-essential，且 **未安装 ripgrep（`rg`）**——脚本中请用 `grep`。
-需按 §1 自行安装后再按 §2–§7 启动。
+2026-10-15 实测，本沙箱（Debian 13，`CNB_*` 环境变量）**已具备** Node 24 / npm / corepack / Docker、
+**Rust 1.94 工具链**（`~/.cargo/bin`，含 `cargo-watch`）与原生构建依赖（gcc / cmake / perl / pkg-config）；
+**未安装** `psql`（PostgreSQL 用 Docker 起，见 §2）与 **ripgrep（`rg`）**——脚本中请用 `grep`。
+若为全新环境，仍请按 §1 补齐依赖后再按 §2–§7 启动。
+
+### 10.1 Docker 端口白名单（影响 testcontainers 集成测试）
+
+本沙箱**只放行固定白名单宿主端口**。2026-10-15 实测：
+
+- 可达：`3000` / `3001` / `5173` / `15020` / `5432` / `8080`；
+- 不可达：`-p 0:5432`（随机→32771）、`-p 55432:5432`、容器 bridge IP `172.18.x:5432` —— 均连接超时。
+
+白名单在**平台层（CNB 沙箱）**，`.cnb.yml` 无 `ports` 配置，**仓库侧改不了**，属硬环境限制。
+
+**影响**：`cargo test -- --ignored` 的 testcontainers 用例（PG/MySQL/Vault）默认把容器发布到**随机端口** → 被拦 → `connect to seed: PoolTimedOut` / vault `StartupTimeout`。这是**环境限制，非代码缺陷**（在允许随机端口的常规 Docker 宿主上本可跑通）。
+
+**本地绕过（仅验证，勿提交）**：给套件的 `Postgres/Mysql/HashicorpVault::default()` 加 `.with_mapped_port(<白名单端口>, <容器端口>.tcp())`，并 `--test-threads=1` 串行运行（testcontainers 0.27.3 支持 `with_mapped_port`）；跑完 `git restore` 还原测试文件。
+
+**长期方案**：做成 env-gated（如 `TC_HOST_PORT` 未设→随机端口、设了→映射），需单独决策。

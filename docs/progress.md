@@ -90,8 +90,9 @@ config/   默认配置 default.yaml
 | GET | `/api/v1/auth/userinfo` | 当前用户（token 会话刷新时使用） |
 | GET | `/api/v1/datasources` | 数据源列表（按 type/status/keyword 筛选，分页 `{items,total,page,page_size}`） |
 | POST | `/api/v1/datasources` | 注册数据源 |
-| GET/PATCH/DELETE | `/api/v1/datasources/{id}` | 详情 / 启停状态 / 删除 |
-| POST | `/api/v1/datasources/{id}/test` | 连通性测试（返回 `status/latency_ms/error`） |
+| GET/PUT/PATCH/DELETE | `/api/v1/datasources/{id}` | 详情（GET）/ 更新（PUT）/ 启停状态（PATCH）/ 删除（DELETE） |
+| POST | `/api/v1/datasources/{id}/test` | 已存在数据源的连通性测试（返回 `status/latency_ms/error`） |
+| POST | `/api/v1/datasources/test` | 未保存数据源的连通性测试（表单「测试连接」，body 同创建入参） |
 | GET | `/api/v1/mcp/tools` | 当前租户可见工具列表（**被策略禁用的工具不出现在列表中**） |
 | POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`；`confirm_required` 的策略要求带 `confirm: true`，否则 409） |
 | GET | `/api/v1/mcp/tools/{name}/policy` | 单个工具的合成后策略（未配置则回全局默认） |
@@ -113,7 +114,7 @@ config/   默认配置 default.yaml
 
 ### 3.6 平台存储（platform-storage，PostgreSQL）
 
-4 个迁移，表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`；启动时自动迁移并创建 `default` 租户。
+8 个迁移（`001_initial`–`008_daily_quota`），表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`、`tool_policies`、`role_grants`、`tool_usage_daily`；启动时自动迁移并创建 `default` 租户。
 
 ### 3.7 运维命令行（platform-cli）
 
@@ -121,6 +122,7 @@ config/   默认配置 default.yaml
 |---|---|
 | `datasource add / list / test` | 注册、列出、探测连通性（复用平台的注册表与凭证解析） |
 | `user add / list` | 建用户（Argon2id 哈希）、列用户 |
+| `credential reencrypt --from-version N` | 主密钥轮换：重加密旧版本密文并递增 `key_version` |
 | `config validate` | 校验配置文件（无效时非零退出） |
 
 ### 3.8 运维与可观测（platform-server）
@@ -138,7 +140,7 @@ config/   默认配置 default.yaml
 |---|---|---|
 | `/login` | 登录 | 账号密码登录、token 持久化、失败提示 |
 | `/dashboard` | 仪表盘 | 4 个统计卡（数据源总数/活跃连接/今日调用/平均延迟）+ ECharts 近 7 天调用折线 + 健康列表 + 最近审计 |
-| `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 env/vault/k8s/inline + 连接池参数 + schema 白名单，含环境变量名格式校验） |
+| `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 **password（默认）** / env / vault / k8s + 连接池参数 + schema 白名单，含环境变量名格式校验；inline 明文仅后端受 `PLATFORM_ALLOW_INLINE_CREDENTIALS` 控制，前端不提供入口） |
 | `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
 | `/mcp-tools` | MCP 工具 | 工具按数据源分组、**按 JSON Schema 渲染的动态参数表单**、调用结果展示、Schema 浏览器 |
 | `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps` + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
@@ -149,6 +151,7 @@ config/   默认配置 default.yaml
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
+| `/users` | 用户管理 | 列表 / 创建 / 改角色 / 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
 基础设施：axios 封装（统一响应解包、401 清 token 跳登录、403 提示）、路由守卫（白名单 + 角色校验 + 刷新时拉 `userinfo`）、Pinia stores（user/datasource/mcp/app/audit）、中英文 i18n（`zh-CN`/`en-US`，可见文本全部走 `$t`）。
@@ -228,7 +231,7 @@ docker compose up -d          # 界面 http://<host>:8080
    用户管理**后端 API（t11，2026-10-15）与前端 `/users` 页（t5）均已实现**：`platform-admin` 新增 `handlers/users.rs` 与 4 条 `/api/v1/users*` 路由；存储层 `UserRepo` 增加改角色 / 删除（事务化，含防自删与防最后一个 admin 降级/删除）。规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `TESTCONTAINERS_HOST_OVERRIDE` + `tests/support::host_of` 解析）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；CI 尚未接入（候选见 `docs/dev-plan-v2.md` §5 / `.cnb.yml`）。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
-7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（9 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**，是否纳入 CI 门禁待定（见 `docs/dev-plan-v2.md` §5）。
+7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（12 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**，是否纳入 CI 门禁待定（见 `docs/dev-plan-v2.md` §5）。
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。

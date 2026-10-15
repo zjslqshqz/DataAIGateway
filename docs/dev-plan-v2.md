@@ -16,21 +16,26 @@
 
 ## 1. 本次核对结论（进度文件 vs 代码）
 
+> **复核订正（2026-10-15，t12）**：下表「待办」项 **A1 / A2 / B2 / B1 / E2** 均已落地，各行结论已改为 ✅；证据见「代码实际」列。本表原为 2026-10-15 早前的核对快照，遗留失真已修正。
+
 | 项 | progress.md 声称 | 代码实际（证据） | 结论 |
 |---|---|---|---|
 | P0 凭证加密（账号密码 + 加密入库） | **未提及**（§3.1 只列 env/vault/k8s/inline） | 已实现：`platform-datasource/src/crypto.rs`、`CredentialRef::Encrypted`、迁移 `005_encrypted_credentials.sql`、前端默认 `password` 模式 | **文档漏记** → 待办 D1 |
 | `PLATFORM_MASTER_KEY` | §8 环境变量表**未列** | `platform-server/src/main.rs:53` 启动即 `CredentialCipher::from_env()?`（必填、缺失拒绝启动） | **文档漏列** → 待办 D2 |
-| `PLATFORM_MASTER_KEY_FILE` | `.env.example` 标注「拟议，尚未实现」 | 未实现（仅 `MASTER_KEY` 生效） | 待办 A1 |
-| 主密钥轮换 | 无 | 无 CLI | 待办 A2 |
-| `daily_quota` 每日配额 | §7.8 记为未实现 | 未实现 | 待办 B2 |
-| 用户管理（前端 + 后端） | §7.4 记「后端 API 已就绪、前端未创建」 | **后端也未实现**（2026-10-15 核实）：`platform-admin` 无 `handlers/users.rs`、`router.rs` 无 `/api/v1/users`、`user.rs` 无 `update_role/delete`；亦无 `views/users` | **反向漏记（文档多写）** → 待办 B1（前端）+ t11（后端） |
-| i18n 全覆盖 | §3.4 / §7.4 要求 | `DataSourceForm/index.vue:81` 等仍硬编码（如 `Vault`） | 待办 E2 |
+| `PLATFORM_MASTER_KEY_FILE` | `.env.example` 标注「拟议，尚未实现」 | **已实现**：`platform-datasource/src/crypto.rs:31`（env 名）、`:55`（`from_env` 优先级 `KEY`→`FILE`）、`:78`（`from_file`） | ✅ **已订正**（A1 完成） |
+| 主密钥轮换 | 无 | **已实现**：`platform-cli credential reencrypt --from-version N`（`platform-cli/src/main.rs:201`、`credential.rs`） | ✅ **已订正**（A2 完成） |
+| `daily_quota` 每日配额 | §7.8 记为未实现 | **已实现**：迁移 `008_daily_quota.sql` + `platform-storage/src/quota.rs` + `ToolGovernor` 判定 | ✅ **已订正**（B2 完成） |
+| 用户管理（前端 + 后端） | §7.4 记「后端 API 已就绪、前端未创建」 | **两端均已实现**：后端 `platform-admin/src/handlers/users.rs` + `router.rs:79-87` + `platform-storage/src/user.rs:214,244`；前端 `views/users/` + `router/routes.ts:89` | ✅ **已订正**（B1 前后端 + t11 完成） |
+| i18n 全覆盖 | §3.4 / §7.4 要求 | **已 $t 化**：`DataSourceForm/index.vue:81` 用 `$t('datasource.credentialVault')` 等 | ✅ **已订正**（E2 完成） |
 | 组件层迁移 | 「已迁移 8 页」 | grep 命中 8 个 view，与文档基本一致 | dashboard/settings/login/error/mcp-debug/mcp-tools/detail 未迁移 → E1 |
 | dev-spec §0.5 客户端标注 | D4 连带修订 | 已标注「Claude / Cursor 不支持」 | ✅ 已完成 |
 
 ---
 
 ## 2. 待办清单（按优先级）
+
+> **状态订正（2026-10-15，t12）**：以下待办**已落地**，无需再排期——**A1**（`crypto.rs` FILE 来源）、**A2**（CLI `credential reencrypt`）、**B1**（`/users` 前后端 + t11）、**B2**（`daily_quota`）、**E2**（i18n 硬编码已清零）。**D1–D3** 已随 `progress.md` 本次修订一并完成。
+> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B3/B4**、**C4**（是否入 CI）、**E1/E3/E4**（UI 收口）。
 
 ### D — 文档一致性（P0，成本最低，建议立即做）
 - **D1** 修正 `progress.md §3.1`：补「账号密码（默认）→ 服务端加密入库」路径，明确 env/vault/k8s 已降为「高级」可选，inline 仅测试。
