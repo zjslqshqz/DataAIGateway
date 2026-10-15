@@ -27,6 +27,9 @@ pub struct ToolPolicy {
     pub confirm_required: bool,
     /// Per-tool QPS ceiling. `None` (or `0`) means "no per-tool limit".
     pub qps: Option<u32>,
+    /// Per-tool daily call budget, counted per `(tenant, data source, tool)`
+    /// across one UTC calendar day. `None` means "no daily limit".
+    pub daily_quota: Option<u64>,
 }
 
 impl Default for ToolPolicy {
@@ -39,6 +42,7 @@ impl Default for ToolPolicy {
             timeout_secs: None,
             confirm_required: false,
             qps: None,
+            daily_quota: None,
         }
     }
 }
@@ -57,6 +61,19 @@ impl ToolPolicy {
     /// Effective statement timeout — the policy wins over the global default.
     pub fn timeout_secs_or(&self, global: u64) -> u64 {
         self.timeout_secs.unwrap_or(global)
+    }
+}
+
+/// Whether a call is still within its daily budget (interfaces v2 §10.2).
+///
+/// `used` is the number of calls already counted for the current UTC day.
+/// `None` = no limit. The rule is "先校验后自增": a call is refused once the
+/// day's count has already reached the limit, so the `limit`-th call is allowed
+/// and the next one is not.
+pub fn daily_quota_allows(limit: Option<u64>, used: u64) -> bool {
+    match limit {
+        Some(limit) => used < limit,
+        None => true,
     }
 }
 
@@ -250,5 +267,48 @@ mod tests {
         assert_eq!(strict.rows_limit(1000), 50);
         assert_eq!(strict.bytes_limit(5 * 1024 * 1024), 1024);
         assert_eq!(strict.timeout_secs_or(15), 3);
+    }
+
+    #[test]
+    fn daily_quota_defaults_to_none_and_resolves_per_scope() {
+        assert_eq!(ToolPolicy::default().daily_quota, None);
+
+        let store = PolicyStore::new();
+        let mut table = PolicyTable::new();
+        table.insert(
+            "t1",
+            "prod-pg",
+            "execute_query",
+            ToolPolicy {
+                daily_quota: Some(100),
+                ..ToolPolicy::default()
+            },
+        );
+        store.replace(table);
+
+        assert_eq!(
+            store.resolve("t1", "prod-pg", "execute_query").daily_quota,
+            Some(100)
+        );
+        // Other scopes keep the permissive default (no daily limit).
+        assert_eq!(
+            store.resolve("t1", "prod-pg", "list_tables").daily_quota,
+            None
+        );
+        assert_eq!(
+            store.resolve("t2", "prod-pg", "execute_query").daily_quota,
+            None
+        );
+    }
+
+    #[test]
+    fn daily_quota_allows_until_the_limit_is_reached() {
+        // No limit → always allowed, even with a large count.
+        assert!(daily_quota_allows(None, 10_000));
+        // The `limit`-th call is allowed; the next one is refused.
+        assert!(daily_quota_allows(Some(3), 0));
+        assert!(daily_quota_allows(Some(3), 2));
+        assert!(!daily_quota_allows(Some(3), 3));
+        assert!(!daily_quota_allows(Some(3), 4));
     }
 }

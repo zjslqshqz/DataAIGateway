@@ -3,11 +3,18 @@
 //!
 //! Docker is required, so these are `#[ignore]`d by default. Run them with:
 //! `cargo test -p platform-datasource --test containers -- --ignored`.
+//!
+//! The container is reached through [`host_of`] rather than a hard-coded
+//! `127.0.0.1`, so the suite also passes when the Docker daemon is remote
+//! (Docker-in-Docker, a `tcp://` `DOCKER_HOST`, or a containerised test run).
+
+mod support;
 
 use platform_core::{DatabaseType, HealthStatus};
 use platform_datasource::{
     CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver, PoolConfig,
 };
+use support::host_of;
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
@@ -23,13 +30,14 @@ fn pool_config() -> PoolConfig {
 #[ignore = "requires Docker (testcontainers)"]
 async fn postgres_builds_pool_and_lists_tables() {
     let container = Postgres::default().start().await.expect("start postgres");
+    let host = host_of(&container).await;
     let port = container
         .get_host_port_ipv4(5432)
         .await
         .expect("postgres port");
 
     // Seed a table out of band so `list_tables` has something to return.
-    let admin_url = format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres");
+    let admin_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect(&admin_url)
@@ -49,7 +57,7 @@ async fn postgres_builds_pool_and_lists_tables() {
             var: "DS_TEST_PG_PW".into(),
         },
     );
-    spec.host = Some("127.0.0.1".into());
+    spec.host = Some(host);
     spec.port = Some(port);
     spec.database = Some("postgres".into());
     spec.username = Some("postgres".into());
@@ -80,13 +88,14 @@ async fn postgres_builds_pool_and_lists_tables() {
 #[ignore = "requires Docker (testcontainers)"]
 async fn mysql_builds_pool_and_lists_tables() {
     let container = Mysql::default().start().await.expect("start mysql");
+    let host = host_of(&container).await;
     let port = container
         .get_host_port_ipv4(3306)
         .await
         .expect("mysql port");
 
     // MySQL module default: root user, empty password, database `test`.
-    let admin_url = format!("mysql://root@127.0.0.1:{port}/test");
+    let admin_url = format!("mysql://root@{host}:{port}/test");
     let pool = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(1)
         .connect(&admin_url)
@@ -106,7 +115,7 @@ async fn mysql_builds_pool_and_lists_tables() {
             var: "DS_TEST_MYSQL_PW".into(),
         },
     );
-    spec.host = Some("127.0.0.1".into());
+    spec.host = Some(host);
     spec.port = Some(port);
     spec.database = Some("test".into());
     spec.username = Some("root".into());

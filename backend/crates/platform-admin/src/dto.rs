@@ -6,10 +6,10 @@
 
 use chrono::{DateTime, Utc};
 use platform_core::{
-    DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, ToolPolicy,
+    DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, Role, ToolPolicy,
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
-use platform_storage::DataSourceRecord;
+use platform_storage::{DataSourceRecord, User};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -69,6 +69,60 @@ pub struct UserInfoResponse {
     pub role: String,
     pub tenant_id: String,
     pub datasource_ids: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Users (interfaces v2 §5.3)
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/users?page=&page_size=`.
+#[derive(Debug, Deserialize)]
+pub struct UserListQuery {
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub page_size: Option<u32>,
+}
+
+/// `POST /api/v1/users` body. `password` is inbound-only (hashed before storage).
+#[derive(Debug, Deserialize)]
+pub struct CreateUserRequest {
+    pub username: String,
+    pub password: String,
+    pub role: String,
+}
+
+/// `PATCH /api/v1/users/{id}/role` body.
+#[derive(Debug, Deserialize)]
+pub struct UpdateUserRoleRequest {
+    pub role: String,
+}
+
+/// List-item / create-response shape (§5.3): never carries `password_hash` or
+/// `tenant_id`.
+#[derive(Debug, Serialize)]
+pub struct UserDto {
+    pub id: String,
+    pub username: String,
+    pub role: String,
+    pub created_at: DateTime<Utc>,
+}
+
+impl UserDto {
+    pub fn from_user(user: User) -> Self {
+        Self {
+            id: user.id,
+            username: user.username,
+            role: user.role.as_str().to_string(),
+            created_at: user.created_at,
+        }
+    }
+}
+
+/// Parse a `role` string against the `admin|operator|viewer` word list (§5.3),
+/// reporting an unknown value as `400`.
+pub fn parse_role(raw: &str) -> Result<Role, ApiError> {
+    Role::from_str(raw.trim()).map_err(|_| ApiError::bad_request(format!("unknown role: `{raw}`")))
 }
 
 // ---------------------------------------------------------------------------
@@ -400,6 +454,8 @@ pub struct ToolPolicyDto {
     pub timeout_secs: Option<u64>,
     pub confirm_required: bool,
     pub qps: Option<u32>,
+    /// Per-tool daily call budget; `None` means "no daily limit".
+    pub daily_quota: Option<u64>,
 }
 
 impl ToolPolicyDto {
@@ -414,6 +470,7 @@ impl ToolPolicyDto {
             timeout_secs: policy.timeout_secs,
             confirm_required: policy.confirm_required,
             qps: policy.qps,
+            daily_quota: policy.daily_quota,
         }
     }
 }
@@ -434,6 +491,8 @@ pub struct ToolPolicyRequest {
     pub confirm_required: bool,
     #[serde(default)]
     pub qps: Option<u32>,
+    #[serde(default)]
+    pub daily_quota: Option<u64>,
 }
 
 impl ToolPolicyRequest {
@@ -455,6 +514,11 @@ impl ToolPolicyRequest {
                 "qps must be greater than 0 (omit it for no per-tool limit)",
             ));
         }
+        if self.daily_quota == Some(0) {
+            return Err(ApiError::bad_request(
+                "daily_quota must be greater than 0 (omit it for no daily limit)",
+            ));
+        }
         Ok(())
     }
 
@@ -466,6 +530,7 @@ impl ToolPolicyRequest {
             timeout_secs: self.timeout_secs,
             confirm_required: self.confirm_required,
             qps: self.qps,
+            daily_quota: self.daily_quota,
         }
     }
 }

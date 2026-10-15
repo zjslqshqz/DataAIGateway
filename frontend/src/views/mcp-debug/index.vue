@@ -3,55 +3,57 @@
     <a-row :gutter="16">
       <a-col :span="12">
         <a-card :title="$t('mcpDebug.templates')" size="small">
-          <a-empty v-if="!templates.length" :description="$t('mcpDebug.noTemplates')" />
-          <a-table
-            v-else
-            size="small"
-            row-key="id"
-            :columns="templateColumns"
-            :data-source="templates"
-            :pagination="false"
-            data-testid="debug-templates"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.dataIndex === 'actions'">
-                <a-space>
-                  <a-button size="small" @click="replay(record.tool, record.args)">
-                    {{ $t('mcpDebug.open') }}
-                  </a-button>
-                  <a-button size="small" danger @click="onDeleteTemplate(record.id)">
-                    {{ $t('common.delete') }}
-                  </a-button>
-                </a-space>
+          <AsyncState :empty="!templates.length" :empty-text="$t('mcpDebug.noTemplates')">
+            <a-table
+              size="small"
+              row-key="id"
+              :columns="templateColumns"
+              :data-source="templates"
+              :pagination="false"
+              data-testid="debug-templates"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.dataIndex === 'actions'">
+                  <a-space>
+                    <a-button size="small" @click="replay(record.tool, record.args)">
+                      {{ $t('mcpDebug.open') }}
+                    </a-button>
+                    <a-button size="small" danger @click="onDeleteTemplate(record.id)">
+                      {{ $t('common.delete') }}
+                    </a-button>
+                  </a-space>
+                </template>
+                <template v-else-if="column.dataIndex === 'args'">
+                  <code class="args">{{ JSON.stringify(record.args) }}</code>
+                </template>
               </template>
-              <template v-else-if="column.dataIndex === 'args'">
-                <code class="args">{{ JSON.stringify(record.args) }}</code>
-              </template>
-            </template>
-          </a-table>
+            </a-table>
+          </AsyncState>
         </a-card>
 
         <a-card :title="$t('mcpDebug.replay')" size="small" class="block">
           <a-button size="small" :loading="auditStore.loading" @click="loadAudit">
             {{ $t('common.refresh') }}
           </a-button>
-          <a-table
-            size="small"
-            class="block"
-            row-key="id"
-            :columns="auditColumns"
-            :data-source="auditStore.list"
-            :pagination="false"
-            data-testid="debug-audit"
-          >
-            <template #bodyCell="{ column, record }">
-              <template v-if="column.dataIndex === 'actions'">
-                <a-button size="small" @click="replay(record.tool_name, record.params)">
-                  {{ $t('mcpDebug.replayBtn') }}
-                </a-button>
+          <AsyncState :loading="auditStore.loading" :empty="!auditStore.list.length">
+            <a-table
+              size="small"
+              class="block"
+              row-key="id"
+              :columns="auditColumns"
+              :data-source="auditStore.list"
+              :pagination="false"
+              data-testid="debug-audit"
+            >
+              <template #bodyCell="{ column, record }">
+                <template v-if="column.dataIndex === 'actions'">
+                  <a-button size="small" @click="replay(record.tool_name, record.params)">
+                    {{ $t('mcpDebug.replayBtn') }}
+                  </a-button>
+                </template>
               </template>
-            </template>
-          </a-table>
+            </a-table>
+          </AsyncState>
         </a-card>
       </a-col>
 
@@ -97,6 +99,7 @@ import { useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
+import AsyncState from '@/components/AsyncState.vue'
 import { useAuditStore } from '@/stores/audit'
 import { listTemplates, removeTemplate, type ToolTemplate } from '@/utils/toolTemplates'
 

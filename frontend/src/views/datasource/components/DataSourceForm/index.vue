@@ -78,8 +78,8 @@
             <a-radio-group v-model:value="mode" button-style="solid" size="small">
               <a-radio-button value="password">{{ $t('datasource.credentialPassword') }}</a-radio-button>
               <a-radio-button value="env">{{ $t('datasource.credentialEnvRef') }}</a-radio-button>
-              <a-radio-button value="vault">Vault</a-radio-button>
-              <a-radio-button value="k8s">Kubernetes</a-radio-button>
+              <a-radio-button value="vault">{{ $t('datasource.credentialVault') }}</a-radio-button>
+              <a-radio-button value="k8s">{{ $t('datasource.credentialK8s') }}</a-radio-button>
             </a-radio-group>
           </a-form-item>
 

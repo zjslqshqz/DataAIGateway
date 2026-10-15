@@ -8,6 +8,7 @@
 //! platform-cli datasource test --id prod-pg
 //! platform-cli user add --username alice --password '...' --role admin
 //! platform-cli user list
+//! platform-cli credential reencrypt --from-version 1 --old-key-file old.key
 //! platform-cli config validate --file config.yaml
 //! ```
 //!
@@ -25,6 +26,7 @@ use platform_storage::Storage;
 use sqlx::postgres::PgPoolOptions;
 
 mod config_cmd;
+mod credential;
 mod datasource;
 mod user;
 
@@ -54,6 +56,11 @@ enum Command {
     User {
         #[command(subcommand)]
         cmd: UserCmd,
+    },
+    /// Rotate the credential master key.
+    Credential {
+        #[command(subcommand)]
+        cmd: CredentialCmd,
     },
     /// Configuration utilities.
     Config {
@@ -191,6 +198,41 @@ enum ConfigCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum CredentialCmd {
+    /// Re-encrypt stored credentials onto a newer master-key version.
+    Reencrypt(Box<ReencryptArgs>),
+}
+
+#[derive(Args)]
+pub struct ReencryptArgs {
+    /// Only credentials stored at this key version are rotated.
+    #[arg(long)]
+    pub from_version: u32,
+    /// Target version. Defaults to `--from-version + 1`; must be greater.
+    #[arg(long)]
+    pub to_version: Option<u32>,
+    /// Old master key (base64 of 32 bytes) that decrypts `--from-version`.
+    #[arg(long, conflicts_with = "old_key_file")]
+    pub old_key: Option<String>,
+    /// File holding the old master key (base64).
+    #[arg(long)]
+    pub old_key_file: Option<PathBuf>,
+    /// New master key (base64 of 32 bytes). Defaults to `PLATFORM_MASTER_KEY`
+    /// (or `PLATFORM_MASTER_KEY_FILE`).
+    #[arg(long, conflicts_with = "new_key_file")]
+    pub new_key: Option<String>,
+    /// File holding the new master key (base64).
+    #[arg(long)]
+    pub new_key_file: Option<PathBuf>,
+    /// Restrict the sweep to one tenant (default: every tenant).
+    #[arg(long)]
+    pub tenant: Option<String>,
+    /// Report what would change without writing anything.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -221,6 +263,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             match cmd {
                 UserCmd::Add(args) => user::add(&storage, args).await,
                 UserCmd::List(args) => user::list(&storage, &args.tenant).await,
+            }
+        }
+        Command::Credential { cmd } => {
+            let storage = connect(&require_db_url(cli.database_url)?).await?;
+            match cmd {
+                CredentialCmd::Reencrypt(args) => credential::reencrypt(&storage, *args).await,
             }
         }
     }

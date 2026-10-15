@@ -297,9 +297,10 @@ impl McpRouter {
     /// When a [`ToolGovernor`] is attached the call is also rate limited and
     /// audited here.
     /// Errors: [`GatewayError::Forbidden`] when the caller cannot reach the
-    /// target; [`GatewayError::RateLimited`] when a limit is exhausted; a `404
-    /// ToolNotFound` (wrapped) when a bare name is used with several targets, no
-    /// backend owns the target, or no backend is attached.
+    /// target; [`GatewayError::RateLimited`] when a rate limit is exhausted; a
+    /// `429 QuotaExceeded` (wrapped) when a per-tool daily quota is spent; a
+    /// `404 ToolNotFound` (wrapped) when a bare name is used with several
+    /// targets, no backend owns the target, or no backend is attached.
     pub async fn dispatch(
         &self,
         name: &str,
@@ -341,7 +342,18 @@ impl McpRouter {
         let outcome = match &self.governor {
             Some(governor) => {
                 match governor.check(ctx, Some(target.as_str()), Some(qualified.tool.as_str())) {
-                    Ok(()) => backend.call(ctx, &effective, args).await,
+                    Ok(()) => {
+                        // The daily-quota counter is per (tenant, source, tool) and
+                        // may touch the database, so it runs only after the
+                        // in-memory rate-limit check has admitted the call.
+                        match governor
+                            .check_daily_quota(ctx, target.as_str(), qualified.tool.as_str())
+                            .await
+                        {
+                            Ok(()) => backend.call(ctx, &effective, args).await,
+                            Err(e) => Err(e),
+                        }
+                    }
                     Err(e) => Err(e),
                 }
             }

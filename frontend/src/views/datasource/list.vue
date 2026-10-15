@@ -5,6 +5,7 @@
     :loading="store.loading"
     row-key="id"
     :pagination="pagination"
+    :row-selection="rowSelection"
     @change="onTableChange"
   >
     <template #extra>
@@ -50,6 +51,27 @@
           <a-button style="margin-left: 8px" @click="onReset">{{ $t('common.reset') }}</a-button>
         </a-form-item>
       </a-form>
+    </template>
+
+    <template #prepend>
+      <div v-if="selectedKeys.length" class="bulk-bar">
+        <span class="bulk-count">{{ $t('datasource.selectedCount', { n: selectedKeys.length }) }}</span>
+        <a-button size="small" :loading="bulkBusy" @click="bulkStatus('enabled')">
+          {{ $t('common.enabled') }}
+        </a-button>
+        <a-button size="small" :loading="bulkBusy" @click="bulkStatus('disabled')">
+          {{ $t('common.disabled') }}
+        </a-button>
+        <a-popconfirm
+          :title="$t('datasource.bulkDeleteConfirm', { n: selectedKeys.length })"
+          @confirm="bulkDelete"
+        >
+          <a-button size="small" danger :loading="bulkBusy">{{ $t('common.delete') }}</a-button>
+        </a-popconfirm>
+        <a-button size="small" type="link" @click="selectedKeys = []">
+          {{ $t('datasource.clearSelection') }}
+        </a-button>
+      </div>
     </template>
 
     <a-table-column key="name" :title="$t('datasource.name')" data-index="name" />
@@ -102,7 +124,6 @@
         </a-popconfirm>
       </template>
     </a-table-column>
-
   </AppListPage>
   <DataSourceForm v-model:open="drawerOpen" :editing="editing" @saved="load" />
 </template>
@@ -117,7 +138,7 @@ import AppListPage from '@/components/AppListPage.vue'
 import DataSourceForm from './components/DataSourceForm/index.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
-import type { DataSource, DataSourceHealth, DataSourceType } from '@/types/datasource'
+import type { DataSource, DataSourceHealth, DataSourceStatus, DataSourceType } from '@/types/datasource'
 
 const TYPES: DataSourceType[] = ['postgres', 'mysql', 'sqlite']
 
@@ -131,6 +152,16 @@ const healthMap = reactive<Record<string, DataSourceHealth>>({})
 const page = ref(1)
 const pageSize = ref(20)
 const query = reactive<dsApi.DataSourceQuery>({ type: undefined, status: undefined, keyword: '' })
+/** 批量操作勾选的行 id。 */
+const selectedKeys = ref<string[]>([])
+const bulkBusy = ref(false)
+
+const rowSelection = computed(() => ({
+  selectedRowKeys: selectedKeys.value,
+  onChange: (keys: unknown) => {
+    selectedKeys.value = keys as string[]
+  },
+}))
 
 const pagination = computed(() => ({
   current: page.value,
@@ -191,6 +222,33 @@ async function onDelete(record: DataSource) {
   load()
 }
 
+/** 批量改状态：逐条调 PATCH（后端按单条语义校验）。 */
+async function bulkStatus(status: DataSourceStatus) {
+  const n = selectedKeys.value.length
+  bulkBusy.value = true
+  try {
+    await Promise.all(selectedKeys.value.map((id) => dsApi.setStatus(id, status)))
+    message.success(t('datasource.bulkDone', { n }))
+    selectedKeys.value = []
+    load()
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
+async function bulkDelete() {
+  const n = selectedKeys.value.length
+  bulkBusy.value = true
+  try {
+    await Promise.all(selectedKeys.value.map((id) => dsApi.remove(id)))
+    message.success(t('datasource.bulkDone', { n }))
+    selectedKeys.value = []
+    load()
+  } finally {
+    bulkBusy.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -202,5 +260,17 @@ onMounted(load)
 
 .danger {
   color: var(--app-error);
+}
+
+.bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.bulk-count {
+  color: var(--app-text-secondary);
+  font-size: 13px;
 }
 </style>

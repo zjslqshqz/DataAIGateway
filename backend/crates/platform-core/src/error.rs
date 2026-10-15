@@ -33,6 +33,19 @@ pub enum PlatformError {
     #[error("tool `{0}` requires confirmation: retry with {{\"confirm\": true}}")]
     ConfirmationRequired(String),
 
+    /// The request conflicts with current state — a duplicate username, deleting
+    /// yourself, or demoting/removing the last admin — → HTTP 409 (interfaces v2
+    /// §5.3). The message names the specific conflict.
+    #[error("{0}")]
+    Conflict(String),
+
+    /// The caller exhausted a per-tool daily quota → HTTP 429. Kept distinct
+    /// from the gateway's QPS `RateLimited` so the message can name the budget
+    /// and the day (`daily quota exceeded for <ds>/<tool>: <used>/<limit> on
+    /// <day>`, interfaces v2 §10.2).
+    #[error("{0}")]
+    QuotaExceeded(String),
+
     #[error("unauthorized")]
     Unauthorized,
 
@@ -55,7 +68,8 @@ impl PlatformError {
         match self {
             PlatformError::Unauthorized => 401,
             PlatformError::Forbidden => 403,
-            PlatformError::ConfirmationRequired(_) => 409,
+            PlatformError::ConfirmationRequired(_) | PlatformError::Conflict(_) => 409,
+            PlatformError::QuotaExceeded(_) => 429,
             PlatformError::DataSourceNotFound(_)
             | PlatformError::CredentialNotFound(_)
             | PlatformError::ToolNotFound(_) => 404,
@@ -100,5 +114,14 @@ mod tests {
             PlatformError::ConfirmationRequired("execute_query".into()).http_status(),
             409
         );
+        assert_eq!(
+            PlatformError::Conflict("username already exists".into()).http_status(),
+            409
+        );
+        let quota = PlatformError::QuotaExceeded(
+            "daily quota exceeded for prod-pg/execute_query: 1000/1000 on 2026-10-15".into(),
+        );
+        assert_eq!(quota.http_status(), 429);
+        assert_eq!(quota.api_code(), 429);
     }
 }

@@ -48,8 +48,9 @@ async fn main() -> anyhow::Result<()> {
     info!(config = %args.config.display(), "starting platform-server");
 
     // --- master key (v2 §9.1) -------------------------------------------
-    // Required, read straight from the environment (never YAML). A missing or
-    // malformed key is a hard failure — we never fall back to plaintext.
+    // Required. Read from `PLATFORM_MASTER_KEY` (non-empty) or, failing that,
+    // the file named by `PLATFORM_MASTER_KEY_FILE`; never from YAML. A missing
+    // or malformed key is a hard failure — we never fall back to plaintext.
     let cipher = Arc::new(CredentialCipher::from_env().map_err(|e| anyhow::anyhow!("{e}"))?);
     info!("credential cipher ready (master key loaded)");
 
@@ -144,11 +145,16 @@ async fn main() -> anyhow::Result<()> {
     // (admin API and MCP transports). The governor reads `rate_limit.*` and
     // `audit.enabled` live from the hot config, so `PUT /api/v1/settings` takes
     // effect without a restart.
-    let governor = Arc::new(ToolGovernor::new(
-        hot.clone(),
-        Arc::new(StorageAuditSink::new(storage.audit())),
-        policies.clone(),
-    ));
+    let governor = Arc::new(
+        ToolGovernor::new(
+            hot.clone(),
+            Arc::new(StorageAuditSink::new(storage.audit())),
+            policies.clone(),
+        )
+        // Daily per-tool quota enforcement (B2, §10.2). Without this the
+        // governor skips quota checks and only rate limiting applies.
+        .with_quota(Arc::new(storage.quota())),
+    );
     let mcp = Arc::new(
         McpRouter::with_backend(registry.ids(), backend)
             .with_governor(governor)

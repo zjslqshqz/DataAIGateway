@@ -54,7 +54,8 @@
     </a-table-column>
     <a-table-column key="actions" :title="$t('common.actions')">
       <template #default="{ record }">
-        <a-button size="small" data-testid="audit-replay" @click="onReplay(record)">
+        <a-button size="small" @click="openDetail(record)">{{ $t('audit.detail') }}</a-button>
+        <a-button size="small" style="margin-left: 8px" data-testid="audit-replay" @click="onReplay(record)">
           {{ $t('audit.replay') }}
         </a-button>
       </template>
@@ -64,11 +65,46 @@
       <pre class="params">{{ JSON.stringify(record.params, null, 2) }}</pre>
     </template>
   </AppListPage>
+
+  <a-drawer :open="!!detail" :title="$t('audit.detailTitle')" width="480" @close="detail = null">
+    <template v-if="detail">
+      <a-descriptions :column="1" size="small" bordered>
+        <a-descriptions-item :label="$t('audit.time')">{{ detail.created_at }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.tenant')">{{ detail.tenant_id }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.userId')">{{ detail.user_id || '-' }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.toolName')">{{ detail.tool_name }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.datasource')">
+          {{ detail.datasource_id || '-' }}
+        </a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.duration')">
+          {{ detail.duration_ms ?? '-' }}ms
+        </a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.rows')">{{ detail.result_rows ?? '-' }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.status')">
+          <StatusTag
+            :color="auditStatusColor(detail.status)"
+            :label="$t(auditStatusLabelKey(detail.status))"
+          />
+        </a-descriptions-item>
+      </a-descriptions>
+
+      <a-timeline class="detail-timeline">
+        <a-timeline-item :color="auditStatusColor(detail.status)">
+          <b>{{ $t('audit.callIssued') }}</b>
+          <pre class="params">{{ JSON.stringify(detail.params ?? {}, null, 2) }}</pre>
+        </a-timeline-item>
+        <a-timeline-item :color="auditStatusColor(detail.status)">
+          <b>{{ detail.status }}</b>
+          <div class="detail-meta">{{ detail.result_rows ?? 0 }} rows · {{ detail.duration_ms ?? 0 }}ms</div>
+        </a-timeline-item>
+      </a-timeline>
+    </template>
+  </a-drawer>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppListPage from '@/components/AppListPage.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
@@ -76,12 +112,18 @@ import { useAuditStore } from '@/stores/audit'
 import { AUDIT_STATUSES, auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
 import type { AuditLog } from '@/types/audit'
 
+const route = useRoute()
 const router = useRouter()
 const store = useAuditStore()
 const range = ref<any>(null)
+/** 由仪表盘下钻带入的时间窗（`/audit?from=&to=`）；选择器为空时优先生效。 */
+const presetFrom = ref<string>()
+const presetTo = ref<string>()
 const page = ref(1)
 const pageSize = ref(20)
 const query = reactive<{ tool?: string; status?: string }>({})
+/** 详情抽屉当前记录；null 即关闭。 */
+const detail = ref<AuditLog | null>(null)
 
 const pagination = computed(() => ({
   current: page.value,
@@ -97,8 +139,10 @@ function buildParams(): auditApi.AuditQuery {
     page: page.value,
     page_size: pageSize.value,
   }
-  if (range.value?.[0]) params.from = range.value[0].toISOString()
-  if (range.value?.[1]) params.to = range.value[1].toISOString()
+  const from = range.value?.[0] ? range.value[0].toISOString() : presetFrom.value
+  const to = range.value?.[1] ? range.value[1].toISOString() : presetTo.value
+  if (from) params.from = from
+  if (to) params.to = to
   return params
 }
 
@@ -111,6 +155,8 @@ function onSearch() {
 }
 function onReset() {
   range.value = null
+  presetFrom.value = undefined
+  presetTo.value = undefined
   query.tool = undefined
   query.status = undefined
   page.value = 1
@@ -132,7 +178,12 @@ async function onExport() {
   URL.revokeObjectURL(url)
 }
 
-onMounted(load)
+onMounted(() => {
+  const { from, to } = route.query
+  if (typeof from === 'string') presetFrom.value = from
+  if (typeof to === 'string') presetTo.value = to
+  load()
+})
 
 /** 一键把审计记录回放到调用面板（§2.6）：带上工具名与参数，由 mcp-tools 预填。 */
 function onReplay(record: AuditLog) {
@@ -141,6 +192,10 @@ function onReplay(record: AuditLog) {
     query.args = JSON.stringify(record.params)
   }
   router.push({ path: '/mcp-tools', query })
+}
+
+function openDetail(record: AuditLog) {
+  detail.value = record
 }
 </script>
 
@@ -151,5 +206,14 @@ function onReplay(record: AuditLog) {
   padding: 12px;
   font-size: 12px;
   overflow: auto;
+}
+
+.detail-timeline {
+  margin-top: 16px;
+}
+
+.detail-meta {
+  color: var(--app-text-tertiary);
+  font-size: 12px;
 }
 </style>

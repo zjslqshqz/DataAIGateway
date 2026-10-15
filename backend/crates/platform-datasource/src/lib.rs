@@ -16,6 +16,7 @@ pub use credential::{
 };
 pub use crypto::{
     parse_master_key, CredentialCipher, MasterKey, DEFAULT_KEY_VERSION, MASTER_KEY_ENV,
+    MASTER_KEY_FILE_ENV,
 };
 pub use registry::{DataSourceHandle, DataSourceRegistry};
 pub use spec::{DataSourceSpec, PoolConfig};

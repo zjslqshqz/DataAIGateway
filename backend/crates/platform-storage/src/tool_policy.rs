@@ -19,6 +19,7 @@ pub struct ToolPolicyRecord {
     pub max_bytes: Option<i64>,
     pub confirm_required: bool,
     pub qps: Option<i32>,
+    pub daily_quota: Option<i32>,
 }
 
 impl ToolPolicyRecord {
@@ -32,12 +33,17 @@ impl ToolPolicyRecord {
             timeout_secs: non_negative(self.timeout_secs).map(|v| v as u64),
             confirm_required: self.confirm_required,
             qps: non_negative(self.qps),
+            daily_quota: non_negative_u64(self.daily_quota),
         }
     }
 }
 
 fn non_negative(value: Option<i32>) -> Option<u32> {
     value.and_then(|v| u32::try_from(v).ok())
+}
+
+fn non_negative_u64(value: Option<i32>) -> Option<u64> {
+    value.and_then(|v| u64::try_from(v).ok())
 }
 
 fn non_negative_i64(value: Option<i64>) -> Option<u64> {
@@ -83,7 +89,7 @@ impl ToolPolicyRepo {
     pub async fn list_all(&self) -> Result<Vec<ToolPolicyRecord>, PlatformError> {
         let rows = sqlx::query_as::<_, ToolPolicyRecord>(
             "SELECT tenant_id, datasource_id, tool_name, enabled, max_rows, timeout_secs, \
-             max_bytes, confirm_required, qps FROM tool_policies",
+             max_bytes, confirm_required, qps, daily_quota FROM tool_policies",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -98,7 +104,7 @@ impl ToolPolicyRepo {
     ) -> Result<Vec<ToolPolicyRecord>, PlatformError> {
         let rows = sqlx::query_as::<_, ToolPolicyRecord>(
             "SELECT tenant_id, datasource_id, tool_name, enabled, max_rows, timeout_secs, \
-             max_bytes, confirm_required, qps FROM tool_policies \
+             max_bytes, confirm_required, qps, daily_quota FROM tool_policies \
              WHERE tenant_id = $1 AND datasource_id = $2 ORDER BY tool_name",
         )
         .bind(tenant_id)
@@ -117,7 +123,7 @@ impl ToolPolicyRepo {
     ) -> Result<Option<ToolPolicyRecord>, PlatformError> {
         let row = sqlx::query_as::<_, ToolPolicyRecord>(
             "SELECT tenant_id, datasource_id, tool_name, enabled, max_rows, timeout_secs, \
-             max_bytes, confirm_required, qps FROM tool_policies \
+             max_bytes, confirm_required, qps, daily_quota FROM tool_policies \
              WHERE tenant_id = $1 AND datasource_id = $2 AND tool_name = $3",
         )
         .bind(tenant_id)
@@ -134,8 +140,8 @@ impl ToolPolicyRepo {
         sqlx::query(
             "INSERT INTO tool_policies \
              (tenant_id, datasource_id, tool_name, enabled, max_rows, timeout_secs, max_bytes, \
-              confirm_required, qps) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+              confirm_required, qps, daily_quota) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT (tenant_id, datasource_id, tool_name) DO UPDATE SET \
                enabled = EXCLUDED.enabled, \
                max_rows = EXCLUDED.max_rows, \
@@ -143,6 +149,7 @@ impl ToolPolicyRepo {
                max_bytes = EXCLUDED.max_bytes, \
                confirm_required = EXCLUDED.confirm_required, \
                qps = EXCLUDED.qps, \
+               daily_quota = EXCLUDED.daily_quota, \
                updated_at = NOW()",
         )
         .bind(&entry.tenant_id)
@@ -154,6 +161,7 @@ impl ToolPolicyRepo {
         .bind(p.max_bytes.map(|v| v as i64))
         .bind(p.confirm_required)
         .bind(p.qps.map(|v| v as i32))
+        .bind(p.daily_quota.map(|v| v as i32))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -193,6 +201,7 @@ mod tests {
             max_bytes: Some(1024),
             confirm_required: true,
             qps: Some(2),
+            daily_quota: Some(1000),
         };
         let policy = record.policy();
         assert!(!policy.enabled);
@@ -201,6 +210,7 @@ mod tests {
         assert_eq!(policy.max_bytes, Some(1024));
         assert!(policy.confirm_required);
         assert_eq!(policy.qps, Some(2));
+        assert_eq!(policy.daily_quota, Some(1000));
     }
 
     #[test]
@@ -215,11 +225,13 @@ mod tests {
             max_bytes: Some(-9),
             confirm_required: false,
             qps: Some(-2),
+            daily_quota: Some(-1),
         };
         let policy = record.policy();
         assert_eq!(policy.max_rows, None);
         assert_eq!(policy.timeout_secs, None);
         assert_eq!(policy.max_bytes, None);
         assert_eq!(policy.qps, None);
+        assert_eq!(policy.daily_quota, None);
     }
 }

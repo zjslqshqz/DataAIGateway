@@ -48,7 +48,8 @@ config/   默认配置 default.yaml
 ### 3.1 数据源管理（platform-datasource / platform-admin）
 
 - 支持 **PostgreSQL / MySQL / SQLite**；连接信息、连接池参数、只读开关、允许 schema 列表。
-- **凭据三种引用方式**（禁止明文落库）：`env`（环境变量）、`vault`（HashiCorp Vault，自动识别 KV v1/v2 并按 key 取值）、`k8s`（Kubernetes Secret）；`inline` 明文默认被拒，可通过 `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` 开启测试模式（默认关闭，生产环境必须关闭）。
+- **凭证模型（默认「账号 + 密码」）**：前端默认 **`password` 模式**——管理员填数据库账号密码，明文仅入站、由服务端 **AES-256-GCM 加密后落库**（`CredentialRef::Encrypted`，写入迁移 `005_encrypted_credentials.sql` 的 `credential_enc` / `key_version` 列）。GCM 的 AAD 绑定数据源 id，故密文不可跨源重放；每次加密用全新随机 nonce，同一口令在不同数据源下密文不同。
+- **`env` / `vault` / `k8s` 三种外部引用已降为「高级」可选**（收进表单的「高级」折叠区，用于不落平台密文的场景）：`env`（环境变量）、`vault`（HashiCorp Vault，自动识别 KV v1/v2 并按 key 取值）、`k8s`（Kubernetes Secret）。`inline` 明文默认被拒，可通过 `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` 开启测试模式（默认关闭，生产环境必须关闭）。以上形态均**禁止明文落库**。
 - 连接池**启动时创建一次**（非按请求），注册表为内存 `DashMap`，支持健康检查（不可达返回 unhealthy 而非 panic）。
 - 每次查询设语句级超时（PG `SET LOCAL statement_timeout` / MySQL 只读事务 + `MAX_EXECUTION_TIME` / SQLite tokio 超时）。
 
@@ -101,9 +102,9 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/mcp/prompts/{name}/render` | 渲染提示词（body `{"arguments"}`） |
 | POST | `/api/v1/mcp/sql/precheck` | SQL **只读预检**（不执行）：`{datasource_id, sql}` → `{allowed}` 或 `{allowed:false, reason}`；判定复用 `guard_sql`；数据源不存在 → 404。空串/语法错误返回裁决式 `allowed:false`（§15.1） |
 | GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
-| GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin） |
-| PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级） |
-| DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删） |
+| GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin）—— ⚠️ **未实现（B1）**，当前仅有规格，见 `interfaces.md §5.3` |
+| PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级）—— ⚠️ **未实现（B1）** |
+| DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删）—— ⚠️ **未实现（B1）** |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
 | GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
@@ -224,7 +225,7 @@ docker compose up -d          # 界面 http://<host>:8080
 2. ~~**外部 MCP 目标无前端页面**~~：✅ 已完成（2026-10-15）。`/mcp-external` 页面已上线，支持列表/新增/删除。
 3. ~~**inline 明文凭证**~~：✅ 已完成（2026-10-15）。`PLATFORM_ALLOW_INLINE_CREDENTIALS` 环境变量控制开关（默认关闭）；DTO 层 `validate_credential_ref(allow_inline)` 参数化；`CompositeResolver` 用配置构建；CLI 同步支持。
 4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
-   用户管理后端 API 已就绪（`GET/POST /api/v1/users`、`PATCH /api/v1/users/{id}/role`、`DELETE /api/v1/users/{id}`），前端页面**尚未创建**；权限矩阵已有编辑页 `/roles`（见 §11）。
+   用户管理**后端 REST API 与前端页面均未实现**（原文「后端 API 已就绪」有误，2026-10-15 更正）：`platform-admin` 的 `ADMIN_ROUTES` 无任何 `/api/v1/users*` 路由，存储层 `UserRepo` 仅有 `create`/`get`/`get_by_username`/`list_by_tenant`（**无**改角色、**无**删除方法），用户当前只能经 `platform-cli user add/list`（§3.7）或启动引导（§3.8）创建。`GET/POST /api/v1/users`、`PATCH /api/v1/users/{id}/role`、`DELETE /api/v1/users/{id}` 属 **B1** 待实现，规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；在本沙箱因宿主到容器端口映射受限未执行。
 6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
 7. **前端 e2e 已停用**（2026-10-14）：Playwright 套件仍保留在 `frontend/e2e/`（9 个 spec + 配置），但 `frontend/package.json` 中 `e2e` / `e2e:ui` / `e2e:install` 三个脚本已移除，**不再作为交付与验收项**；`@playwright/test` 依赖与 lockfile 保持不动。原因：该套件从未接入 CI，且在 dev 镜像中跑不通（镜像未装 Chromium，且 `playwright.config.ts` 自起 dev server 会与 entrypoint 已占用的 5173 端口冲突）。恢复需补回脚本、`playwright install` 浏览器，并改用 `E2E_BASE_URL` 指向已跑起的服务。同日一并回滚了 dev 镜像/e2e 相关的本地未提交收尾改动（`vite.config.ts` 的 `allowedHosts`、`playwright.config.ts` 的 `reuseExistingServer`、`e2e/03-encryption.spec.ts` 的 DTO 断言、`pnpm-workspace.yaml` 的 `packages`、`README.md` 的 `up-dev.sh` 说明、新增 `up-dev.sh`）。
@@ -244,6 +245,9 @@ docker compose up -d          # 界面 http://<host>:8080
 |---|---|
 | `DATABASE_URL` | 平台元数据库（覆盖 YAML 中 `database.url`） |
 | `PLATFORM_JWT_SECRET` | JWT 签名密钥，**必填**（缺失 fail-fast） |
+| `PLATFORM_MASTER_KEY` | **数据源凭证加密主密钥，必填**：base64 编码的 32 字节（AES-256-GCM）。缺失 / base64 非法 / 解码后 ≠ 32B 时**拒绝启动**（`CredentialCipher::from_env`，见 `platform-server/src/main.rs`）。生成：`openssl rand -base64 32`。**一旦更换，已入库密文将无法解密**（轮换见 interfaces §9.5）。 |
+| `PLATFORM_MASTER_KEY_FILE` | 主密钥的备选**文件**来源（编排系统挂载 secret 文件）。**已支持**（A1，2026-10-15）：文件内容 `trim` 后按 base64 解码须恰好 32B；来源优先级 `KEY`（非空）→ `FILE`（见 interfaces §9.1）。 |
+| `PLATFORM_MASTER_KEY_OLD` / `PLATFORM_MASTER_KEY_OLD_FILE` | 轮换 CLI 的**旧钥**来源（仅 `credential reencrypt` 使用；服务运行不需要）。 |
 | `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |
 | `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |
 | `RUST_LOG` | 日志级别（如 `debug`） |

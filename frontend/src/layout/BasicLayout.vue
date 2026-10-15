@@ -7,7 +7,9 @@
     <a-layout>
       <HeaderBar />
       <a-layout-content class="content">
-        <router-view />
+        <ErrorBoundary>
+          <router-view />
+        </ErrorBoundary>
       </a-layout-content>
     </a-layout>
   </a-layout>
@@ -15,6 +17,7 @@
 
 <script setup lang="ts">
 import { useAppStore } from '@/stores/app'
+import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import HeaderBar from '@/layout/HeaderBar.vue'
 import SideMenu from '@/layout/SideMenu.vue'
 

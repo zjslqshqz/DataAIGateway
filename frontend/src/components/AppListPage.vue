@@ -18,6 +18,7 @@
       :row-key="rowKey"
       :pagination="pagination"
       :size="size"
+      :row-selection="rowSelection"
       @change="onChange"
     >
       <slot />
@@ -54,6 +55,8 @@ withDefaults(
     pagination?: boolean | Record<string, unknown>
     size?: 'small' | 'middle' | 'large'
     emptyText?: string
+    /** 透传给 `<a-table>` 的行选择配置（批量操作页用；含 selectedRowKeys / onChange）。 */
+    rowSelection?: Record<string, unknown>
   }>(),
   {
     title: '',
@@ -63,6 +66,7 @@ withDefaults(
     pagination: false,
     size: 'middle',
     emptyText: '',
+    rowSelection: undefined,
   },
 )
 

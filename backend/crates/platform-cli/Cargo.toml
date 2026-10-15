@@ -20,3 +20,8 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 sqlx = { workspace = true }
+
+[dev-dependencies]
+# Used only by `credential` unit tests (key encoding / secret comparison).
+base64 = "0.22"
+secrecy = { workspace = true }

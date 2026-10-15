@@ -21,6 +21,7 @@ pub mod audit;
 pub mod datasource;
 pub mod external_target;
 pub mod page;
+pub mod quota;
 pub mod role_grant;
 pub mod settings;
 pub mod tenant;
@@ -37,13 +38,14 @@ pub use external_target::{
     ExternalTarget, ExternalTargetRepo, ExternalTransport, NewExternalTarget,
 };
 pub use page::Page;
+pub use quota::QuotaRepo;
 pub use role_grant::{RoleGrantRecord, RoleGrantRepo};
 pub use settings::{is_managed_key, SettingsRepo, MANAGED_KEYS};
 pub use tenant::{NewTenant, Tenant, TenantRepo};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo};
 
-/// Embedded migrations (`migrations/001..007`). Run once at startup (BE-17) or
+/// Embedded migrations (`migrations/001..008`). Run once at startup (BE-17) or
 /// from tests: `platform_storage::migrator().run(&pool).await?`.
 pub fn migrator() -> sqlx::migrate::Migrator {
     sqlx::migrate!("./migrations")
@@ -105,6 +107,10 @@ impl Storage {
 
     pub fn tool_policies(&self) -> ToolPolicyRepo {
         ToolPolicyRepo::new(self.pool.clone())
+    }
+
+    pub fn quota(&self) -> QuotaRepo {
+        QuotaRepo::new(self.pool.clone())
     }
 
     pub fn role_grants(&self) -> RoleGrantRepo {

@@ -1,0 +1,316 @@
+//! `platform-cli credential …` — master-key rotation (A2).
+//!
+//! `platform-cli credential reencrypt --from-version N` walks every stored data
+//! source whose encrypted credential still carries key version `N`, decrypts it
+//! with the matching **old** key and re-encrypts it under the **new** key at
+//! version `N+1` (or an explicit `--to-version`). The AAD (data source id) is
+//! preserved, so the rotated ciphertext stays bound to its source (`§9.2`).
+//!
+//! Key material never comes from the database:
+//! - the **old** key (decrypt) is `--old-key` → `--old-key-file` → the
+//!   `PLATFORM_MASTER_KEY_OLD` / `PLATFORM_MASTER_KEY_OLD_FILE` env pair;
+//! - the **new** key (encrypt) is `--new-key` → `--new-key-file` → the standard
+//!   `PLATFORM_MASTER_KEY` / `PLATFORM_MASTER_KEY_FILE` resolution.
+//!
+//! Rotating is idempotent: a second run finds nothing at `--from-version` and
+//! reports zero changes.
+
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::Context;
+use platform_core::PlatformError;
+use platform_datasource::{parse_credential_ref, CredentialCipher, CredentialRef, MasterKey};
+use platform_storage::{DataSourceFilter, DataSourceRecord, Storage};
+
+use crate::ReencryptArgs;
+
+/// Env fallbacks for the old key, mirroring the server's KEY → FILE priority.
+const OLD_KEY_ENV: &str = "PLATFORM_MASTER_KEY_OLD";
+const OLD_KEY_FILE_ENV: &str = "PLATFORM_MASTER_KEY_OLD_FILE";
+
+/// What happened to a single record during a sweep.
+#[derive(Debug, PartialEq, Eq)]
+enum RotateOutcome {
+    /// Re-wrapped onto the new key version; the record was mutated in place.
+    Rotated,
+    /// Not an `encrypted` credential (env / vault / k8s / inline) — left alone.
+    NotEncrypted,
+    /// Encrypted, but under a different version than `--from-version`.
+    OtherVersion,
+}
+
+/// Re-encrypt every matching credential. Exits non-zero if any record fails.
+pub async fn reencrypt(storage: &Storage, args: ReencryptArgs) -> anyhow::Result<ExitCode> {
+    let to_version = args.to_version.unwrap_or(args.from_version + 1);
+    if to_version <= args.from_version {
+        anyhow::bail!(
+            "--to-version ({to_version}) must be greater than --from-version ({})",
+            args.from_version
+        );
+    }
+
+    let old_cipher = CredentialCipher::with_version(resolve_old_key(&args)?, args.from_version);
+    let new_cipher = CredentialCipher::with_version(resolve_new_key(&args)?, to_version);
+
+    // Default: every tenant. `--tenant` narrows the sweep.
+    let tenants: Vec<String> = match &args.tenant {
+        Some(tenant) => vec![tenant.clone()],
+        None => storage
+            .tenants()
+            .list()
+            .await
+            .context("failed to list tenants")?
+            .into_iter()
+            .map(|t| t.id)
+            .collect(),
+    };
+
+    let mut rotated = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for tenant in tenants {
+        let records = storage
+            .datasources()
+            .list_by_tenant(&tenant, &DataSourceFilter::default())
+            .await
+            .with_context(|| format!("failed to list data sources for tenant `{tenant}`"))?;
+
+        for mut record in records {
+            match rotate_record(&mut record, &old_cipher, &new_cipher, args.from_version) {
+                Ok(RotateOutcome::NotEncrypted | RotateOutcome::OtherVersion) => {}
+                Ok(RotateOutcome::Rotated) => {
+                    if args.dry_run {
+                        println!(
+                            "{}: would rotate version {} -> {}",
+                            record.id, args.from_version, to_version
+                        );
+                    } else {
+                        storage
+                            .datasources()
+                            .update(&record)
+                            .await
+                            .with_context(|| {
+                                format!("failed to update data source `{}`", record.id)
+                            })?;
+                        println!("{}: rotated to version {to_version}", record.id);
+                    }
+                    rotated += 1;
+                }
+                Err(e) => failures.push(format!("{}: {e}", record.id)),
+            }
+        }
+    }
+
+    if args.dry_run {
+        println!("dry-run: {rotated} credential(s) would be rotated");
+    } else {
+        println!("rotated {rotated} credential(s) to version {to_version}");
+    }
+
+    if failures.is_empty() {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        for failure in &failures {
+            eprintln!("FAIL: {failure}");
+        }
+        eprintln!("{} credential(s) could not be rotated", failures.len());
+        Ok(ExitCode::FAILURE)
+    }
+}
+
+/// Re-wrap a single record in place when it sits at `from_version`. Other
+/// versions and non-encrypted references are reported and left untouched.
+fn rotate_record(
+    record: &mut DataSourceRecord,
+    old: &CredentialCipher,
+    new: &CredentialCipher,
+    from_version: u32,
+) -> Result<RotateOutcome, PlatformError> {
+    let reference = parse_credential_ref(&record.credential_ref)?;
+    let CredentialRef::Encrypted { key_version, .. } = &reference else {
+        return Ok(RotateOutcome::NotEncrypted);
+    };
+    if *key_version != from_version {
+        return Ok(RotateOutcome::OtherVersion);
+    }
+
+    let rotated = new.rewrap(old, &record.id, &reference)?;
+    let CredentialRef::Encrypted {
+        ciphertext,
+        key_version,
+        ..
+    } = &rotated
+    else {
+        return Err(PlatformError::Internal(
+            "re-wrap produced a non-encrypted reference".into(),
+        ));
+    };
+
+    record.credential_ref = serde_json::to_value(&rotated)
+        .map_err(|e| PlatformError::Internal(format!("failed to serialize credential_ref: {e}")))?;
+    record.credential_enc = Some(ciphertext.clone());
+    record.key_version = Some(*key_version as i32);
+    Ok(RotateOutcome::Rotated)
+}
+
+/// Old key: flag → file flag → `PLATFORM_MASTER_KEY_OLD` → `..._OLD_FILE`.
+fn resolve_old_key(args: &ReencryptArgs) -> anyhow::Result<MasterKey> {
+    if let Some(encoded) = &args.old_key {
+        return MasterKey::from_base64(encoded).context("invalid --old-key");
+    }
+    if let Some(path) = &args.old_key_file {
+        return MasterKey::from_file(path).context("invalid --old-key-file");
+    }
+    if let Some(encoded) = non_empty_env(OLD_KEY_ENV) {
+        return MasterKey::from_base64(&encoded).with_context(|| format!("invalid {OLD_KEY_ENV}"));
+    }
+    if let Some(path) = non_empty_env(OLD_KEY_FILE_ENV) {
+        return MasterKey::from_file(Path::new(&path))
+            .with_context(|| format!("invalid {OLD_KEY_FILE_ENV}"));
+    }
+    anyhow::bail!(
+        "the old master key is required: pass --old-key / --old-key-file, \
+         or set {OLD_KEY_ENV} / {OLD_KEY_FILE_ENV}"
+    )
+}
+
+/// New key: flag → file flag → the server's `PLATFORM_MASTER_KEY[_FILE]` pair.
+fn resolve_new_key(args: &ReencryptArgs) -> anyhow::Result<MasterKey> {
+    if let Some(encoded) = &args.new_key {
+        return MasterKey::from_base64(encoded).context("invalid --new-key");
+    }
+    if let Some(path) = &args.new_key_file {
+        return MasterKey::from_file(path).context("invalid --new-key-file");
+    }
+    MasterKey::from_env().context("could not resolve the new master key")
+}
+
+fn non_empty_env(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use platform_core::{DataSourceStatus, DatabaseType};
+    use secrecy::ExposeSecret;
+
+    const OLD: u8 = 11;
+    const NEW: u8 = 22;
+
+    fn master_key(byte: u8) -> MasterKey {
+        MasterKey::from_base64(&STANDARD.encode([byte; 32])).unwrap()
+    }
+
+    fn record_with(reference: CredentialRef) -> DataSourceRecord {
+        let now = chrono::Utc::now();
+        DataSourceRecord {
+            id: "ds-a".into(),
+            tenant_id: "default".into(),
+            name: "ds-a".into(),
+            db_type: DatabaseType::Postgres,
+            host: Some("localhost".into()),
+            port: Some(5432),
+            database: Some("db".into()),
+            username: Some("u".into()),
+            credential_ref: serde_json::to_value(&reference).unwrap(),
+            credential_enc: None,
+            key_version: None,
+            pool_config: serde_json::json!({}),
+            readonly: true,
+            allowed_schemas: vec![],
+            status: DataSourceStatus::Enabled,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn args_with_keys() -> ReencryptArgs {
+        ReencryptArgs {
+            from_version: 1,
+            to_version: None,
+            old_key: Some(STANDARD.encode([OLD; 32])),
+            old_key_file: None,
+            new_key: Some(STANDARD.encode([NEW; 32])),
+            new_key_file: None,
+            tenant: None,
+            dry_run: true,
+        }
+    }
+
+    #[test]
+    fn rotates_a_matching_version_and_mirrors_columns() {
+        let old = CredentialCipher::with_version(master_key(OLD), 1);
+        let new = CredentialCipher::with_version(master_key(NEW), 2);
+        let mut record = record_with(old.encrypt("ds-a", "hunter2").unwrap());
+
+        assert_eq!(
+            rotate_record(&mut record, &old, &new, 1).unwrap(),
+            RotateOutcome::Rotated
+        );
+        assert_eq!(record.key_version, Some(2));
+
+        // credential_enc mirrors the ref ciphertext; the new key decrypts it.
+        let parsed = parse_credential_ref(&record.credential_ref).unwrap();
+        match (&parsed, &record.credential_enc) {
+            (
+                CredentialRef::Encrypted {
+                    ciphertext,
+                    key_version,
+                    ..
+                },
+                Some(enc),
+            ) => {
+                assert_eq!(*key_version, 2);
+                assert_eq!(ciphertext, enc);
+            }
+            other => panic!("expected mirrored encrypted columns, got {other:?}"),
+        }
+        assert_eq!(
+            new.decrypt("ds-a", &parsed).unwrap().expose_secret(),
+            "hunter2"
+        );
+    }
+
+    #[test]
+    fn leaves_other_versions_and_non_encrypted_refs_alone() {
+        let old = CredentialCipher::with_version(master_key(OLD), 1);
+        let new = CredentialCipher::with_version(master_key(NEW), 2);
+
+        // Already at version 2 — a sweep from version 1 must not touch it.
+        let v2 = CredentialCipher::with_version(master_key(NEW), 2)
+            .encrypt("ds-a", "pw")
+            .unwrap();
+        let mut at_v2 = record_with(v2.clone());
+        assert_eq!(
+            rotate_record(&mut at_v2, &old, &new, 1).unwrap(),
+            RotateOutcome::OtherVersion
+        );
+        assert_eq!(at_v2.credential_ref, serde_json::to_value(&v2).unwrap());
+
+        // An env reference has no ciphertext at all.
+        let mut env = record_with(CredentialRef::Env {
+            var: "PG_PASSWORD".into(),
+        });
+        assert_eq!(
+            rotate_record(&mut env, &old, &new, 1).unwrap(),
+            RotateOutcome::NotEncrypted
+        );
+    }
+
+    #[test]
+    fn resolve_keys_from_flags_without_env() {
+        let args = args_with_keys();
+        assert!(resolve_old_key(&args).is_ok());
+        assert!(resolve_new_key(&args).is_ok());
+
+        let missing_old = ReencryptArgs {
+            old_key: None,
+            ..args
+        };
+        assert!(resolve_old_key(&missing_old).is_err());
+    }
+}

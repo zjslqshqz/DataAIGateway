@@ -2,9 +2,13 @@
   <PageContainer :title="$t('mcp.tools')">
     <a-row :gutter="16">
       <a-col :span="8">
-        <a-spin :spinning="store.loading">
-          <a-empty v-if="!store.tools.length" :description="$t('mcp.noTools')" />
-          <a-collapse v-else v-model:active-key="activeGroups">
+        <AsyncState
+          :loading="store.loading"
+          :empty="!store.tools.length"
+          :empty-text="$t('mcp.noTools')"
+          skeleton
+        >
+          <a-collapse v-model:active-key="activeGroups">
             <a-collapse-panel v-for="g in groups" :key="g.key" :header="`${g.key} (${g.tools.length})`">
               <div
                 v-for="tool in g.tools"
@@ -18,7 +22,7 @@
               </div>
             </a-collapse-panel>
           </a-collapse>
-        </a-spin>
+        </AsyncState>
 
         <SchemaBrowser class="schema-browser" :datasource-id="selectedGroup" />
       </a-col>
@@ -26,13 +30,14 @@
       <a-col :span="16">
         <ToolInvoker :tool="selected" :prefill="prefill" @called="onCalled" />
         <a-divider>{{ $t('mcp.history') }}</a-divider>
-        <a-timeline v-if="store.callHistory.length">
-          <a-timeline-item v-for="h in store.callHistory" :key="h.id" :color="h.error ? 'red' : 'green'">
-            <b>{{ h.tool }}</b>
-            <div class="time">{{ formatTime(h.at) }}</div>
-          </a-timeline-item>
-        </a-timeline>
-        <a-empty v-else :description="$t('mcp.historyEmpty')" />
+        <AsyncState :empty="!store.callHistory.length" :empty-text="$t('mcp.historyEmpty')">
+          <a-timeline>
+            <a-timeline-item v-for="h in store.callHistory" :key="h.id" :color="h.error ? 'red' : 'green'">
+              <b>{{ h.tool }}</b>
+              <div class="time">{{ formatTime(h.at) }}</div>
+            </a-timeline-item>
+          </a-timeline>
+        </AsyncState>
       </a-col>
     </a-row>
   </PageContainer>
@@ -42,6 +47,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import PageContainer from '@/layout/PageContainer.vue'
+import AsyncState from '@/components/AsyncState.vue'
 import ToolInvoker from './components/ToolInvoker/index.vue'
 import SchemaBrowser from './components/SchemaBrowser/index.vue'
 import { useMcpStore } from '@/stores/mcp'

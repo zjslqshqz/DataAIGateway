@@ -364,6 +364,7 @@ async fn tool_policy_upsert_scope_and_load_table() {
             timeout_secs: Some(3),
             confirm_required: true,
             qps: Some(2),
+            daily_quota: Some(1000),
         },
     ))
     .await
@@ -381,6 +382,7 @@ async fn tool_policy_upsert_scope_and_load_table() {
     assert_eq!(policy.timeout_secs, Some(3));
     assert!(policy.confirm_required);
     assert_eq!(policy.qps, Some(2));
+    assert_eq!(policy.daily_quota, Some(1000));
 
     // Upsert overwrites instead of appending.
     repo.upsert(&NewToolPolicy::new(

@@ -1,7 +1,7 @@
 <template>
   <a-layout-header class="header">
     <div class="left">
-      <a-button type="text" @click="appStore.toggleSidebar()">
+      <a-button type="text" :aria-label="$t('common.toggleSidebar')" @click="appStore.toggleSidebar()">
         <template #icon>
           <MenuUnfoldOutlined v-if="appStore.sidebarCollapsed" />
           <MenuFoldOutlined v-else />
@@ -13,7 +13,7 @@
     </div>
     <div class="right">
       <a-tooltip :title="$t('common.toggleTheme')">
-        <a-button type="text" @click="appStore.toggleTheme()">
+        <a-button type="text" :aria-label="$t('common.toggleTheme')" @click="appStore.toggleTheme()">
           <template #icon>
             <BulbOutlined v-if="appStore.themeMode === 'light'" />
             <BulbFilled v-else />

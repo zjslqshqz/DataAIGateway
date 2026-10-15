@@ -9,7 +9,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_core::{HotReloadConfig, PlatformError, PolicyStore, TenantContext};
+use platform_core::{
+    daily_quota_allows, HotReloadConfig, PlatformError, PolicyStore, QuotaSink, TenantContext,
+};
 use serde_json::Value;
 use tracing::warn;
 
@@ -23,19 +25,32 @@ pub struct ToolGovernor {
     audit: Arc<dyn AuditSink>,
     hot: HotReloadConfig,
     policies: PolicyStore,
+    /// Daily-quota counters. `None` (e.g. in unit tests and the CLI surfaces)
+    /// leaves the per-tool daily budget unenforced.
+    quota: Option<Arc<dyn QuotaSink>>,
 }
 
 impl ToolGovernor {
     /// Build a governor that reads `rate_limit.*` and `audit.enabled` live from
     /// `hot`, resolves per-tool ceilings through `policies`, and persists records
     /// through `audit`.
+    ///
+    /// Daily quotas stay unenforced until a [`QuotaSink`] is attached with
+    /// [`ToolGovernor::with_quota`], so existing callers are unaffected.
     pub fn new(hot: HotReloadConfig, audit: Arc<dyn AuditSink>, policies: PolicyStore) -> Self {
         Self {
             limiter: RateLimiter::new(hot.clone()),
             audit,
             hot,
             policies,
+            quota: None,
         }
+    }
+
+    /// Enable the per-tool daily quota by attaching its counter sink.
+    pub fn with_quota(mut self, quota: Arc<dyn QuotaSink>) -> Self {
+        self.quota = Some(quota);
+        self
     }
 
     /// The per-tool policy store, shared with whatever applies the other halves
@@ -58,6 +73,43 @@ impl ToolGovernor {
             let (key, label) = tool_scope(datasource_id, tool);
             self.limiter.check_scoped(&key, &label, policy.qps)?;
         }
+        Ok(())
+    }
+
+    /// Enforce the per-tool daily quota, when one is configured and a counter
+    /// sink is attached (interfaces v2 §10.2).
+    ///
+    /// Reads the UTC day's count, refuses (without counting) once the budget is
+    /// spent, and otherwise atomically counts the call. No-op when the tool has
+    /// no `daily_quota` or no [`QuotaSink`] is attached, so the fast path never
+    /// touches storage for unconfigured tools.
+    pub async fn check_daily_quota(
+        &self,
+        ctx: &TenantContext,
+        datasource_id: &str,
+        tool: &str,
+    ) -> Result<(), GatewayError> {
+        let Some(quota) = &self.quota else {
+            return Ok(());
+        };
+        let limit = match self
+            .policies
+            .resolve(&ctx.tenant_id, datasource_id, tool)
+            .daily_quota
+        {
+            Some(limit) if limit > 0 => limit,
+            _ => return Ok(()),
+        };
+        let day = chrono::Utc::now().date_naive();
+        let used = quota.used(&ctx.tenant_id, datasource_id, tool, day).await?;
+        if !daily_quota_allows(Some(limit), used) {
+            let (_, label) = tool_scope(datasource_id, tool);
+            return Err(PlatformError::QuotaExceeded(format!(
+                "daily quota exceeded for {label}: {used}/{limit} on {day}"
+            ))
+            .into());
+        }
+        quota.bump(&ctx.tenant_id, datasource_id, tool, day).await?;
         Ok(())
     }
 
@@ -113,6 +165,7 @@ fn is_rejection(err: &GatewayError) -> bool {
             | GatewayError::Unauthorized
             | GatewayError::Platform(PlatformError::SqlRejected(_))
             | GatewayError::Platform(PlatformError::SqlParseError(_))
+            | GatewayError::Platform(PlatformError::QuotaExceeded(_))
     )
 }
 
@@ -363,5 +416,16 @@ rate_limit:
                 .check(&ctx, Some("prod-pg"), Some("execute_query"))
                 .is_ok());
         }
+    }
+
+    #[tokio::test]
+    async fn daily_quota_is_unenforced_without_a_quota_store() {
+        // A governor built without `with_quota` must never touch the database,
+        // so the daily check is a no-op even when a policy sets a budget.
+        let (gov, _) = governor(true);
+        assert!(gov
+            .check_daily_quota(&ctx(), "prod-pg", "execute_query")
+            .await
+            .is_ok());
     }
 }

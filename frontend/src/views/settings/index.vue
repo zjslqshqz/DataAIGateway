@@ -5,7 +5,7 @@
         <ThemeSettings :model-value="settings['ui.theme'] as string" @change="onThemeChange" />
       </a-tab-pane>
       <a-tab-pane key="rate-limit" :tab="$t('settings.rateLimit')">
-        <a-spin :spinning="loading">
+        <AsyncState :loading="loading">
           <a-form layout="vertical" class="rate-form">
             <a-form-item :label="$t('settings.globalQps')">
               <a-input-number v-model:value="globalQps" :min="1" />
@@ -20,7 +20,7 @@
               {{ $t('common.save') }}
             </a-button>
           </a-form>
-        </a-spin>
+        </AsyncState>
       </a-tab-pane>
     </a-tabs>
   </PageContainer>
@@ -31,6 +31,7 @@ import { onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
+import AsyncState from '@/components/AsyncState.vue'
 import ThemeSettings from './theme.vue'
 import * as settingsApi from '@/api/settings'
 import type { SystemSettings } from '@/types/settings'

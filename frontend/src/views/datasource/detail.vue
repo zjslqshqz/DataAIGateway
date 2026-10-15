@@ -1,6 +1,6 @@
 <template>
   <PageContainer :title="$t('datasource.basicInfo')">
-    <a-spin :spinning="loading">
+    <AsyncState :loading="loading">
       <a-descriptions bordered :column="2" size="middle">
         <a-descriptions-item :label="$t('datasource.id')">{{ data?.id }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.name')">{{ data?.name }}</a-descriptions-item>
@@ -11,13 +11,15 @@
         <a-descriptions-item :label="$t('datasource.database')">{{ data?.database }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.username')">{{ data?.username }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.credential')">
-          <a-tag v-if="data?.has_password" color="green">{{ $t('datasource.credentialPassword') }}</a-tag>
-          <a-tag v-else>{{ data?.credential_ref?.type || '-' }}</a-tag>
+          <StatusTag v-if="data?.has_password" color="green">{{
+            $t('datasource.credentialPassword')
+          }}</StatusTag>
+          <StatusTag v-else>{{ data?.credential_ref?.type || '-' }}</StatusTag>
         </a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.readonly')">
-          <a-tag :color="data?.readonly ? 'green' : 'red'">
+          <StatusTag :color="data?.readonly ? 'green' : 'red'">
             {{ data?.readonly ? $t('common.yes') : $t('common.no') }}
-          </a-tag>
+          </StatusTag>
         </a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.status')">
           <a-badge
@@ -52,7 +54,7 @@
           {{ $t('datasource.testConnection') }}
         </a-button>
       </div>
-    </a-spin>
+    </AsyncState>
   </PageContainer>
 </template>
 
@@ -62,6 +64,8 @@ import { useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
+import AsyncState from '@/components/AsyncState.vue'
+import StatusTag from '@/components/StatusTag.vue'
 import * as dsApi from '@/api/datasource'
 import type { DataSource, DataSourceHealth } from '@/types/datasource'
 

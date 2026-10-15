@@ -8,6 +8,7 @@ pub mod error;
 pub mod grants;
 pub mod hot_reload;
 pub mod policy;
+pub mod quota;
 pub mod types;
 
 pub use config::{
@@ -17,7 +18,8 @@ pub use config::{
 pub use error::PlatformError;
 pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};
 pub use hot_reload::HotReloadConfig;
-pub use policy::{PolicyStore, PolicyTable, ToolPolicy};
+pub use policy::{daily_quota_allows, PolicyStore, PolicyTable, ToolPolicy};
+pub use quota::QuotaSink;
 pub use types::{
     ColumnInfo, DataSourceStatus, DatabaseType, ForeignKeyInfo, HealthReport, HealthStatus,
     IndexInfo, QueryResult, Role, SearchResult, TableInfo, TableSchema, TenantContext,

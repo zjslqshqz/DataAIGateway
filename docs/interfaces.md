@@ -61,6 +61,42 @@
 - `GET /api/v1/auth/userinfo` → `data`: `{ "username": "...", "role": "admin|operator|viewer", "tenant_id": "...", "datasource_ids": ["..."] }`
 - 认证同其它端点（Bearer JWT）；数据来自 `TenantContext`。
 
+## 5.3 用户管理端点（B1，2026-10-15 冻结）
+
+> ⚠️ **本批仅冻结规格，尚未实现**：`platform-admin` 的 `ADMIN_ROUTES` 目前**没有** `/api/v1/users*` 任何路由；存储层 `UserRepo` 只有 `create`/`get`/`get_by_username`/`list_by_tenant`（**无** `update_role`、**无** `delete`）。当前仅能经 `platform-cli user add/list`（§3.7）或启动引导（§3.8）建号。本规格供 **B1** 后端落地，落地前前端 `/users` 页不可联调；`docs/progress.md` §3.5 / §7.4 的旧「已就绪」表述已作废。
+
+**端点**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/users` | 列**调用者租户**下的用户，分页同 §2（`?page=&page_size=`），返回 `{items,total,page,page_size}` |
+| POST | `/api/v1/users` | 创建用户，body `{username, password, role}` |
+| PATCH | `/api/v1/users/{id}/role` | 修改角色，body `{role}` |
+| DELETE | `/api/v1/users/{id}` | 删除用户 |
+
+**数据形状**
+- 列表项 / 创建响应：`{ "id": "...", "username": "...", "role": "admin|operator|viewer", "created_at": "<RFC3339>" }`。
+- **永不返回 `password_hash`**（与 §9.3「响应永不包含 password」同一原则）；`tenant_id` 为调用者租户，不入响应。
+- `password` 明文仅入站，服务端以 **Argon2id** 哈希后入库（复用 §3.7 CLI 同一哈希路径）。
+- `username` 在**租户内唯一**（`users` 表 `UNIQUE(tenant_id, username)`，迁移 001）。
+
+**授权与隔离**
+- **admin only**：判定走 §11 的单一来源 `GrantStore::authorize`，本批**沿用 `settings:manage`**（当前仅 admin 拥有；不新增 `user:manage` 词表项，如需独立权限点须另开契约）。
+- 所有读写**限定在 `ctx.tenant_id`**：`{id}` 不属于调用者租户时按 **404** 处理（不泄露跨租户存在性，与 §15.1 同法）。
+
+**业务规则 / 错误码**
+- `role` 不在 `admin|operator|viewer` 词表、或 `username`/`password` 为空 ⇒ **400**。
+- 创建时用户名在租户内重复 ⇒ **409**。
+- 删除**自己**（`{id}` == 调用者 user id）⇒ **409**。
+- 目标用户是租户内**最后一个 admin** 时，禁止「降级」（PATCH 将其改为非 admin）与「删除」（DELETE）⇒ **409**。（防止租户自锁死，与 §11.1「admin 不可被改写」同旨。）
+- `{id}` 不存在 ⇒ **404**。
+- **新增错误变体**：`PlatformError::Conflict(String) → HTTP 409`（用于上述 409 分支）。
+- `{id}` 非 UUID 形态不单独定义——按「查无此人」⇒ 404 处理，不额外放宽。
+
+**需实现方补齐（B1）**
+- 存储层新增 `UserRepo::update_role`、`UserRepo::delete`，以及判定「最后一个 admin」所需的计数/列举能力（同一事务内校验，避免并发竞态）。
+- `platform-admin`：`handlers/users.rs` + `router.rs` 注册 4 条路由并**同步加入 `ADMIN_ROUTES` 常量**（该常量是路由的单一事实来源，配套用例会锁定）。
+
 ## 6. 运行端口
 
 - `3000` 管理 API（`/api/v1/*`，platform-admin 挂载）
@@ -188,8 +224,8 @@ impl DatabaseTools {
 ## 9. 凭证加密（P0）
 
 ### 9.1 主密钥
-- `PLATFORM_MASTER_KEY`：**base64 编码的 32 字节**密钥，**必填**。
-- 缺失、base64 非法、或解码后长度 ≠ 32B ⇒ **启动失败（fail-fast）**，错误信息需含变量名与期望格式。
+- **主密钥来源（优先级）**：`PLATFORM_MASTER_KEY`（环境变量，**非空**时优先）→ `PLATFORM_MASTER_KEY_FILE`（文件**路径**，内容 `trim` 后按 base64 解码）。两者均为 **base64 编码的 32 字节**，**至少须提供其一**。
+- 二者皆空 / base64 非法 / 解码后长度 ≠ 32B / FILE 不可读 ⇒ **启动失败（fail-fast）**，错误信息需含变量名与期望格式。
 - **不自动生成、不降级为明文、不写入仓库。**
 
 ### 9.2 `CredentialRef` 新增变体
@@ -209,9 +245,30 @@ impl DatabaseTools {
 - 迁移 `005_encrypted_credentials.sql`：`datasources` 增列 `credential_enc TEXT`、`key_version INT`。
 - `credential_ref`（JSONB）保持 v1 语义；**存量 `env/vault/k8s` 数据源不受影响**。
 
+### 9.5 主密钥轮换 CLI（A2，2026-10-15 冻结）
+
+`platform-cli credential reencrypt`：把旧版本主密钥加密的凭证在线重加密到新版本，无需导出明文。
+
+```
+platform-cli credential reencrypt --from-version N
+    [--to-version M]
+    [--old-key <b64> | --old-key-file <path> | $PLATFORM_MASTER_KEY_OLD | $PLATFORM_MASTER_KEY_OLD_FILE]
+    [--new-key <b64> | --new-key-file <path> | $PLATFORM_MASTER_KEY | $PLATFORM_MASTER_KEY_FILE]
+    [--tenant <T>] [--dry-run]
+```
+
+- **语义**：逐租户遍历数据源，对 `key_version == N` 的密文用**旧钥**解密、**新钥**重加密，写回 `credential_ref`（`encrypted` 变体）、`credential_enc`、`key_version` **三列一致镜像**。
+- **键来源优先级**：旧钥 `--old-key` → `--old-key-file` → `PLATFORM_MASTER_KEY_OLD` → `PLATFORM_MASTER_KEY_OLD_FILE`；新钥 `--new-key` → `--new-key-file` → 标准 `PLATFORM_MASTER_KEY(_FILE)`（同 §9.1）。密钥**不落库**。
+- `--to-version` 缺省 `N+1`；必须 `> --from-version`，否则 CLI 报错退出。
+- **AAD** 仍绑定数据源 `id`（§9.2）：轮换改变密文，不改变绑定；换 `id` 解密必失败。
+- **幂等**：再次运行在 `--from-version` 上找不到记录，报告 0 变更。
+- 非 `encrypted` 凭证（`env`/`vault`/`k8s`/`inline`）与版本 ≠ N 的记录**跳过**，不改动。
+- `--tenant` 缺省扫全部租户；`--dry-run` 只报告不写库。
+
 ## 10. 工具治理（P1）
 
-- 表 `tool_policies(tenant_id, datasource_id, tool_name, enabled BOOL, max_rows INT, timeout_secs INT, max_bytes BIGINT, confirm_required BOOL, qps INT, PRIMARY KEY(tenant_id, datasource_id, tool_name))`
+- 表 `tool_policies(tenant_id, datasource_id, tool_name, enabled BOOL, max_rows INT, timeout_secs INT, max_bytes BIGINT, confirm_required BOOL, qps INT, daily_quota INT, PRIMARY KEY(tenant_id, datasource_id, tool_name))`
+  - `daily_quota` 为**本批新增列**（B2，2026-10-15 冻结），语义与判定见 §10.2。
 - `GET /api/v1/mcp/tools/{name}/policy`、`PUT /api/v1/mcp/tools/{name}/policy`
 - 生效顺序：**策略 > 全局默认**（`config.mcp.*`）；未配置策略的工具行为不变。
 - `confirm_required = true` 时，调用参数需含 `{"confirm": true}`，否则返回业务错误。
@@ -228,7 +285,48 @@ impl DatabaseTools {
 - **权限**：`GET` 需 `can_read_datasource()`（三种角色皆可），`PUT` 需 `can_manage_settings()`（仅 `admin`）。
 - **工具入参 Schema**：为满足 §10 的 `{"confirm": true}`，六个工具的 `input_schema` 均新增可选的 `confirm: boolean`（`additionalProperties` 仍为 `false`）。
 - `DatabaseTools` 新增 `with_policies(PolicyStore)` 构造器（**新增而非改签名**，§8.2 的 `new`/`list`/`call` 保持不变）。
-- `PUT` 的业务校验：`max_rows`/`max_bytes`/`timeout_secs`/`qps` 若显式传 `0` 一律 **400**（省略即表示「不覆盖」）。
+- `PUT` 的业务校验：`max_rows`/`max_bytes`/`timeout_secs`/`qps`/`daily_quota` 若显式传 `0` 一律 **400**（省略即表示「不覆盖」；对 `daily_quota` 即「不限额」）。
+
+### 10.2 每日配额 `daily_quota`（B2，2026-10-15 冻结）
+
+> 依据 `docs/dev-plan-v2.md` §2 B2 与 `docs/optimization-plan.md` §2.1（「每工具限流…与日配额，超出返回规范错误码」）。本节省略项由实现方按此形状落地，不得自创字段名/错误码。
+
+**配置字段**
+- `tool_policies.daily_quota INT NULL`（§10 表新增列，迁移 **`008_daily_quota.sql`**，当前迁移最新为 `007_role_grants.sql`）。
+- 语义：该 `(tenant_id, datasource_id, tool_name)` 在**一个自然日**内的最大**调用次数**。
+- `NULL` = **不限额**（向后兼容，未配置行为与实现前完全一致）；`0` 非法（见 §10.1，PUT 返回 **400**）。
+
+**计数表（本批新增；跨天靠新行自然重置，无需定时任务/清理作业）**
+```sql
+CREATE TABLE tool_usage_daily (
+    tenant_id     TEXT   NOT NULL,
+    datasource_id TEXT   NOT NULL,
+    tool_name     TEXT   NOT NULL,
+    day           DATE   NOT NULL,          -- 服务器 UTC 自然日
+    count         BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, datasource_id, tool_name, day)
+);
+```
+- **不设外键**（与 `tool_policies` / `audit_logs` 一致：删数据源不得被计数行阻塞）。
+- 仓储提供单条**原子 UPSERT 自增**（`INSERT … ON CONFLICT … DO UPDATE SET count = tool_usage_daily.count + 1`），并返回当日自增后的计数供判定。
+
+**判定点与计数语义**
+- 位置与 QPS **同处** `McpRouter::dispatch` 的 `ToolGovernor::check`（`platform-admin` 的 `/call` 与 MCP 两种传输共用唯一入口，禁止各端另写一份）。
+- **先校验后自增**：读取当日 `count`，若 `count >= daily_quota` ⇒ 拒绝（**不**自增）；否则原子自增并放行。
+- 计数在**进入工具执行前**完成，故通过配额后下游失败/超时的调用**也计入**当日用量（与「限流拒绝不计数、通过限流即计数」的边界一致）。
+- 与 QPS 的顺序：**先 QPS 后配额**（QPS 拒绝的调用既不计配额，也保持既有 429 `RateLimited` 语义）。
+- 网关不直接依赖 `platform-storage`：配额读写经与 `AuditSink` **同法的注入式 sink**（如 `QuotaSink`），由 `platform-server` 装配时注入。
+
+**错误码（新增，跨 crate 统一）**
+- `platform-core` 新增 `PlatformError::QuotaExceeded(String)` → **HTTP 429**，`api_code == 429`（与 `RateLimited` 同族）。
+- 消息须含定位信息与用量，例如：
+  `daily quota exceeded for prod-pg/execute_query: 1000/1000 on 2026-10-15`
+- `platform-gateway` 的 `GatewayError` 增加对应映射；`middleware::governance::is_rejection()` 把 `QuotaExceeded` 归入审计状态 `rejected`（与 `RateLimited` 一致）。
+
+**HTTP/接口面**
+- `GET /api/v1/mcp/tools/{name}/policy` 的合成策略新增 `daily_quota: number|null`（未配置为 `null`）。
+- `PUT` 请求体新增可选 `daily_quota`；`0` → 400；省略 → `null`。
+- **归属（串行，单 owner）**：`platform-core`（`ToolPolicy.daily_quota: Option<u64>` + 判定纯函数）→ `platform-storage`（迁移 + 原子自增仓储）→ `platform-gateway`（`ToolGovernor` 接入）；`platform-admin` 仅加 DTO 字段与 400 校验。
 
 ## 11. 权限矩阵（P1）
 
@@ -390,7 +488,7 @@ impl McpCatalog {
 
 > §14 原表遗漏 `platform-mcp-server`，2026-10-14 补入 **be-gateway**（与 gateway 同属 MCP 域，且 §8.2 已冻结其对外契约）。
 
-### 14.1 团队协作流程（2026-10-14 起生效）
+### 14.1 团队协作流程（2026-10-14 起生效；**2026-10-15 v2 批次生效**）
 
 以下规则来自一次真实的多代理并行开发（§12 resources/prompts 批次），每条都由实际代价换来：
 
@@ -416,8 +514,38 @@ impl McpCatalog {
    契约章节，两者缺一就**不要动代码**，回报文档 owner 澄清。理由：曾出现「任务创建事件已送达、
    但看板无该任务且契约章节不存在」的幽灵任务（§16.4「token 采样」），若照做会产出无人认领、
    无契约支撑的代码。**拒绝执行不存在的工作是正确行为，不是拖延。**
+9. **文档准确性双向门禁**：`progress.md` / 契约里宣称「已实现」的每一项须有**代码路径佐证**
+   （文件 / 路由 / 符号）；既禁**漏记**（已实现未写）也禁**反向漏记**（写了未实现）。发现不一致
+   立即回报文档 owner 更正，**不得据错误文档动工**。本批两例：凭证加密漏记、用户管理 API 反向漏记。
+10. **接单先验证前置假设**：任务里「XX 已就绪」属**待验证断言**，接单第一步用命令核实
+    （`grep` / `ls` / 契约章节）；不成立即报阻塞，不空等、不按假设开工。
+11. **完成定义（DoD）**：① 变更落在 `/workspace`；② `git status --short` 可见新增/修改文件；
+    ③ 贴**真实命令与输出**（后端 `cargo fmt --check` / `clippy --all-targets -D warnings` /
+    相关 crate `cargo test`；前端 `pnpm verify`）；④ 涉及契约**已先冻结**；⑤ 频道一句话报
+    「完成 + 命令结果」。
+12. **越界即回退**；新增文件（如 `handlers/users.rs`、migration）动工前先在 §14.2 登记 owner。
+13. **`tests/` 目录单一 owner**（本批 = 测试工程）；其余成员单测写在各自 `src` 的 `#[cfg(test)]` 内。
+14. **契约单写者**：`docs/interfaces.md` 同一时刻只允许**一个**写者（本批 = 文档同步），
+    他人只提供文本、**禁止并发编辑**。
 
 > **契约本身**（`platform-core` 对外类型 / 错误 / `authorize` 签名）如需变更，**先在群里提出**，由 CodeBuddy 更新本文件后再动代码。
+
+### 14.2 本批次文件归属（2026-10-15 v2）
+
+> 本批（dev-plan-v2）按当前花名登记，**一文件一 owner**；与 §14 的 v1 表冲突时**以本节为准**。未列出的范围沿用 §14 v1 归属；本批未开工的范围不派活。
+
+| 范围 | owner |
+|---|---|
+| `backend/crates/platform-datasource/**`、`platform-server/src/main.rs`、`platform-cli/**` | 凭证后端 |
+| `backend/crates/platform-admin/**` | 凭证后端（用户管理 API，t11） |
+| `backend/crates/platform-storage/src/user.rs` | 凭证后端（t11） |
+| `backend/crates/platform-storage/**`（其余，含 `migrations/**`） | 配额后端 |
+| `backend/crates/platform-core/**`、`backend/crates/platform-gateway/**` | 配额后端 |
+| `backend/crates/*/tests/**` | 测试工程（`tests` 单一 owner） |
+| `frontend/**`（含 `router` / `i18n` / `api` / `e2e`） | 前端工程 |
+| `docs/interfaces.md`、`docs/progress.md`、`docs/dev-plan-v2.md` | 文档同步 |
+| `deploy/**`、`docker-compose*.yml` | 本批**无 owner**（未开工） |
+| `README.md`、`.env.example` | 文档同步（本批由 t16 登记；文档/配置文本类型） |
 
 ---
 

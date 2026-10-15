@@ -6,7 +6,7 @@
 use chrono::{DateTime, Utc};
 use platform_core::{PlatformError, Role};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres};
 
 /// A user row. `role` is decoded into the shared [`Role`] enum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,6 +76,30 @@ pub struct UserRepo {
     pool: PgPool,
 }
 
+/// Outcome of a tenant-scoped role change or deletion (`docs/interfaces.md` §5.3).
+///
+/// Storage performs the "last admin" check and the write **inside one
+/// transaction**, so the caller only maps the outcome to an HTTP status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserMutation {
+    /// The write was applied.
+    Applied,
+    /// No such user in the tenant → 404.
+    NotFound,
+    /// Refused: the tenant would be left with no admin → 409.
+    LastAdmin,
+}
+
+/// Tenant-scoped state of the row a mutation targets.
+enum TargetState {
+    Missing,
+    /// Present and currently an `admin`; `admins` is the tenant's admin count.
+    Admin {
+        admins: usize,
+    },
+    NonAdmin,
+}
+
 impl UserRepo {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -134,5 +158,142 @@ impl UserRepo {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter().map(UserRow::into_user).collect()
+    }
+
+    /// One page of a tenant's users (§2 pagination), oldest first.
+    pub async fn list_page(
+        &self,
+        tenant_id: &str,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<User>, PlatformError> {
+        let rows = sqlx::query_as::<_, UserRow>(
+            "SELECT id, tenant_id, username, password_hash, role, created_at \
+             FROM users WHERE tenant_id = $1 ORDER BY created_at ASC LIMIT $2 OFFSET $3",
+        )
+        .bind(tenant_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(UserRow::into_user).collect()
+    }
+
+    /// Total number of users in a tenant — the `total` of a page (§2).
+    pub async fn count_by_tenant(&self, tenant_id: &str) -> Result<i64, PlatformError> {
+        let total = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM users WHERE tenant_id = $1")
+            .bind(tenant_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(total)
+    }
+
+    /// Fetch a user **within a tenant**. A cross-tenant id yields `None`, so the
+    /// handler can answer `404` without leaking existence (§5.3, §15.1).
+    pub async fn get_scoped(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<User>, PlatformError> {
+        let row = sqlx::query_as::<_, UserRow>(
+            "SELECT id, tenant_id, username, password_hash, role, created_at \
+             FROM users WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(UserRow::into_user).transpose()
+    }
+
+    /// Change a user's role, refusing to demote the tenant's last admin (§5.3).
+    ///
+    /// The last-admin check and the update share one transaction; the tenant's
+    /// admin rows are locked first so two concurrent demotions cannot both see
+    /// "two admins" and both succeed.
+    pub async fn update_role(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        role: Role,
+    ) -> Result<UserMutation, PlatformError> {
+        let mut tx = self.pool.begin().await?;
+        match self.inspect_target(&mut tx, tenant_id, id).await? {
+            TargetState::Missing => {
+                tx.rollback().await?;
+                Ok(UserMutation::NotFound)
+            }
+            TargetState::Admin { admins } if admins <= 1 && role != Role::Admin => {
+                tx.rollback().await?;
+                Ok(UserMutation::LastAdmin)
+            }
+            _ => {
+                sqlx::query("UPDATE users SET role = $3 WHERE tenant_id = $1 AND id = $2")
+                    .bind(tenant_id)
+                    .bind(id)
+                    .bind(role.as_str())
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(UserMutation::Applied)
+            }
+        }
+    }
+
+    /// Delete a user, refusing to remove the tenant's last admin (§5.3).
+    pub async fn delete(&self, tenant_id: &str, id: &str) -> Result<UserMutation, PlatformError> {
+        let mut tx = self.pool.begin().await?;
+        match self.inspect_target(&mut tx, tenant_id, id).await? {
+            TargetState::Missing => {
+                tx.rollback().await?;
+                Ok(UserMutation::NotFound)
+            }
+            TargetState::Admin { admins } if admins <= 1 => {
+                tx.rollback().await?;
+                Ok(UserMutation::LastAdmin)
+            }
+            _ => {
+                sqlx::query("DELETE FROM users WHERE tenant_id = $1 AND id = $2")
+                    .bind(tenant_id)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                Ok(UserMutation::Applied)
+            }
+        }
+    }
+
+    /// Lock the tenant's admin rows, then report the target's state. Locking the
+    /// admin set (not the target row) keeps both mutations on one lock order, so
+    /// concurrent calls serialise instead of deadlocking.
+    async fn inspect_target(
+        &self,
+        tx: &mut sqlx::Transaction<'_, Postgres>,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<TargetState, PlatformError> {
+        let admins: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM users WHERE tenant_id = $1 AND role = 'admin' FOR UPDATE",
+        )
+        .bind(tenant_id)
+        .fetch_all(&mut **tx)
+        .await?;
+
+        let role = sqlx::query_scalar::<_, String>(
+            "SELECT role FROM users WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        Ok(match role {
+            None => TargetState::Missing,
+            Some(r) if r == Role::Admin.as_str() => TargetState::Admin {
+                admins: admins.len(),
+            },
+            Some(_) => TargetState::NonAdmin,
+        })
     }
 }

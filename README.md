@@ -70,8 +70,8 @@ cd frontend && pnpm install && pnpm dev
 - **格式**：base64 编码的 **32 字节**。生成：`openssl rand -base64 32`
 - **注入**：`.env` 里填 `MASTER_KEY=<值>`，compose 以 `PLATFORM_MASTER_KEY` 注入容器。
 - **fail-fast**：缺失 / base64 非法 / 解码后长度 ≠ 32B 时**拒绝启动**；不自动生成、不降级为明文。
-- **备选来源（拟议，尚未实现）**：`PLATFORM_MASTER_KEY_FILE` 指向密钥文件——需先补入 `docs/interfaces.md` §9 才生效；实现后优先级为 KEY（非空）→ FILE。
-- ⚠️ **切勿提交真实值到仓库**；更换主密钥会使已入库密文无法解密，轮换见 `docs/interfaces.md` §9。
+- **备选来源**：`PLATFORM_MASTER_KEY_FILE` 指向密钥文件（内容 `trim` 后 base64 解码须恰好 32B）；来源优先级 **KEY（非空）→ FILE**。
+- ⚠️ **切勿提交真实值到仓库**；更换主密钥会使已入库密文无法解密，轮换用 `platform-cli credential reencrypt --from-version N`（见 `docs/interfaces.md` §9.5）。
 
 ### C. 本地源码编排（从源码构建镜像，需要完整仓库）
 

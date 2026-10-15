@@ -4,7 +4,7 @@
 //! middleware ([`crate::state::require_auth`]). `GET /api/v1/health` is **not**
 //! registered here — it is mounted by `platform-server` (BE-17, `docs/interfaces.md` §5).
 
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{middleware, Router};
 
 use crate::handlers;
@@ -76,6 +76,15 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/roles/{role}/grants",
             get(handlers::roles::get_grants).put(handlers::roles::put_grants),
         )
+        .route(
+            "/api/v1/users",
+            get(handlers::users::list).post(handlers::users::create),
+        )
+        .route(
+            "/api/v1/users/{id}/role",
+            patch(handlers::users::update_role),
+        )
+        .route("/api/v1/users/{id}", delete(handlers::users::delete))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     public.merge(protected).with_state(state)
@@ -112,6 +121,10 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/v1/settings"),
     ("GET", "/api/v1/roles/{role}/grants"),
     ("PUT", "/api/v1/roles/{role}/grants"),
+    ("GET", "/api/v1/users"),
+    ("POST", "/api/v1/users"),
+    ("PATCH", "/api/v1/users/{id}/role"),
+    ("DELETE", "/api/v1/users/{id}"),
 ];
 
 #[cfg(test)]
@@ -136,5 +149,18 @@ mod tests {
     #[test]
     fn sql_precheck_route_is_registered() {
         assert!(ADMIN_ROUTES.contains(&("POST", "/api/v1/mcp/sql/precheck")));
+    }
+
+    /// §5.3: the four user-management endpoints (t11) must be registered.
+    #[test]
+    fn user_management_routes_are_registered() {
+        for route in [
+            ("GET", "/api/v1/users"),
+            ("POST", "/api/v1/users"),
+            ("PATCH", "/api/v1/users/{id}/role"),
+            ("DELETE", "/api/v1/users/{id}"),
+        ] {
+            assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
+        }
     }
 }

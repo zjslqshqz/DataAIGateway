@@ -4,8 +4,9 @@
 //! being persisted; only a [`CredentialRef::Encrypted`] is stored.
 //!
 //! - The master key comes from `PLATFORM_MASTER_KEY` (base64 of exactly 32
-//!   bytes) and is **required** — a missing or invalid key is a hard error,
-//!   never a silent fallback to plaintext (`§9.1`).
+//!   bytes) or, when that is unset/blank, `PLATFORM_MASTER_KEY_FILE` (a file
+//!   holding the same value). It is **required** — a missing or invalid key is
+//!   a hard error, never a silent fallback to plaintext (`§9.1`).
 //! - The GCM **additional authenticated data is the data source id**, so a
 //!   ciphertext cannot be replayed against a different data source (`§9.2`).
 //! - Every encryption uses a fresh random 96-bit nonce, so the same password
@@ -18,12 +19,16 @@ use base64::Engine as _;
 use platform_core::PlatformError;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 
 use crate::credential::CredentialRef;
 
 /// Environment variable that carries the base64 master key (`§9.1`).
 pub const MASTER_KEY_ENV: &str = "PLATFORM_MASTER_KEY";
+
+/// Environment variable pointing at a file that carries the base64 master key
+/// (`§9.1`). Consulted only when [`MASTER_KEY_ENV`] is unset or empty.
+pub const MASTER_KEY_FILE_ENV: &str = "PLATFORM_MASTER_KEY_FILE";
 
 /// Required master-key length in bytes (AES-256).
 pub const MASTER_KEY_LEN: usize = 32;
@@ -35,27 +40,67 @@ pub const DEFAULT_KEY_VERSION: u32 = 1;
 #[derive(Clone)]
 pub struct MasterKey([u8; MASTER_KEY_LEN]);
 
+/// Read `var` from the environment, treating an unset **or blank** value as
+/// absent (so an empty `PLATFORM_MASTER_KEY` still falls through to the file).
+fn non_empty_env(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+}
+
 impl MasterKey {
-    /// Parse `PLATFORM_MASTER_KEY` from the process environment.
+    /// Resolve the master key from the process environment (`§9.1`).
+    ///
+    /// Priority: `PLATFORM_MASTER_KEY` (when non-empty) → `PLATFORM_MASTER_KEY_FILE`
+    /// (path to a file holding the base64 key). A missing source is a hard error
+    /// naming both variables; we never fall back to plaintext.
     pub fn from_env() -> Result<Self, PlatformError> {
-        let raw = std::env::var(MASTER_KEY_ENV).map_err(|_| {
-            PlatformError::Config(format!(
-                "{MASTER_KEY_ENV} is not set; expected base64-encoded {MASTER_KEY_LEN}-byte key"
-            ))
-        })?;
-        Self::from_base64(&raw)
+        Self::resolve(
+            non_empty_env(MASTER_KEY_ENV),
+            non_empty_env(MASTER_KEY_FILE_ENV),
+        )
     }
 
-    /// Parse a base64-encoded 32-byte key (`§9.1`).
+    /// Pure resolution shared by [`Self::from_env`]; the file is read only when
+    /// no inline key is present.
+    fn resolve(key: Option<String>, file: Option<String>) -> Result<Self, PlatformError> {
+        if let Some(raw) = key {
+            return Self::from_base64_named(&raw, MASTER_KEY_ENV);
+        }
+        if let Some(path) = file {
+            return Self::from_file(std::path::Path::new(&path));
+        }
+        Err(PlatformError::Config(format!(
+            "no master key configured; set {MASTER_KEY_ENV} (base64 of {MASTER_KEY_LEN} bytes) \
+             or {MASTER_KEY_FILE_ENV} (path to a file containing it)"
+        )))
+    }
+
+    /// Read and parse a base64 master key from `path` (contents are trimmed).
+    pub fn from_file(path: &std::path::Path) -> Result<Self, PlatformError> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            PlatformError::Config(format!(
+                "{MASTER_KEY_FILE_ENV}={} could not be read: {e}",
+                path.display()
+            ))
+        })?;
+        Self::from_base64_named(raw.trim(), MASTER_KEY_FILE_ENV)
+    }
+
+    /// Parse a base64-encoded 32-byte key (`§9.1`). Errors name
+    /// [`MASTER_KEY_ENV`].
     pub fn from_base64(encoded: &str) -> Result<Self, PlatformError> {
+        Self::from_base64_named(encoded, MASTER_KEY_ENV)
+    }
+
+    /// Parse a base64-encoded 32-byte key, attributing errors to `var`.
+    fn from_base64_named(encoded: &str, var: &str) -> Result<Self, PlatformError> {
         let bytes = STANDARD.decode(encoded.trim()).map_err(|e| {
             PlatformError::Config(format!(
-                "{MASTER_KEY_ENV} is not valid base64 (expected {MASTER_KEY_LEN} bytes): {e}"
+                "{var} is not valid base64 (expected {MASTER_KEY_LEN} bytes): {e}"
             ))
         })?;
         if bytes.len() != MASTER_KEY_LEN {
             return Err(PlatformError::Config(format!(
-                "{MASTER_KEY_ENV} must decode to exactly {MASTER_KEY_LEN} bytes, got {}",
+                "{var} must decode to exactly {MASTER_KEY_LEN} bytes, got {}",
                 bytes.len()
             )));
         }
@@ -86,10 +131,14 @@ pub struct CredentialCipher {
 
 impl CredentialCipher {
     pub fn new(key: MasterKey) -> Self {
-        Self {
-            key,
-            key_version: DEFAULT_KEY_VERSION,
-        }
+        Self::with_version(key, DEFAULT_KEY_VERSION)
+    }
+
+    /// Build a cipher bound to an explicit `key_version`. The version is written
+    /// into new ciphertexts and checked when decrypting (`§9.2`); master-key
+    /// rotation uses it to target a specific generation.
+    pub fn with_version(key: MasterKey, key_version: u32) -> Self {
+        Self { key, key_version }
     }
 
     /// Build from `PLATFORM_MASTER_KEY`; fails fast when it is missing/invalid.
@@ -196,6 +245,20 @@ impl CredentialCipher {
         })?;
         Ok(SecretString::from(text))
     }
+
+    /// Decrypt `reference` with `from` and re-encrypt it under **this** cipher
+    /// (`§9.2`). The AAD (data source id) is preserved across the re-wrap, so
+    /// the result still binds to the same data source. Master-key rotation uses
+    /// this to move `key_version`-`N` ciphertexts onto a newer key.
+    pub fn rewrap(
+        &self,
+        from: &CredentialCipher,
+        datasource_id: &str,
+        reference: &CredentialRef,
+    ) -> Result<CredentialRef, PlatformError> {
+        let plaintext = from.decrypt(datasource_id, reference)?;
+        self.encrypt(datasource_id, plaintext.expose_secret())
+    }
 }
 
 impl fmt::Debug for CredentialCipher {
@@ -216,7 +279,6 @@ pub fn parse_master_key(encoded: &str) -> Result<CredentialCipher, PlatformError
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secrecy::ExposeSecret;
 
     fn key_b64(byte: u8) -> String {
         STANDARD.encode([byte; MASTER_KEY_LEN])
@@ -306,5 +368,75 @@ mod tests {
 
         let back: CredentialRef = serde_json::from_value(value).unwrap();
         assert_eq!(back, reference);
+    }
+
+    #[test]
+    fn key_source_prefers_inline_over_file() {
+        // Inline key wins even when a (bogus) file is also configured.
+        let by_key = MasterKey::resolve(Some(key_b64(3)), Some("/no/such/file".into())).unwrap();
+        let direct = MasterKey::from_base64(&key_b64(3)).unwrap();
+        assert_eq!(by_key.0, direct.0);
+
+        // No source at all is a hard error naming both variables (§9.1).
+        match MasterKey::resolve(None, None) {
+            Err(PlatformError::Config(m)) => {
+                assert!(m.contains(MASTER_KEY_ENV));
+                assert!(m.contains(MASTER_KEY_FILE_ENV));
+            }
+            other => panic!("expected Config error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn key_file_is_read_and_trimmed() {
+        let path = std::env::temp_dir().join(format!(
+            "platform-master-key-{}-{}.b64",
+            std::process::id(),
+            line!()
+        ));
+        // Trailing newline is common when a secret is mounted from a file.
+        std::fs::write(&path, format!("{}\n", key_b64(5))).unwrap();
+
+        let from_file =
+            MasterKey::resolve(None, Some(path.to_string_lossy().into_owned())).unwrap();
+        assert_eq!(from_file.0, MasterKey::from_base64(&key_b64(5)).unwrap().0);
+
+        // A missing file surfaces the FILE variable name, not a bare io error.
+        match MasterKey::from_file(std::path::Path::new("/no/such/master.key")) {
+            Err(PlatformError::Config(m)) => assert!(m.contains(MASTER_KEY_FILE_ENV)),
+            other => panic!("expected Config error, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rewrap_rotates_version_and_preserves_binding() {
+        let old = CredentialCipher::with_version(MasterKey::from_base64(&key_b64(1)).unwrap(), 1);
+        let new = CredentialCipher::with_version(MasterKey::from_base64(&key_b64(2)).unwrap(), 2);
+
+        let reference = old.encrypt("ds-a", "hunter2").unwrap();
+        let rotated = new.rewrap(&old, "ds-a", &reference).unwrap();
+
+        match &rotated {
+            CredentialRef::Encrypted { key_version, .. } => assert_eq!(*key_version, 2),
+            other => panic!("expected Encrypted, got {other:?}"),
+        }
+
+        // New cipher reads it; the old one cannot (different key/version).
+        assert_eq!(
+            new.decrypt("ds-a", &rotated).unwrap().expose_secret(),
+            "hunter2"
+        );
+        assert!(old.decrypt("ds-a", &rotated).is_err());
+
+        // The original ciphertext is untouched and still decrypts under the old key.
+        assert_eq!(
+            old.decrypt("ds-a", &reference).unwrap().expose_secret(),
+            "hunter2"
+        );
+
+        // AAD still binds to the data source after rotation.
+        assert!(new.decrypt("ds-b", &rotated).is_err());
     }
 }

@@ -11,3 +11,4 @@ pub mod datasource;
 pub mod mcp;
 pub mod roles;
 pub mod settings;
+pub mod users;
