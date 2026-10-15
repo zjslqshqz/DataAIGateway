@@ -1134,6 +1134,8 @@ FE-12 ──▶ OPS-02 / OPS-04
 12. **单一二进制入口**：只允许 `platform-server` 作为服务入口，其余 crate 均为库。
 13. **MCP SDK 用法**：`rust-mcp-sdk` 2.0 **无 `full` feature**，需显式列特性；工具用 `#[mcp_tool(name, description)]` + `#[derive(JsonSchema)]` + `tool_box!` 注册，**不要**自定义 `McpTool` trait；`JsonSchema` 用 SDK 自带派生，**不要**引入 `schemars`；服务器处理器实现 `McpServerHandler`。
 14. **工具链**：Rust **≥ 1.94**（MSRV 由 `sqlx` 0.9 决定），基础镜像 `rust:1.94-slim`。
+15. **团队协作**：任务派发/领取时限、单一 owner 与显式释放、PR 粒度、反空转判定等，一律遵循
+    [`docs/team-collaboration.md`](./team-collaboration.md)。
 
 ---
 
