@@ -8,7 +8,7 @@
 
 ## 0. 一句话现状
 
-平台功能已闭环：注册数据源 → 自动暴露为 MCP 工具 → 凭证隔离 / 只读守卫 / 多租户 / 限流 / 审计 / 工具治理 / 资源提示词 / 外部联邦，前端 13 页，单镜像多架构 + CI 全绿。
+平台功能已闭环：注册数据源 → 自动暴露为 MCP 工具 → 凭证隔离 / 只读守卫 / 多租户 / 限流 / 审计 / 工具治理 / 资源提示词 / 外部联邦，前端 13 页，单镜像多架构 + CI 门禁（M4-C4 新增 e2e / 容器用例作业，**首跑待验证**）。
 
 剩余工作收敛为四类：**文档一致性、凭证体系收尾、测试纵深、UI 收口**，外加一项**需拍板才能排期的协议兼容问题**。
 
@@ -27,7 +27,7 @@
 | `daily_quota` 每日配额 | §7.8 记为未实现 | **已实现**：迁移 `008_daily_quota.sql` + `platform-storage/src/quota.rs` + `ToolGovernor` 判定 | ✅ **已订正**（B2 完成） |
 | 用户管理（前端 + 后端） | §7.4 记「后端 API 已就绪、前端未创建」 | **两端均已实现**：后端 `platform-admin/src/handlers/users.rs` + `router.rs:79-87` + `platform-storage/src/user.rs:214,244`；前端 `views/users/` + `router/routes.ts:89` | ✅ **已订正**（B1 前后端 + t11 完成） |
 | i18n 全覆盖 | §3.4 / §7.4 要求 | **已 $t 化**：`DataSourceForm/index.vue:81` 用 `$t('datasource.credentialVault')` 等 | ✅ **已订正**（E2 完成） |
-| 组件层迁移 | 「已迁移 8 页」 | grep 命中 8 个 view，与文档基本一致 | dashboard/settings/login/error/mcp-debug/mcp-tools/detail 未迁移 → E1 |
+| 组件层迁移 | 「已迁移 8 页」 | 基线 grep 命中 8 个 view；**M4-E 后复用共享组件的页面增至 13 个** | ✅ E1 已收口（M4-E，2026-10-15）：dashboards/settings/login/error/mcp-debug/mcp-tools/detail 均已在基线接入共享层 |
 | dev-spec §0.5 客户端标注 | D4 连带修订 | 已标注「Claude / Cursor 不支持」 | ✅ 已完成 |
 
 ---
@@ -35,7 +35,7 @@
 ## 2. 待办清单（按优先级）
 
 > **状态订正（2026-10-15，t12）**：以下待办**已落地**，无需再排期——**A1**（`crypto.rs` FILE 来源）、**A2**（CLI `credential reencrypt`）、**B1**（`/users` 前后端 + t11）、**B2**（`daily_quota`）、**E2**（i18n 硬编码已清零）。**D1–D3** 已随 `progress.md` 本次修订一并完成。
-> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B3/B4**、**C4**（是否入 CI）、**E1/E3/E4**（UI 收口）。
+> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B4**（多租户 UI，最低优先）。**B3** ⚠️ 存储层 + 配置已落盘、**服务端装配待接入**（t18 处理中；`retention_days` 缺省 0 = 不清理，见 `interfaces.md §17.4`）；**C4** ✅ 已接入 CI 门禁（PR `container-tests` + `e2e-ci`，首跑待验证）；**E1/E3/E4** M4-E 收口（E1 ✅ 已满足 / E4 ✅ 完成 / E3 ⚠️部分，余 3 项延后）。
 
 ### D — 文档一致性（P0，成本最低，建议立即做）
 - **D1** 修正 `progress.md §3.1`：补「账号密码（默认）→ 服务端加密入库」路径，明确 env/vault/k8s 已降为「高级」可选，inline 仅测试。
@@ -60,25 +60,25 @@
 **验收**：配 FILE 来源可启动；轮换后旧/新版本密文均可正常解密；CLI 有测试覆盖。
 
 ### B — 功能补齐（P1 / P2）
-- **B1**（P1）用户管理前端页 `/users`：列表 / 创建 / 改角色 / 删除，仅 admin；含「最后一个 admin 不可降级/删除」「不可自删」的前端提示。**后端 API 实际未实现**（2026-10-15 核实：`platform-admin` 无 users handler、`platform-storage/src/user.rs` 无 `update_role/delete`）→ 先由 **t11** 补后端、**t12** 冻结契约，前端再开工。
+- **B1**（P1）用户管理前端页 `/users`：列表 / 创建 / 改角色 / 删除，仅 admin；含「最后一个 admin 不可降级/删除」「不可自删」的前端提示。✅ **前后端均已实现**（2026-10-15）：后端 `platform-admin/src/handlers/users.rs` + `router.rs:79-87`、`platform-storage/src/user.rs` 改角色/删除（事务化）；前端页面已上线。契约见 `interfaces.md §5.3`。
   Owner：`frontend/src/views/users/*` + 路由 + i18n（后端 t11 归「凭证后端」新增范围）。
 - **B2**（P1）`daily_quota` 每日配额：按 `(tenant, datasource, tool)` 的按日计数器 + 跨天重置，超限返回规范错误码（optimization-plan §2.1）。
   Owner：`platform-core`（策略模型）→ `platform-storage`（迁移/仓储）→ `platform-gateway`（判定），**串行**。
-- **B3**（P2）审计日志保留/归档策略：可配置保留天数 + 定时清理 / 导出归档（progress §7.6）。
+- **B3**（P2）审计日志保留/归档策略：可配置保留天数 + 定时清理 / 导出归档（progress §7.6）。⚠️ **部分落地（2026-10-15）**：`platform-storage/src/{retention,archive}.rs` + `platform-core::AuditConfig` + `config/default.yaml` 的 `audit.*` 已实现；**`platform-server` 的 `tokio::spawn(run_retention_loop)` 装配点未接入**（运行时暂不清理）。契约见 `interfaces.md §17`。
 - **B4**（P2）多租户管理 UI：租户 CRUD（现由启动引导 + CLI 创建），优先级最低。
 
 ### C — 测试纵深（P1）
 - **C1** SQL 预检端点 HTTP 回归脚手架：为 `platform-admin` 建最小 HTTP 测试器，补「数据源不存在→404」「无 `tool:call`→403」两条（progress §7.9）。
 - **C2** PG/MySQL 自省容器回归：`describe_table` 的 `comment` / `foreign_keys` / `estimated_rows` 的 testcontainers 用例（progress §7.10）。
 - **C3** 让 testcontainers 集成测试在 Docker 环境实际跑通（progress §7.5）。
-- **C4** 前端 e2e 恢复（progress §7.7）：补回 `package.json` 脚本 + `playwright install chromium` + `E2E_BASE_URL` 指向已起服务；是否纳入 CI 见 §5。
+- **C4** 前端 e2e 恢复（progress §7.7）：补回 `package.json` 脚本 + `playwright install chromium` + `E2E_BASE_URL` 指向已起服务；是否纳入 CI 见 §5。✅ **已收口（2026-10-15）**：脚本已补回，且**已接入 CI 门禁**（PR `e2e-ci` + `backend-ci` 的 `container-tests`，首跑待验证），见 §5。
 - **C5** 真机 / 真实 PostgreSQL 端到端验收：登录 → 建源（账号密码）→ 调用 → 审计 → 指标（optimization-plan §4.3）。
 
 ### E — UI 收口（P2）
-- **E1** 组件层迁移剩余页面：`dashboard` / `settings` / `login` / `error` / `mcp-debug` / `mcp-tools` / `datasource/detail` 迁到 `AppListPage` / `AsyncState` / `StatusTag` 等共享层。
+- **E1** ✅ 组件层迁移剩余页面：`dashboard` / `settings` / `login` / `error` / `mcp-debug` / `mcp-tools` / `datasource/detail` 迁到 `AppListPage` / `AsyncState` / `StatusTag` 等共享层。**收口（M4-E，2026-10-15）**：复用页面增至 13，其余已属基线接入。
 - **E2** i18n 收口：清零硬编码文案（`DataSourceForm` 的 `Vault` 等）。
-- **E3** 页面打磨：数据源表单分组/分步、列表批量操作、仪表盘时间范围 + 下钻、审计详情抽屉 + 时间轴、骨架屏 / 空态 / 错误边界（optimization-plan §3.3）。
-- **E4** 响应式与可访问性：窄屏适配、键盘可达、对比度检查。
+- **E3** ⚠️部分 页面打磨：数据源表单分组/分步、列表批量操作、仪表盘时间范围 + 下钻、审计详情抽屉 + 时间轴、骨架屏 / 空态 / 错误边界（optimization-plan §3.3）。**本批落地**：数据源列表与审计页空态（含 CTA）。
+- **E4** ✅ 响应式与可访问性：窄屏适配、键盘可达、对比度检查。**本批落地**：`AppListPage.scrollX` 横向滚动、登录/工具页窄屏布局、工具项键盘可达 + 焦点描边、对比度 token 达 WCAG AA（详见 `progress.md §4`）。
 
 ---
 
@@ -116,5 +116,5 @@ B3 / B4   低优先，最后
 
 1. **F1 协议兼容**走 A（维持）/ B（换 SDK）/ C（自研适配）？—— 决定是否/何时排期，以及对外兼容性叙事。
 2. **B4 多租户管理 UI** 是否本阶段做（还是继续引导 + CLI）？
-3. **C4 e2e** 是否纳入 CI 门禁（还是仅本地 / 真机手动跑）？
+3. ~~**C4 e2e** 是否纳入 CI 门禁（还是仅本地 / 真机手动跑）？~~ → ✅ **已采纳（2026-10-15）**：PR 门禁新增 `e2e-ci` 与 `container-tests`（首跑待验证）。
 4. **D1–D3 文档修正**是否立即执行（我建议立即，成本极低且当前 progress.md 有实质遗漏）。

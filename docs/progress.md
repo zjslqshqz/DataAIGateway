@@ -160,9 +160,15 @@ config/   默认配置 default.yaml
 > `SchemaBrowser` 升级为 数据源→schema→表→列 的树形导航 + 搜索，表详情展示 列（含注释）/主键/索引/外键/行数估算（新字段按可选防御性渲染），并保留 `sample_data` 联动预览。
 > 审计页新增「回放到调用面板」入口。
 
-> **§3.1/§3.2 设计基线与组件层（2026-10-14）**：新增 `src/theme/tokens.ts` + `src/theme/antd.ts` + `src/styles/tokens.css`（经 `a-config-provider` 注入，`main.ts` 引入），页面不再散写色值/尺寸；抽出共享组件 `AppListPage`（筛选栏+表格+分页+空态/错误态）、`AsyncState`、`FormDrawer`、`StatusTag`（沿用「单一来源」模式），并**已迁移 8 个页面**（datasource 列表/表单、audit、mcp-tools、tool-policies、roles、mcp-resources、mcp-prompts）。
+> **§3.1/§3.2 设计基线与组件层（2026-10-14）**：新增 `src/theme/tokens.ts` + `src/theme/antd.ts` + `src/styles/tokens.css`（经 `a-config-provider` 注入，`main.ts` 引入），页面不再散写色值/尺寸；抽出共享组件 `AppListPage`（筛选栏+表格+分页+空态/错误态）、`AsyncState`、`FormDrawer`、`StatusTag`（沿用「单一来源」模式），并**已迁移 8 个页面**（datasource 列表/表单、audit、mcp-tools、tool-policies、roles、mcp-resources、mcp-prompts）；至 **M4-E（2026-10-15）复用页面增至 13 个**（见下）。
 >
 > 注：**外部 MCP 目标管理**前端页面已上线（`/mcp-external`），API 封装（`listExternal/createExternal/removeExternal`）与后端接口均已就绪。
+
+> **M4-E UI 收口（2026-10-15）**
+> - **E1 组件层迁移**：共享组件（`AppListPage` / `AsyncState` / `FormDrawer` / `StatusTag`）现已被 **13 个页面**复用，`dashboard` / `settings` / `datasource/:id`（详情）/ `mcp-debug` / `mcp-tools` 等此前未迁页面均已在基线接入；本批**无新增迁移改动**（E1 属基线已满足），仅补收尾打磨。
+> - **E3 页面打磨**：数据源列表与审计页补**空态**（`datasource.emptyHint`「新建」CTA、`audit.emptyHint`「重置筛选」CTA，均走 i18n）。
+> - **E4 响应式 / a11y**：`AppListPage` 新增 `scrollX` 透传（`audit` / `datasource` 列表传 `max-content` 横向滚动）；登录卡改 `width:100%` + `max-width:380px` + 容器 `padding` 做窄屏适配；`mcp-tools` / `mcp-debug` 栅格改 `:xs="24"`；工具项与 Catalog 命中项补 `role="button"` + `tabindex="0"` + Enter/Space 键盘触发 + `--app-focus-ring` `:focus-visible` 描边；对比度 token 提升（`--app-text-tertiary` 45%→55%、`--app-text-quaternary` 25%→45%，达 WCAG AA）。
+> - 归属 `frontend/**`（M4-E）；`e2e/04-mcp-tools.spec.ts` 因新增 `scroll-x` 需排除 antd `ant-table-measure-row` 已同步调整。
 
 ---
 
@@ -188,7 +194,8 @@ docker compose up -d          # 界面 http://<host>:8080
 
 | 事件 | 作业 | 内容 |
 |---|---|---|
-| PR | `backend-ci` | `cargo fmt --check` → `clippy -D warnings` → `test --workspace` |
+| PR | `backend-ci` | `cargo fmt --check` → `clippy -D warnings` → `test --workspace`；**stage `container-tests`（M4-C4 新增）**：`cargo test --workspace -- --ignored`（testcontainers PG/MySQL/Vault，复用同容器已编译产物 + DinD） |
+| PR | `e2e-ci` **（M4-C4 新增）** | `node:20-bookworm` + `services: [docker]`：起 PG → 构建并起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e:install` + `pnpm e2e`（Playwright 12 spec；`CI=1` ⇒ workers=1 串行） |
 | PR | `frontend-ci` | `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm build` |
 | PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归） |
 | main push | `release-amd64`（原生 amd64 节点） | 全量校验 + 构建推送 `<sha>-amd64` → `cnb:resolve` |
@@ -196,6 +203,8 @@ docker compose up -d          # 界面 http://<host>:8080
 | main push | `release-manifest` | `cnb:await` 两架构完成后 `buildx imagetools create` 合成多架构 manifest |
 
 构建缓存：buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）+ Dockerfile 依赖层拆分（第三方依赖编译层可复用）。
+
+> **M4-C4 变更（2026-10-15）**：PR 门禁新增 `backend-ci` 的 `container-tests` stage 与独立作业 `e2e-ci`（此前容器用例与 e2e **从不随 CI 执行**）。⚠️ **CI 首跑未验证**（本沙箱无法执行 CNB 流水线）；两处兜底假设见 `.cnb.yml` 注释：① DinD 下作业容器经 `localhost:5432` 可达 PG（若为远程 `DOCKER_HOST` 需改指向 daemon 主机）；② `--ignored` 容器用例能在 CNB DinD 跑通。首条 PR 流水线结果出来后据实回填。
 
 > **变更（2026-10-14）**：main 流水线**不再构建/发布 dev 镜像**（原 `release-amd64` 内有一个
 > `build dev image and push :dev` 阶段，已移除，`deploy/Dockerfile.dev` 本身保留）。
@@ -218,7 +227,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
 | 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
-| CI | ✅ PR 三条作业与 main 发布三条流水线均绿 |
+| CI | ✅ PR **四条**作业：`backend-ci`（含新增 stage `container-tests`）/ `frontend-ci` / `image-build-ci` / `e2e-ci`；main 发布三条流水线。**M4-C4 新增的两项首跑待验证**（见 §5.3） |
 
 ---
 
@@ -229,9 +238,9 @@ docker compose up -d          # 界面 http://<host>:8080
 3. ~~**inline 明文凭证**~~：✅ 已完成（2026-10-15）。`PLATFORM_ALLOW_INLINE_CREDENTIALS` 环境变量控制开关（默认关闭）；DTO 层 `validate_credential_ref(allow_inline)` 参数化；`CompositeResolver` 用配置构建；CLI 同步支持。
 4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
    用户管理**后端 API（t11，2026-10-15）与前端 `/users` 页（t5）均已实现**：`platform-admin` 新增 `handlers/users.rs` 与 4 条 `/api/v1/users*` 路由；存储层 `UserRepo` 增加改角色 / 删除（事务化，含防自删与防最后一个 admin 降级/删除）。规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
-5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `TESTCONTAINERS_HOST_OVERRIDE` + `tests/support::host_of` 解析）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；CI 尚未接入（候选见 `docs/dev-plan-v2.md` §5 / `.cnb.yml`）。
-6. 审计日志无自动清理/归档策略；无多租户管理 UI（租户由启动引导 + CLI 创建）。
-7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（12 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**，是否纳入 CI 门禁待定（见 `docs/dev-plan-v2.md` §5）。
+5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `TESTCONTAINERS_HOST_OVERRIDE` + `tests/support::host_of` 解析）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；**CI 已接入（M4-C4，2026-10-15）**：PR `backend-ci` 的 `container-tests` stage（见 §5.3；首跑待验证）。
+6. **审计日志保留/归档（B3，2026-10-15）：存储层 + 配置已落盘，服务端定时任务尚未接入**。已实现：配置 `audit.{enabled, retention_days, cleanup_interval_secs, archive_dir}`（`config/default.yaml` + `platform-core::AuditConfig`，默认 `true / 0 / 3600 / ""` ⇒ **缺省行为与旧版一致、永久保留**）；`platform-storage` 新增 `retention.rs`（`retention_cutoff` / `purge_once` / `run_retention_loop`）与 `archive.rs`（删除前导出 CSV，列序见 `interfaces.md §17.2`），`AuditRepo::{fetch_older_than, delete_ids}`（批量 1000、先归档后删除、写盘失败则该批不删）；契约见 `interfaces.md §17`。**⚠️ 未接入运行时（t18 待办，2026-10-15）**：`platform-server` 尚无 `tokio::spawn(run_retention_loop(...))`（全仓仅定义/导出、无调用方），故即使 `retention_days > 0` 也不会真正清理。CLI `audit purge` 与指标 `platform_audit_purged_total` 本批未做。遗留：**无多租户管理 UI**（租户由启动引导 + CLI 创建）。
+7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（12 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**；**CI 门禁已接入（M4-C4，2026-10-15）**：PR 作业 `e2e-ci`（见 §5.3；首跑待验证）。
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
@@ -255,6 +264,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |
 | `RUST_LOG` | 日志级别（如 `debug`） |
 | `PLATFORM_ALLOW_INLINE_CREDENTIALS` | 允许 inline 明文凭证（仅本地测试，默认 `false`） |
+| `audit.*`（`config/default.yaml`，YAML 键，无专门环境变量覆盖） | 审计保留/归档：`retention_days`（0=永久，默认）、`cleanup_interval_secs`（0=关闭清理，默认 `3600`）、`archive_dir`（非空=删除前导出 CSV）、`enabled`。**运行时已装配（t18，2026-10-15）**，见 §7.6；契约见 `interfaces.md §17`。 |
 | 任意数据源凭证变量 | 写进 `.env`，compose 会注入容器，供「env」型凭证解析 |
 
 ---

@@ -663,3 +663,56 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
   **新页面不得再各写一套**。
 - 不引入新依赖（§13），不替换 UI 框架。
 - 归属：fe-dev。
+
+## 17. 审计日志保留 / 归档（B3，2026-10-15）
+
+> 本节的代码已落盘（`platform-storage` + `platform-core` + `config/default.yaml`）；**服务端装配点未接入**，见 §17.4。
+
+### 17.1 配置（`config/default.yaml` → `platform-core::AuditConfig`）
+
+| 键 | 默认 | 语义 |
+|---|---|---|
+| `audit.enabled` | `true` | 关闭后清理任务不执行 |
+| `audit.retention_days` | `0` | 保留天数；**`0` = 永久保留**（与 B3 之前行为一致），>0 时删除更早的记录 |
+| `audit.cleanup_interval_secs` | `3600` | 清理周期（秒）；`0` = 关闭清理任务 |
+| `audit.archive_dir` | `""` | 非空 = 删除前把过期记录导出 CSV 到该目录；空 = 只删不归档 |
+
+- 保留期按 **UTC**、**全租户统一**（平台级策略，**不做 per-tenant**）。
+- 清理**触发条件**：`enabled && retention_days > 0 && cleanup_interval_secs > 0` 三者同时成立。
+- 无专门环境变量覆盖（§7 白名单不含 `audit.*`），仅由 `config/default.yaml` / 热重载配置提供。
+
+### 17.2 归档 CSV 列序（**冻结**，勿重排——下游按列位读取）
+
+`<archive_dir>/audit-archive-<UTC 时间戳>.csv`，每轮清理写一个文件，表头固定 10 列：
+
+```
+id, tenant_id, user_id, tool_name, datasource_id, result_rows, duration_ms, status, created_at, params
+```
+
+- `params` 为原始 JSON 文本，追加在最后一列。
+- 该列序**不与** `platform-admin` 的审计导出共用实现（`platform-storage` 不得依赖 `platform-admin`），但列定义保持一致。
+
+### 17.3 存储层接口（`platform-storage`）
+
+```rust
+// AuditRepo
+pub async fn fetch_older_than(&self, cutoff: DateTime<Utc>, limit: i64) -> Result<Vec<AuditLog>, PlatformError>;
+pub async fn delete_ids(&self, ids: &[i64]) -> Result<u64, PlatformError>;   // 空 ids 返回 0
+
+// retention
+pub fn retention_cutoff(now: DateTime<Utc>, retention_days: u64) -> DateTime<Utc>;   // now - days(UTC)，上限 36500 天
+pub async fn purge_once(repo: &AuditRepo, audit: &AuditConfig) -> Result<PurgeReport, PlatformError>;
+```
+
+- 循环语义：`fetch_older_than(cutoff, 1000)` → （`archive_dir` 非空时**先写归档**）→ `delete_ids`，直到取空；**写盘失败则不删该批**（避免归档丢失）。
+- `purge_once` 返回 `PurgeReport { batches, deleted, archived_rows }`。
+- 用 `fetch → delete` 取代「先查后删」的竞态。
+
+### 17.4 服务端装配（**已装配，2026-10-15**）
+
+- 约定：`platform-server` 在启动时 **`tokio::spawn(run_retention_loop(cfg, repo))`** 一次；循环**每 tick 从热重载配置重读** `audit.*`（改配置即时生效、无需重启）；best-effort（出错仅 `warn!`，不 panic、不阻塞）+ 随 graceful shutdown 退出。
+- **当前状态（2026-10-15，t18）**：已在 `platform-server/src/main.rs` 装配——**仅当 `audit.enabled && retention_days > 0`** 时 `tokio::spawn`，并纳入现有优雅关闭；缺省 `retention_days = 0` 时**不** spawn（与旧版一致）。`retention.rs` 模块注释已同步。
+
+### 17.5 本批未纳入
+
+`platform-cli audit purge --older-than-days N [--archive-dir DIR] [--dry-run]` 与指标 `platform_audit_purged_total` **均未实现**（避免扩范围，待单独决策）。
