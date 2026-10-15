@@ -54,6 +54,10 @@ main:
         # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
         # 注：本沙箱（CNB 云开发）因端口白名单跑不了，须在允许随机端口的 Docker 宿主/CI 上运行。
         - name: container-tests
+          # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
+          # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
+          env:
+            PLATFORM_TESTCONTAINERS_HOST: "127.0.0.1"
           script: cd backend && cargo test --workspace -- --ignored
 
     - name: frontend-ci
@@ -128,14 +132,15 @@ main:
         # 关键：PG/后端与 e2e 必须在同一 stage 内——后台进程不跨 stage 存活
         - name: e2e
           script: |
-            set -euo pipefail
+            set -eu
 
             # 1) PostgreSQL（固定端口 5432）
+            docker rm -f e2e-pg >/dev/null 2>&1 || true
             docker run -d --name e2e-pg \
               -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform \
               -p 5432:5432 postgres:16
             for i in $(seq 1 30); do
-              docker exec e2e-pg pg_isready -U postgres >/dev/null 2>&1 && break
+              if docker exec e2e-pg pg_isready -U postgres >/dev/null 2>&1; then break; fi
               sleep 1
             done
             docker exec e2e-pg pg_isready -U postgres
@@ -146,7 +151,7 @@ main:
             cargo build -p platform-server -p platform-cli
             ./target/debug/platform-server -f ../config/default.yaml > /tmp/platform-server.log 2>&1 &
             for i in $(seq 1 30); do
-              curl -sf http://127.0.0.1:3000/api/v1/health >/dev/null 2>&1 && break
+              if curl -sf http://127.0.0.1:3000/api/v1/health >/dev/null 2>&1; then break; fi
               sleep 1
             done
             curl -sf http://127.0.0.1:3000/api/v1/health
