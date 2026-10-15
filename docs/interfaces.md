@@ -118,8 +118,9 @@
 
 **授权与隔离**
 - 权限点**沿用 `settings:manage`**（admin），**不新增词表项**——与 §5.3 同法。
-- v1 为**纯 admin-only**，**不**按 `default` 租户收窄：任一租户的 admin 均可调用（`roles:['admin']`）。
-- **已知取舍 / 后续项**：租户是平台级资源，纯 admin-only 下任一租户的 admin 可 `GET /api/v1/tenants` 看到**全平台**租户清单（`id`/`name`）。本轮**不做**收窄——平台没有 first-class `default_tenant` 概念可依赖，硬编码字符串比较等于把一条隔离规则埋进代码。平台级隔离建议后续做成**独立权限点**（如 `tenant:manage` + 作用域）单独立项。
+- 租户是**平台级**资源（非租户内资源）：仅 **`ctx.tenant_id == default_tenant`** 的 admin 可调用；其他租户的 admin ⇒ **403**。
+  - `default_tenant` 是既有的 `AdminState.default_tenant` 字段（`auth/login` 已按它解析用户），**非硬编码字符串**。
+  - 该 **403 分支当前为理论预留**：`auth/login` 只从 `default` 租户取用户，非默认租户的 admin **尚无法登录**（多租户登录未支持）。保留该判定，是为了将来支持多租户登录后不出现「任一租户 admin 可枚举全平台租户」的信息泄露面；届时应升级为独立权限点（如 `tenant:manage` + 作用域）。
 
 **业务规则 / 错误码**
 - `id` 非法（非 `[A-Za-z0-9_-]`、超 64 字符）、`name` 空 ⇒ **400**。

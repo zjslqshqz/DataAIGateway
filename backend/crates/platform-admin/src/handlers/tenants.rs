@@ -1,11 +1,11 @@
 //! Tenant management handlers (`/api/v1/tenants*`, `docs/interfaces.md` §5.4).
 //!
 //! Tenants are a **platform-scoped** resource, unlike every other admin
-//! endpoint (which is confined to the caller's tenant). v1 guards them with the
-//! usual `settings:manage` check (§11) only — deliberately **not** narrowed to
-//! the default tenant, because the platform has no first-class `default_tenant`
-//! concept and a hidden string comparison would bury an isolation rule in code.
-//! Platform-level isolation is a follow-up (`tenant:manage`, §5.4). Deletion
+//! endpoint (which is confined to the caller's tenant). Two guards apply: the
+//! usual `settings:manage` check (§11) and a default-tenant check, so one
+//! tenant's admin cannot enumerate or mutate every other tenant. The `403`
+//! branch is **theoretical today** — `auth/login` only resolves users from the
+//! default tenant, so a non-default tenant's admin cannot log in yet. Deletion
 //! never cascades: a tenant that still owns rows is reported as `409`.
 
 use axum::extract::{Extension, Path, Query, State};
@@ -43,13 +43,26 @@ fn is_duplicate(err: &PlatformError) -> bool {
     )
 }
 
+/// Admin **of the default tenant** — the platform-operator rule (§5.4).
+///
+/// `default_tenant` is the existing [`AdminState`] field `auth/login` already
+/// resolves against, so this is a first-class concept, not a hard-coded string.
+fn authorize_operator(state: &AdminState, ctx: &TenantContext) -> Result<(), ApiError> {
+    state.authorize(ctx, Permission::SettingsManage)?;
+    if ctx.tenant_id == state.default_tenant {
+        Ok(())
+    } else {
+        Err(PlatformError::Forbidden.into())
+    }
+}
+
 /// `GET /api/v1/tenants` — every tenant, paginated (§2).
 pub async fn list(
     State(state): State<AdminState>,
     Extension(ctx): Extension<TenantContext>,
     Query(params): Query<TenantListQuery>,
 ) -> ApiResult<PageResult<Tenant>> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    authorize_operator(&state, &ctx)?;
     let (page, page_size, offset) = normalize_paging(params.page, params.page_size);
 
     let items = state
@@ -72,7 +85,7 @@ pub async fn create(
     Extension(ctx): Extension<TenantContext>,
     Json(req): Json<CreateTenantRequest>,
 ) -> ApiResult<Tenant> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    authorize_operator(&state, &ctx)?;
 
     let name = req.name.trim();
     if name.is_empty() {
@@ -113,7 +126,7 @@ pub async fn get(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<Tenant> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    authorize_operator(&state, &ctx)?;
 
     state
         .tenants
@@ -130,7 +143,7 @@ pub async fn update(
     Path(id): Path<String>,
     Json(req): Json<UpdateTenantRequest>,
 ) -> ApiResult<Tenant> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    authorize_operator(&state, &ctx)?;
 
     let name = req.name.trim();
     if name.is_empty() {
@@ -154,7 +167,7 @@ pub async fn delete(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<()> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    authorize_operator(&state, &ctx)?;
 
     if id == state.default_tenant {
         return Err(conflict("the default tenant cannot be deleted"));
