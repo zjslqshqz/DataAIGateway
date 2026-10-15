@@ -180,6 +180,7 @@ async fn main() -> anyhow::Result<()> {
         storage.settings(),
         storage.external_targets(),
         storage.users(),
+        storage.tenants(),
         auth.clone(),
         mcp.clone(),
         catalog.clone(),

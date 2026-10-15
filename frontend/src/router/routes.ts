@@ -91,6 +91,12 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/users/index.vue'),
         meta: { title: 'menu.users', icon: 'UserOutlined', roles: ['admin'] },
       },
+      {
+        path: 'tenants',
+        name: 'tenants',
+        component: () => import('@/views/tenants/index.vue'),
+        meta: { title: 'menu.tenants', icon: 'ClusterOutlined', roles: ['admin'] },
+      },
     ],
   },
   {

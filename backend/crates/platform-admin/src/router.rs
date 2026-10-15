@@ -85,6 +85,16 @@ pub fn build_router(state: AdminState) -> Router {
             patch(handlers::users::update_role),
         )
         .route("/api/v1/users/{id}", delete(handlers::users::delete))
+        .route(
+            "/api/v1/tenants",
+            get(handlers::tenants::list).post(handlers::tenants::create),
+        )
+        .route(
+            "/api/v1/tenants/{id}",
+            get(handlers::tenants::get)
+                .patch(handlers::tenants::update)
+                .delete(handlers::tenants::delete),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth));
 
     public.merge(protected).with_state(state)
@@ -125,6 +135,11 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/users"),
     ("PATCH", "/api/v1/users/{id}/role"),
     ("DELETE", "/api/v1/users/{id}"),
+    ("GET", "/api/v1/tenants"),
+    ("POST", "/api/v1/tenants"),
+    ("GET", "/api/v1/tenants/{id}"),
+    ("PATCH", "/api/v1/tenants/{id}"),
+    ("DELETE", "/api/v1/tenants/{id}"),
 ];
 
 #[cfg(test)]
@@ -159,6 +174,20 @@ mod tests {
             ("POST", "/api/v1/users"),
             ("PATCH", "/api/v1/users/{id}/role"),
             ("DELETE", "/api/v1/users/{id}"),
+        ] {
+            assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
+        }
+    }
+
+    /// §5.4: the tenant-management endpoints (B4) must be registered.
+    #[test]
+    fn tenant_management_routes_are_registered() {
+        for route in [
+            ("GET", "/api/v1/tenants"),
+            ("POST", "/api/v1/tenants"),
+            ("GET", "/api/v1/tenants/{id}"),
+            ("PATCH", "/api/v1/tenants/{id}"),
+            ("DELETE", "/api/v1/tenants/{id}"),
         ] {
             assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
         }

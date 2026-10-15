@@ -39,8 +39,8 @@ use platform_datasource::{
 use platform_gateway::{GatewayError, McpRouter, ToolBackend, ToolDescriptor};
 use platform_mcp_server::McpCatalog;
 use platform_storage::{
-    AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo, ToolPolicyRepo,
-    UserRepo,
+    AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo, TenantRepo,
+    ToolPolicyRepo, UserRepo,
 };
 use serde_json::Value;
 use sqlx::PgPool;
@@ -143,6 +143,7 @@ pub fn build_state(pool: PgPool, grants: GrantStore) -> Harness {
         SettingsRepo::new(pool.clone()),
         ExternalTargetRepo::new(pool.clone()),
         UserRepo::new(pool.clone()),
+        TenantRepo::new(pool.clone()),
         auth.clone(),
         mcp,
         catalog,

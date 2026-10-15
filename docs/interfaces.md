@@ -97,23 +97,62 @@
 - 存储层新增 `UserRepo::update_role`、`UserRepo::delete`，以及判定「最后一个 admin」所需的计数/列举能力（同一事务内校验，避免并发竞态）。
 - `platform-admin`：`handlers/users.rs` + `router.rs` 注册 4 条路由并**同步加入 `ADMIN_ROUTES` 常量**（该常量是路由的单一事实来源，配套用例会锁定）。
 
+## 5.4 租户管理端点（B4，2026-10-15 冻结）
+
+> ✅ **已实现（B4，2026-10-15）**：`platform-admin` 的 `ADMIN_ROUTES` 已挂 `/api/v1/tenants`（`GET` 列表 / `POST` 创建）、`/api/v1/tenants/{id}`（`GET` 读取 / `PATCH` 改名 / `DELETE` 删除）；存储层 `TenantRepo` 新增 `list_page` / `count` / `update_name` / `delete_if_empty`。前端 `/tenants` 页按本节建。
+
+**端点**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/v1/tenants` | 列**全部**租户，分页同 §2（`?page=&page_size=`），返回 `{items,total,page,page_size}` |
+| POST | `/api/v1/tenants` | 创建租户，body `{id?, name}`；`id` 省略时服务端生成 UUID |
+| GET | `/api/v1/tenants/{id}` | 读取单个租户 |
+| PATCH | `/api/v1/tenants/{id}` | 修改名称，body `{name}` |
+| DELETE | `/api/v1/tenants/{id}` | 删除租户（**仅空租户**，见下） |
+
+**数据形状**
+- 列表项 / 创建 / 读取 / 改名响应：`{ "id": "...", "name": "...", "created_at": "<RFC3339>" }`（直接序列化 `platform_storage::Tenant`）。
+- `id` 词法：`1..=64` 个 `[A-Za-z0-9_-]`；服务端自动生成时为 UUID（含 `-`，合法）。
+- 列表按 `created_at ASC, id ASC` 排序（稳定分页）；**新建租户排在末页**。
+
+**授权与隔离**
+- 权限点**沿用 `settings:manage`**（admin），**不新增词表项**——与 §5.3 同法。
+- v1 为**纯 admin-only**，**不**按 `default` 租户收窄：任一租户的 admin 均可调用（`roles:['admin']`）。
+- **已知取舍 / 后续项**：租户是平台级资源，纯 admin-only 下任一租户的 admin 可 `GET /api/v1/tenants` 看到**全平台**租户清单（`id`/`name`）。本轮**不做**收窄——平台没有 first-class `default_tenant` 概念可依赖，硬编码字符串比较等于把一条隔离规则埋进代码。平台级隔离建议后续做成**独立权限点**（如 `tenant:manage` + 作用域）单独立项。
+
+**业务规则 / 错误码**
+- `id` 非法（非 `[A-Za-z0-9_-]`、超 64 字符）、`name` 空 ⇒ **400**。
+- 创建时 `id` 已存在 ⇒ **409**（含 Postgres `23505` 并发兜底）。
+- `{id}` 不存在 ⇒ **404**。
+- 删除 `default` 租户 ⇒ **409**。
+- 删除**仍有行**的租户 ⇒ **409**。判定覆盖：`users` / `datasources` / `api_keys` / `external_mcp_targets`（FK 表）**以及** `audit_logs` / `settings` / `tool_policies` / `role_grants` / `tool_usage_daily`（仅带 `tenant_id`、无 FK 的表），避免留孤儿行。
+- **DELETE 不级联**：不做级联删除。理由：上述前 4 张表是 `REFERENCES tenants(id)` 且**无** `ON DELETE CASCADE`，强删要么 `23503`、要么在无 FK 的表留孤儿；且静默删除租户的 `audit_logs` 与 B3 归档策略冲突。如需级联须另开契约。
+- 「查空 + 删」在**单事务**内完成，防止并发插入绕过判定。
+
+**需实现方补齐（B4）** —— 已由本次实现完成
+- 存储层 `TenantRepo::{list_page, count, update_name, delete_if_empty}`。
+- `platform-admin`：`handlers/tenants.rs` + `router.rs` 注册 5 条路由并**同步加入 `ADMIN_ROUTES`**（配套用例 `tenant_management_routes_are_registered` 锁定）。
+
 ## 6. 运行端口
 
 - `3000` 管理 API（`/api/v1/*`，platform-admin 挂载）
 - `3001` MCP Streamable HTTP（rust-mcp-sdk 内置服务器）
 - `127.0.0.1:15020` Prometheus `/metrics`，指标前缀 `platform_`
 
-## 6.1 MCP 协议版本限制（2026-10-14 实测，重要）
+## 6.1 MCP 协议版本限制（2026-10-15 订正，重要）
 
-`rust-mcp-sdk` 2.0 实际**只支持草稿协议 `2026-07-28`（SEP-2575）**，实测：
+`rust-mcp-sdk` 2.0 **只支持协议 `2026-07-28`**，实测：
 - 协议版本 `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25` → `400 -32022 Unsupported protocol version`，`supported` 只有 `["2026-07-28"]`。
 - 该版本**没有 `initialize`**：用 `initialize` 会得到 `404 -32601 No handler is implemented for custom requests`；握手方法是 **`server/discover`**（返回 `capabilities` + `serverInfo` + `supportedVersions`）。
 - 每个请求必须带 `Mcp-Method: <method>` 头，且 `params._meta` 必须含 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities`，否则 `400 -32602`。
 
-**影响**：主流 MCP 客户端（Claude / Cursor 等，使用 2025-06-18）会被判为不支持版本而拒连。若需兼容线上客户端，需要换用支持稳定版协议的 SDK 版本，或改为自研 JSON-RPC 端点。
+> **口径订正（2026-10-15）**：`2026-07-28` **不是草稿**——它是 MCP **当前稳定规范**（第 5 版；**无状态**：移除协议级会话与 `Mcp-Session-Id`、HTTP 侧 POST-only）；**上一稳定版是 `2025-11-25`**（有状态、`initialize` 握手），`2025-06-18` 已落后两代。此前「草稿协议 / 主流客户端用 2025-06-18」的措辞**已过时**。依据见 `docs/f1-protocol-options.md`（含联网核实）。
 （`platform-server/tests/mcp_transport.rs` 以 `server/discover` 作为握手用例覆盖此行为。）
 
-**决策（2026-10-14，已确认）**：**不兼容旧版客户端**。保持 `2026-07-28` + `server/discover`，不做协议降级/多版本协商。后续若要接入线上 MCP 客户端，再单独评估 SDK 版本替换。
+**影响**：**停留在旧协议版本且无法切换**的客户端会被判为不支持版本而拒连；能升级或能探测 `2026-07-28` 的客户端（部分客户端提供协商开关）可直接连。
+
+**决策（2026-10-14 决定，2026-10-15 复核）**：**保持 `2026-07-28` + `server/discover`，不做协议降级/多版本协商（选项 A）**；**可选升级路径 = 迁移官方 `rmcp`**（连接时**自动协商**，兼容 `2025-11-25` 及更早），作为**触发式后备**——出现真实外部客户端接入需求时再排期；自研 JSON-RPC 薄层（选项 C）不排期。详见 `docs/f1-protocol-options.md`。
 
 ## 7. 环境变量覆盖（BE-17 `main.rs`，2026-10-14 冻结）
 
