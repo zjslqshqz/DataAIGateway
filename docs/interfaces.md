@@ -666,7 +666,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 
 ## 17. 审计日志保留 / 归档（B3，2026-10-15）
 
-> 本节的代码已落盘（`platform-storage` + `platform-core` + `config/default.yaml`）；**服务端装配点未接入**，见 §17.4。
+> 本节的代码已落盘（`platform-storage` + `platform-core` + `config/default.yaml`）；**服务端装配已接入（t18，2026-10-15）**，见 §17.4。
 
 ### 17.1 配置（`config/default.yaml` → `platform-core::AuditConfig`）
 
@@ -711,7 +711,7 @@ pub async fn purge_once(repo: &AuditRepo, audit: &AuditConfig) -> Result<PurgeRe
 ### 17.4 服务端装配（**已装配，2026-10-15**）
 
 - 约定：`platform-server` 在启动时 **`tokio::spawn(run_retention_loop(cfg, repo))`** 一次；循环**每 tick 从热重载配置重读** `audit.*`（改配置即时生效、无需重启）；best-effort（出错仅 `warn!`，不 panic、不阻塞）+ 随 graceful shutdown 退出。
-- **当前状态（2026-10-15，t18）**：已在 `platform-server/src/main.rs` 装配——**仅当 `audit.enabled && retention_days > 0`** 时 `tokio::spawn`，并纳入现有优雅关闭；缺省 `retention_days = 0` 时**不** spawn（与旧版一致）。`retention.rs` 模块注释已同步。
+- **当前状态（2026-10-15，t18）**：已在 `platform-server/src/main.rs:110` **无条件**装配一次 `tokio::spawn(run_retention_loop(hot.clone(), storage.audit()))`；是否真正清理由循环每 tick 自门控（`audit.enabled && retention_days > 0 && cleanup_interval_secs > 0`），缺省 `retention_days = 0` ⇒ 空转、不清理（与旧版一致）。`retention.rs` 模块注释已同步。本批已 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 验证通过。
 
 ### 17.5 本批未纳入
 

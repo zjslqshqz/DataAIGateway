@@ -35,7 +35,7 @@
 ## 2. 待办清单（按优先级）
 
 > **状态订正（2026-10-15，t12）**：以下待办**已落地**，无需再排期——**A1**（`crypto.rs` FILE 来源）、**A2**（CLI `credential reencrypt`）、**B1**（`/users` 前后端 + t11）、**B2**（`daily_quota`）、**E2**（i18n 硬编码已清零）。**D1–D3** 已随 `progress.md` 本次修订一并完成。
-> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B4**（多租户 UI，最低优先）。**B3** ⚠️ 存储层 + 配置已落盘、**服务端装配待接入**（t18 处理中；`retention_days` 缺省 0 = 不清理，见 `interfaces.md §17.4`）；**C4** ✅ 已接入 CI 门禁（PR `container-tests` + `e2e-ci`，首跑待验证）；**E1/E3/E4** M4-E 收口（E1 ✅ 已满足 / E4 ✅ 完成 / E3 ⚠️部分，余 3 项延后）。
+> 仍未完成/待决策：**F1**（MCP 协议兼容取舍）、**B4**（多租户 UI，最低优先）。**B3** ✅ 存储层 + 配置 + **服务端装配均已落盘**（t18，2026-10-15：`main.rs:110` spawn `run_retention_loop`；`retention_days` 缺省 0 = 不清理，见 `interfaces.md §17.4`）；**C4** ✅ 已接入 CI 门禁（PR `container-tests` + `e2e-ci`，首跑待验证）；**E1/E3/E4** M4-E 收口（E1 ✅ 已满足 / E4 ✅ 完成 / E3 ⚠️部分，余 3 项延后）。
 
 ### D — 文档一致性（P0，成本最低，建议立即做）
 - **D1** 修正 `progress.md §3.1`：补「账号密码（默认）→ 服务端加密入库」路径，明确 env/vault/k8s 已降为「高级」可选，inline 仅测试。
@@ -64,7 +64,7 @@
   Owner：`frontend/src/views/users/*` + 路由 + i18n（后端 t11 归「凭证后端」新增范围）。
 - **B2**（P1）`daily_quota` 每日配额：按 `(tenant, datasource, tool)` 的按日计数器 + 跨天重置，超限返回规范错误码（optimization-plan §2.1）。
   Owner：`platform-core`（策略模型）→ `platform-storage`（迁移/仓储）→ `platform-gateway`（判定），**串行**。
-- **B3**（P2）审计日志保留/归档策略：可配置保留天数 + 定时清理 / 导出归档（progress §7.6）。⚠️ **部分落地（2026-10-15）**：`platform-storage/src/{retention,archive}.rs` + `platform-core::AuditConfig` + `config/default.yaml` 的 `audit.*` 已实现；**`platform-server` 的 `tokio::spawn(run_retention_loop)` 装配点未接入**（运行时暂不清理）。契约见 `interfaces.md §17`。
+- **B3**（P2）审计日志保留/归档策略：可配置保留天数 + 定时清理 / 导出归档（progress §7.6）。✅ **已落地（2026-10-15，含 t18 装配）**：`platform-storage/src/{retention,archive}.rs` + `platform-core::AuditConfig` + `config/default.yaml` 的 `audit.*` 已实现；`platform-server/src/main.rs:110` 启动时 `tokio::spawn(run_retention_loop(...))`，循环自门控（缺省 `retention_days = 0` ⇒ 不清理）。契约见 `interfaces.md §17`。本批已 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 验证通过。
 - **B4**（P2）多租户管理 UI：租户 CRUD（现由启动引导 + CLI 创建），优先级最低。
 
 ### C — 测试纵深（P1）
