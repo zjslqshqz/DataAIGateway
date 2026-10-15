@@ -4,6 +4,7 @@
 
 - 规格书：[`docs/dev-spec-v1.1.md`](docs/dev-spec-v1.1.md)
 - 跨模块接口约定：[`docs/interfaces.md`](docs/interfaces.md)
+- 本地开发运行手册（从零跑起前后端）：[`docs/local-dev.md`](docs/local-dev.md)
 
 ## 目录
 
@@ -45,6 +46,7 @@ cargo run -p platform-cli -- user add \
 ### B. 本地源码运行（开发）
 
 > 需要本机完整 toolchain；若想「零 toolchain」，见 §D 开发镜像。
+> 完整、可复制的分步手册（含 watch 模式与停止命令）见 [`docs/local-dev.md`](docs/local-dev.md)。
 
 #### B.1 前置依赖（一次性）
 
