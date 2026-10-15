@@ -95,8 +95,12 @@ main:
     - name: frontend-ci
       docker:
         image: node:20-alpine
-        volumes:
-          - /workspace/frontend/node_modules:copy-on-write
+        # ⚠️ 不要挂 /workspace/frontend/node_modules 卷：该卷会残留**别的平台**的原生
+        #    binding（历史上被 glibc 版 e2e-ci 共用过），而本作业是 alpine/**musl**；
+        #    pnpm 对**已存在**的 node_modules 不会补装可选原生依赖（npm/cli#4828）→
+        #    `rolldown` 报 `Cannot find module '@rolldown/binding-linux-x64-musl'`，
+        #    且陈旧卷不会自愈。改为每次在干净 node_modules 上 `pnpm install`
+        #    （node_modules 不是可靠缓存对象——平台相关；如需加速应缓存平台无关的 pnpm store）。
       stages:
         - name: install
           script: |
