@@ -3,6 +3,7 @@
 > 更新日期：2026-10-15 · 对应 `main`（`7ff2296`：PR #1–#12 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 待并入：PR #15（`docs(规范): 新增等待间隔固定 30s 规则`，`interfaces.md §14.1 #16`）。
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
+> 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1`）。
 
 ---
 
@@ -247,7 +248,7 @@ docker compose up -d          # 界面 http://<host>:8080
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
 9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需 `TEST_DATABASE_URL`/`DATABASE_URL`，未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
-10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`），CI 未接。
+10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（M4-C4，见 §5.3；首跑待验证）**。
 
 ---
 
