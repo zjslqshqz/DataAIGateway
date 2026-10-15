@@ -1,3 +1,15 @@
+$:
+  vscode:
+    clouddev:
+      docker:
+        build: .ide/Dockerfile
+        devcontainer: .devcontainer/devcontainer.json
+        image: cnbcool/default-dev-env
+      runner:
+        cpus: 16
+      services:
+        - vscode
+        - docker
 # OPS-06: 持续集成 + 制品发布
 # - PR（目标分支 main）：全量校验（后端 fmt/clippy/test，前端 install/lint/build）
 # - main push：全量校验 + 构建「单镜像制品」（内置前端静态站点 + 后端 API/MCP + nginx），
