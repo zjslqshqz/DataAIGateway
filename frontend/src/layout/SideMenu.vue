@@ -16,6 +16,7 @@ import { useI18n } from 'vue-i18n'
 import {
   ApiOutlined,
   BugOutlined,
+  ClusterOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   FileTextOutlined,
@@ -43,6 +44,7 @@ const ICONS: Record<string, Component> = {
   SettingOutlined,
   TeamOutlined,
   UserOutlined,
+  ClusterOutlined,
   GlobalOutlined,
 }
 

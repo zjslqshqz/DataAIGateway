@@ -1,0 +1,208 @@
+<template>
+  <AppListPage :title="$t('tenants.title')" :data-source="rows" :loading="loading" row-key="id" size="small">
+    <template #extra>
+      <a-button type="primary" data-testid="tenant-create" @click="openCreate">
+        <template #icon><PlusOutlined /></template>
+        {{ $t('tenants.create') }}
+      </a-button>
+    </template>
+
+    <template #prepend>
+      <a-alert class="hint" type="info" show-icon :message="$t('tenants.hint')">
+        <template #description>{{ $t('tenants.rules') }}</template>
+      </a-alert>
+    </template>
+
+    <a-table-column key="id" :title="$t('tenants.id')" data-index="id" />
+    <a-table-column key="name" :title="$t('tenants.name')" data-index="name" />
+    <a-table-column key="created_at" :title="$t('tenants.createdAt')" data-index="created_at" />
+    <a-table-column key="actions" :title="$t('common.actions')" :width="160">
+      <template #default="{ record }">
+        <a @click="openRename(record)">{{ $t('common.edit') }}</a>
+        <a-divider type="vertical" />
+        <a-tooltip :title="deleteBlockReason(record)">
+          <a-popconfirm
+            :title="$t('tenants.deleteConfirm', { name: record.name })"
+            :disabled="!canDelete(record)"
+            @confirm="onDelete(record)"
+          >
+            <a :class="{ danger: canDelete(record), 'is-disabled': !canDelete(record) }">
+              {{ $t('common.delete') }}
+            </a>
+          </a-popconfirm>
+        </a-tooltip>
+      </template>
+    </a-table-column>
+
+    <template #empty>{{ $t('tenants.empty') }}</template>
+  </AppListPage>
+
+  <a-modal
+    v-model:open="createOpen"
+    :title="$t('tenants.create')"
+    :confirm-loading="saving"
+    :ok-text="$t('common.save')"
+    :cancel-text="$t('common.cancel')"
+    @ok="onCreate"
+  >
+    <a-form ref="createFormRef" layout="vertical" :model="createForm" :rules="createRules">
+      <a-form-item name="id" :label="$t('tenants.id')">
+        <a-input
+          v-model:value="createForm.id"
+          :placeholder="$t('tenants.idPlaceholder')"
+          data-testid="tenant-id"
+        />
+      </a-form-item>
+      <a-form-item name="name" :label="$t('tenants.name')">
+        <a-input v-model:value="createForm.name" data-testid="tenant-name" />
+      </a-form-item>
+    </a-form>
+  </a-modal>
+
+  <a-modal
+    v-model:open="renameOpen"
+    :title="$t('tenants.rename')"
+    :confirm-loading="saving"
+    :ok-text="$t('common.save')"
+    :cancel-text="$t('common.cancel')"
+    @ok="onRename"
+  >
+    <a-form ref="renameFormRef" layout="vertical" :model="renameForm" :rules="renameRules">
+      <a-form-item name="name" :label="$t('tenants.name')">
+        <a-input v-model:value="renameForm.name" data-testid="tenant-rename-name" />
+      </a-form-item>
+    </a-form>
+  </a-modal>
+</template>
+
+<script setup lang="ts">
+import { onMounted, reactive, ref } from 'vue'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import { PlusOutlined } from '@ant-design/icons-vue'
+import type { FormInstance } from 'ant-design-vue'
+import type { Rule } from 'ant-design-vue/es/form'
+import AppListPage from '@/components/AppListPage.vue'
+import * as tenantsApi from '@/api/tenant'
+import type { Tenant } from '@/types/tenant'
+
+/** 平台引导租户，禁删（契约 §5.4）。 */
+const DEFAULT_TENANT = 'default'
+/** 与后端 id 校验一致：`[A-Za-z0-9_-]`。 */
+const ID_PATTERN = /^[A-Za-z0-9_-]+$/
+
+const { t } = useI18n()
+
+const rows = ref<Tenant[]>([])
+const loading = ref(false)
+const saving = ref(false)
+const createOpen = ref(false)
+const renameOpen = ref(false)
+const createFormRef = ref<FormInstance>()
+const renameFormRef = ref<FormInstance>()
+const createForm = reactive<{ id: string; name: string }>({ id: '', name: '' })
+const renameForm = reactive<{ id: string; name: string }>({ id: '', name: '' })
+
+const createRules: Record<string, Rule[]> = {
+  // `id` 选填：留空由服务端生成 UUID；填了就按后端同一套字符集校验。
+  id: [{ pattern: ID_PATTERN, message: t('tenants.idInvalid') }],
+  name: [{ required: true, message: t('tenants.nameRequired') }],
+}
+const renameRules: Record<string, Rule[]> = {
+  name: [{ required: true, message: t('tenants.nameRequired') }],
+}
+
+function isDefaultTenant(record: Tenant): boolean {
+  return record.id === DEFAULT_TENANT
+}
+function canDelete(record: Tenant): boolean {
+  return !isDefaultTenant(record)
+}
+function deleteBlockReason(record: Tenant): string {
+  return isDefaultTenant(record) ? t('tenants.defaultLocked') : ''
+}
+
+async function load() {
+  loading.value = true
+  try {
+    const page = await tenantsApi.list({ page: 1, page_size: 100 })
+    rows.value = page.items
+  } finally {
+    loading.value = false
+  }
+}
+
+function openCreate() {
+  createForm.id = ''
+  createForm.name = ''
+  createOpen.value = true
+}
+
+async function onCreate() {
+  try {
+    await createFormRef.value?.validate()
+  } catch {
+    return
+  }
+  saving.value = true
+  try {
+    await tenantsApi.create({ name: createForm.name, ...(createForm.id ? { id: createForm.id } : {}) })
+    message.success(t('tenants.created'))
+    createOpen.value = false
+    await load()
+  } catch {
+    // 400（name 空 / id 非法）/ 409（id 重复）已由响应拦截器提示；保留弹窗让用户修改
+  } finally {
+    saving.value = false
+  }
+}
+
+function openRename(record: Tenant) {
+  renameForm.id = record.id
+  renameForm.name = record.name
+  renameOpen.value = true
+}
+
+async function onRename() {
+  try {
+    await renameFormRef.value?.validate()
+  } catch {
+    return
+  }
+  saving.value = true
+  try {
+    await tenantsApi.rename(renameForm.id, renameForm.name)
+    message.success(t('tenants.renamed'))
+    renameOpen.value = false
+    await load()
+  } catch {
+    // 400 / 404 已由响应拦截器提示；保留弹窗
+  } finally {
+    saving.value = false
+  }
+}
+
+async function onDelete(record: Tenant) {
+  // 非空租户 / default 由后端 409 拒绝，提示由响应拦截器负责
+  await tenantsApi.remove(record.id)
+  message.success(t('tenants.deleted'))
+  await load()
+}
+
+onMounted(load)
+</script>
+
+<style scoped>
+.hint {
+  margin-bottom: 16px;
+}
+
+.danger {
+  color: var(--app-error);
+}
+
+.is-disabled {
+  color: var(--app-text-tertiary);
+  cursor: not-allowed;
+}
+</style>
