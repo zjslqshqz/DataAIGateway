@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-15 · 对应 `main`（`cd43c97`：PR #1–#12 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-15 · 对应 `main`（`d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -181,7 +181,7 @@ config/   默认配置 default.yaml
 ### 5.1 制品
 
 - **单镜像、多架构**（`linux/amd64` + `linux/arm64`，多架构 manifest，`docker pull` 自动选择）：
-  `docker.cnb.cool/scduan/dataaigateway/app:{latest,<commit>}`
+  `docker.cnb.cool/scduan/dataaigateway/app:{latest,<tag>}`（2026-10-15 起由**推 Tag** 触发发布，见 §5.3）
 - 镜像内含：后端二进制 + 前端静态资源 + nginx（容器内反代 `/api`→3000、`/mcp`→3001）+ 默认配置。
 
 ### 5.2 部署方式
@@ -199,20 +199,25 @@ docker compose up -d          # 界面 http://<host>:8080
 | 事件 | 作业 | 内容 |
 |---|---|---|
 | PR | `backend-ci` | `cargo fmt --check` → `clippy -D warnings` → `test --workspace`；**stage `container-tests`（2026-10-15 修复+收窄）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注） |
-| PR | `e2e-ci` **（M4-C4 新增）** | `node:20-bookworm` + `services: [docker]`：起 PG → 构建并起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e:install` + `pnpm e2e`（Playwright 12 spec；`CI=1` ⇒ workers=1 串行） |
+| PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | 作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright 13 spec；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
 | PR | `frontend-ci` | `pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
-| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**2026-10-15 加 `ifModify`**：仅 `deploy/**`、`**/Dockerfile*`、`docker-compose*.yml`、`.dockerignore` 变化时触发，纯源码 PR 跳过（省 ~320s） |
+| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`**：仅 `deploy/**`、`**/Dockerfile*`、`docker-compose*.yml`、`.dockerignore` 变化时触发，纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
 | tag push | `release-amd64`（原生 amd64 节点） | 构建推送 `<tag>-amd64` → `cnb:resolve`（**2026-10-15 起不再重跑 fmt/clippy/test**：已由 PR `backend-ci` 合并前把关，且本仓禁止直推 `main`） |
 | tag push | `release-arm64`（原生 arm64 节点） | 构建推送 `<tag>-arm64` → `cnb:resolve` |
 | tag push | `release-manifest` | `cnb:await` 两架构完成后 `buildx imagetools create` 合成多架构 manifest：`<tag>` 与 `:latest` |
 
-构建缓存：buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）+ Dockerfile 依赖层拆分（第三方依赖编译层可复用）。
+构建缓存：**跨节点 `docker:cache` 镜像**（`deploy/ci/backend-cache.Dockerfile` → `BACKEND_CACHE_IMAGE`；`deploy/ci/e2e-cache.Dockerfile` → `E2E_CACHE_IMAGE`；版本键 = 对应 Dockerfile + `backend/Cargo.lock` / `frontend/pnpm-lock.yaml`，**源码改动不重建**）+ 节点本地卷（`/workspace/backend/target`、`/workspace/frontend/node_modules`，copy-on-write；冷节点由 `hydrate` 从镜像回填）+ tag 发布的 buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）。
 
 > **变更（2026-10-15）：main 发布改为「仅 Tag 触发」**。删除 `main.push`，新增顶层 `"*".tag_push`
 > （匹配任意 Tag）：**推送 Tag 才**构建/发布多架构镜像，镜像 tag 用 **Tag 名**（`tag_push` 事件下
 > `CNB_BRANCH` 即 Tag 名），并同时更新 `:latest`。**main 普通 push 不再构建/发布**；PR 门禁
 > （`backend-ci` / `frontend-ci` / `image-build-ci` / `e2e-ci`）不变。发布方式：
 > `git tag v1.0.0 && git push origin v1.0.0`。
+
+> **CI 缓存优化（2026-10-15，PR #22 / #29）**：
+> - **t7 `backend-ci`（#22）**：新增 `docker:cache` 镜像 `deploy/ci/backend-cache.Dockerfile`（固化 Rust 1.94 + 原生依赖 + Cargo registry + 预热 target），`fmt`/`clippy`/`test`/`container-tests` 均在该镜像内跑；冷节点由 `hydrate` 回填 target。稳态 `backend cache image` **1.3s（命中）**，`backend-ci` 由 5m34s 降至 ~1m。
+> - **t13 `e2e-ci`（#29）**：新增 `deploy/ci/e2e-cache.Dockerfile`（node20 + Rust 1.94 + Chromium/系统依赖 + node_modules + 预热 target）；删 `toolchain` 段，CI 内不再 apt/rustup/`pnpm install`/`e2e:install`。实测 `e2e-ci` **5m56s → 2m53s**（`e2e` stage 4m55s → 1m54s；`e2e cache image` 42.1s 复用、首建 4m28s）。
+> - **坑（#29 首轮两处失败，已修）**：① PR 上下文的 `CNB_TOKEN` 对制品库**无 push 权限** → `image-build-ci` 不能用 `--cache-to type=registry`；② 缓存镜像内 `node_modules` 经 `hydrate` 到作业卷后**不要再 `pnpm install`**——重装会丢平台相关的 optional 原生包（如 `@rolldown/binding-linux-x64-gnu`），Vite 起不来、e2e 挂。
 
 > **M4-C4 变更（2026-10-15）**：PR 门禁新增 `backend-ci` 的 `container-tests` stage 与独立作业 `e2e-ci`（此前容器用例与 e2e **从不随 CI 执行**）；**首跑修复（`3e01805`）**：`e2e` stage 改 dash 兼容（`set -eu` + `if …; then break; fi`），`container-tests` 注入 `PLATFORM_TESTCONTAINERS_HOST=127.0.0.1`（配 `tests/support/mod.rs::host_override`，`7ff2296`）。⚠️ **CI 首跑仍未验证**（本沙箱无法执行 CNB 流水线）；兜底假设见 `.cnb.yml` 注释：① DinD 下作业容器经 `localhost:5432` 可达 PG（若为远程 `DOCKER_HOST` 需改指向 daemon 主机）；② CNB DinD 放行 testcontainers 随机端口（否则 `container-tests` 需移出门禁）。**首个触发这两项门禁的是 PR #17**（2026-10-15）：`container-tests` 因随机宿主端口不可达报 `PoolTimedOut`，已修复，见下。
 
@@ -239,11 +244,11 @@ docker compose up -d          # 界面 http://<host>:8080
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
 | resources / prompts（§12） | ✅ 单测 + **真实传输集成测试**（`platform-gateway/tests/mcp_resources_http.rs`：真起 `serve_http` + SSE + JWT + 真 SQLite，裸 TCP 打 5 个方法）；另起真实服务验证 REST 4 端点与 MCP 5 方法（含 `read` 返回 `{"schemas":["main"]}`、`get` 渲染真实列清单、被限缩的 viewer 渲染他源数据得 403） |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
-| 前端 e2e（Playwright，12 spec） | ✅ **22 passed / 2 skipped / 0 failed**（2026-10-15；2 处 skip 为预期：`03-encryption` 直连 PG 需 `E2E_DB_CHECK`、`10` 无可用提示词） |
+| 前端 e2e（Playwright，13 spec / 26 用例） | ✅ **24 passed / 2 skipped / 0 failed**（2026-10-15 本地真机 + CI `e2e-ci`；2 处 skip 为预期：`03-encryption` 直连 PG 需 `E2E_DB_CHECK`、`10` 无可用提示词） |
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
 | 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
-| CI | ✅ PR **四条**作业：`backend-ci`（含 stage `container-tests`）/ `frontend-ci` / `image-build-ci`（`ifModify`）/ `e2e-ci`；main 发布三条流水线。**PR #17 首跑**：`container-tests` 曾因端口白名单报 `PoolTimedOut`，**已修复（见 §5.3），修复后首跑待验证** |
+| CI | ✅ PR **四条**作业（`backend-ci` 含 stage `container-tests` / `frontend-ci` / `image-build-ci`（`ifModify`）/ `e2e-ci`），**均已缓存化**；**发布改为 tag 触发**（3 条流水线）。首跑验证：**#18**（`container-tests` 转绿）、**#22**（后端缓存）、**#29**（e2e 缓存，全绿：backend 1m0s / frontend 1m17s / image-build 5m48s / e2e 2m53s） |
 
 ---
 
@@ -256,7 +261,7 @@ docker compose up -d          # 界面 http://<host>:8080
    用户管理**后端 API（t11，2026-10-15）与前端 `/users` 页（t5）均已实现**：`platform-admin` 新增 `handlers/users.rs` 与 4 条 `/api/v1/users*` 路由；存储层 `UserRepo` 增加改角色 / 删除（事务化，含防自删与防最后一个 admin 降级/删除）。规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `tests/support::host_of` 解析）。`testcontainers` 0.27.3 **不支持** `TESTCONTAINERS_HOST_OVERRIDE`，改用自定义 `PLATFORM_TESTCONTAINERS_HOST`（`tests/support/mod.rs::host_override`；CI `container-tests` 已注入 `127.0.0.1`）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；**CI 已接入（M4-C4，2026-10-15）**：PR `backend-ci` 的 `container-tests` stage（见 §5.3）。**首跑 PR #17 暴露端口白名单问题（`PoolTimedOut`），已修复**：容器固定映射到互不相同的白名单端口 5432/8080/3001、Vault 改容器内 healthcheck；**PR #18 首跑转绿**。
 6. **审计日志保留/归档（B3，2026-10-15）：存储层 + 配置 + 服务端装配均已落盘**。已实现：配置 `audit.{enabled, retention_days, cleanup_interval_secs, archive_dir}`（`config/default.yaml` + `platform-core::AuditConfig`，默认 `true / 0 / 3600 / ""` ⇒ **缺省行为与旧版一致、永久保留**）；`platform-storage` 新增 `retention.rs`（`retention_cutoff` / `purge_once` / `run_retention_loop`）与 `archive.rs`（删除前导出 CSV，列序见 `interfaces.md §17.2`），`AuditRepo::{fetch_older_than, delete_ids}`（批量 1000、先归档后删除、写盘失败则该批不删）；契约见 `interfaces.md §17`。**运行时装配（t18，2026-10-15）**：`platform-server/src/main.rs:110` 启动时 `tokio::spawn(run_retention_loop(hot.clone(), storage.audit()))`；循环每 tick 读取热配置并自门控（`audit.enabled && retention_days > 0 && cleanup_interval_secs > 0`），缺省 `retention_days = 0` ⇒ 空转、永久保留（与旧版一致）。本批已 `cargo fmt/clippy/test` 验证通过。**CLI `audit purge`（`--older-than-days N [--archive-dir DIR] [--dry-run]`，`0` 拒参）与指标 `platform_audit_purged_total` 已实现（2026-10-15）**，契约见 `interfaces.md §17.5`。遗留：**多租户管理 UI（B4）已实现（2026-10-15）**——后端 `/api/v1/tenants*`（`interfaces.md §5.4`，仅 `default` 租户 admin）+ 前端 `/tenants` 页。
-7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（12 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**；**CI 门禁已接入（M4-C4，2026-10-15）**：PR 作业 `e2e-ci`（见 §5.3）；**PR #17 上首跑通过（4m53s）**。
+7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（13 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**；**CI 门禁已接入（M4-C4，2026-10-15）**：PR 作业 `e2e-ci`（见 §5.3）；**PR #17 上首跑通过（4m53s）**。
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
