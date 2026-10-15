@@ -22,7 +22,8 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   await expect(snippet).toContainText('mcpServers')
   await expect(snippet).toContainText('/mcp')
 
-  // 切到 stdio 变体
-  await page.getByRole('radio', { name: 'stdio' }).click()
+  // 切到 stdio 变体：antd 的 radio-button 原生 input 被 CSS 置为 width/height:0 且
+  // pointer-events:none（见 ant-design-vue radio/style），不可点击，需点击可见的 wrapper。
+  await page.locator('.ant-radio-button-wrapper', { hasText: 'stdio' }).click()
   await expect(snippet).toContainText('command')
 })

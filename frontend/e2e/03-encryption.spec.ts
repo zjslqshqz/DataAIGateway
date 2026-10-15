@@ -56,8 +56,9 @@ test('创建后响应不含明文密码，且 has_password=true', async ({ reque
   })
 })
 
-test.skip(!process.env.E2E_DB_CHECK, '需要直连 PG 断言 credential_enc（设置 E2E_DB_CHECK=1）')
 test('直连 PG：credential_enc 为密文、不含明文', async () => {
   // 该断言需要 PG 客户端；由 CI/真机脚本在设置 E2E_DB_CHECK 后执行（见 optimization-plan §4.2-2）。
+  // 注意：条件 skip 必须放在用例体内，放在文件级会连带跳过整个文件（含上面的非 DB 用例）。
+  test.skip(!process.env.E2E_DB_CHECK, '需要直连 PG 断言 credential_enc（设置 E2E_DB_CHECK=1）')
   expect(process.env.E2E_DB_CHECK).toBe('1')
 })

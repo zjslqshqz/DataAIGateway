@@ -14,12 +14,10 @@ test('execute_query 输入 DROP TABLE → 被拒且提示明确', async ({ page 
   test.skip((await execTools.count()) === 0, '没有 execute_query 工具（需先注册数据源）')
   await execTools.first().click()
 
-  // 填入一条写语句（SQL 参数通常名为 sql）
-  const sqlInput = page
-    .locator('textarea, input')
-    .filter({ hasNot: page.locator('[type="password"]') })
-    .first()
-  await sqlInput.fill('DROP TABLE customers')
+  // 填入一条写语句（SQL 参数通常名为 sql）。
+  // 精确定位到 SQL 输入框：antd Select 的搜索框是 readonly 的 input[type=search]，
+  // 用「页面第一个 textarea/input」会误命中它而无法 fill。
+  await page.getByTestId('sql-input').fill('DROP TABLE customers')
 
   await page.getByTestId('mcp-invoke').click()
 
