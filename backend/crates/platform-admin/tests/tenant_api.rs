@@ -6,8 +6,9 @@
 //! when `TEST_DATABASE_URL` / `DATABASE_URL` is unset — matching `audit_sink.rs`.
 //!
 //! Covers: the empty-tenant CRUD round trip, duplicate/invalid `id` → 400/409,
-//! deleting the `default` tenant or an occupied tenant → 409, an admin of any
-//! tenant → 200, and a non-admin → 403 (v1 is pure admin-only, §5.4).
+//! deleting the `default` tenant or an occupied tenant → 409, a non-default
+//! tenant's admin → 403 (the platform-operator guard, §5.4), and a viewer
+//! (no `settings:manage`) → 403.
 
 mod support;
 
@@ -217,13 +218,15 @@ async fn occupied_tenant_cannot_be_deleted() {
 }
 
 #[tokio::test]
-async fn admin_of_another_tenant_is_200() {
+async fn admin_of_another_tenant_is_403() {
     let Some(pool) = live_pool().await else {
         return;
     };
     let harness = build_state(pool, GrantStore::new());
-    // A valid admin token for a tenant other than the platform default: v1 is
-    // pure admin-only, so this is allowed (§5.4).
+    // A valid admin token for a tenant other than the platform default. The
+    // platform-operator guard rejects it with 403 (§5.4). This branch is
+    // theoretical today (`auth/login` only resolves users from the default
+    // tenant) but is exactly what a future multi-tenant login must hit.
     let outsider = harness
         .auth
         .issue_token("outsider", "another-tenant", Role::Admin, Vec::new())
@@ -237,7 +240,8 @@ async fn admin_of_another_tenant_is_200() {
         None,
     )
     .await;
-    assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
+    assert_eq!(status.as_u16(), 403, "envelope: {envelope}");
+    assert_eq!(envelope["code"], 403);
 }
 
 #[tokio::test]
