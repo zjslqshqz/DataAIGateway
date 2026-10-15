@@ -26,15 +26,24 @@ async fn reads_named_key_from_kv_v2_secret() {
     let addr = format!("http://127.0.0.1:{port}");
 
     // Seed a KV v2 secret whose password lives under a non-`value` key.
-    let client = hashicorp_vault::Client::new(addr.as_str(), TOKEN).expect("vault client");
-    client
-        .call_endpoint::<serde_json::Value>(
-            HttpVerb::POST,
-            "secret/data/pg",
-            None,
-            Some(r#"{"data":{"password":"hunter2","user":"app"}}"#),
-        )
-        .expect("write kv v2 secret");
+    // `hashicorp_vault::Client` is synchronous (reqwest::blocking) and owns a
+    // runtime; constructing/dropping it inside the async test runtime panics with
+    // "Cannot drop a runtime in a context where blocking is not allowed". Keep the
+    // whole seed step on a blocking thread, mirroring `VaultResolver::resolve`.
+    let seed_addr = addr.clone();
+    tokio::task::spawn_blocking(move || {
+        let client = hashicorp_vault::Client::new(seed_addr.as_str(), TOKEN).expect("vault client");
+        client
+            .call_endpoint::<serde_json::Value>(
+                HttpVerb::POST,
+                "secret/data/pg",
+                None,
+                Some(r#"{"data":{"password":"hunter2","user":"app"}}"#),
+            )
+            .expect("write kv v2 secret");
+    })
+    .await
+    .expect("vault seed task");
 
     let resolver = VaultResolver::new(addr, TOKEN);
     let secret = resolver
