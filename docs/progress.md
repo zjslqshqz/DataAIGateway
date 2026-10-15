@@ -107,6 +107,8 @@ config/   默认配置 default.yaml
 | GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin）—— ✅ **已实现（B1，2026-10-15）**，见 `interfaces.md §5.3` |
 | PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级）—— ✅ **已实现（B1，2026-10-15）** |
 | DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删）—— ✅ **已实现（B1，2026-10-15）** |
+| GET/POST | `/api/v1/tenants` | 租户列表（分页）/ 创建（**仅 `default` 租户 admin**）—— ✅ **已实现（B4，2026-10-15）**，见 `interfaces.md §5.4` |
+| GET/PATCH/DELETE | `/api/v1/tenants/{id}` | 读取 / 改名 / 删除（**仅空租户**；`default` 禁删）—— ✅ **已实现（B4，2026-10-15）** |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
 | GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
@@ -153,6 +155,7 @@ config/   默认配置 default.yaml
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
 | `/users` | 用户管理 | 列表 / 创建 / 改角色 / 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
+| `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 删除（仅 admin；`default` 行删除禁用并给 tooltip，非空租户删除得 409 提示）—— ✅ **已实现（B4，2026-10-15）** |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
 基础设施：axios 封装（统一响应解包、401 清 token 跳登录、403 提示）、路由守卫（白名单 + 角色校验 + 刷新时拉 `userinfo`）、Pinia stores（user/datasource/mcp/app/audit）、中英文 i18n（`zh-CN`/`en-US`，可见文本全部走 `$t`）。
@@ -210,7 +213,7 @@ docker compose up -d          # 界面 http://<host>:8080
 > **CI 修复 + 去重（2026-10-15）**：
 > ① `container-tests` 修复：CNB Runner 与本地沙箱一样**只放行白名单宿主端口**，testcontainers 的随机端口不可达 → `connect to seed: PoolTimedOut`。改为把 PG/MySQL/Vault 固定映射到**互不相同**的白名单端口（`PLATFORM_TESTCONTAINERS_{PG,MYSQL,VAULT}_PORT` = 5432/8080/3001，经 `tests/support::with_optional_port` 施加；未设则退回随机端口，本地照常）；Vault 就绪探针改为**容器内** healthcheck（原 `GET <get_host()>/sys/health` 在 DinD 打 172.x → `StartupTimeout`）。本沙箱实测：修前 2×`PoolTimedOut`，修后 **5/5 通过**。
 > ② 去重：`container-tests` 收窄为只跑 `platform-datasource` 的 3 个容器测试二进制（不再 `--workspace -- --ignored` 空跑其余）；`image-build-ci` 加 `ifModify`；`release-amd64` 删掉与 PR 重复的 `toolchain`/`native-deps`/`fmt`/`clippy`/`test` 及相关 volumes/env。
-> ⚠️ 残留：Runner 侧白名单目前仅由 `e2e-ci` 证实放行 **5432**；若 8080/3001 未放行，容器用例仍会挂——改 `.cnb.yml` 里那 3 个 env 值即可（已注释）。**修复后尚未经 CNB 首跑验证**。
+> ✅ **PR #18 首跑验证通过（2026-10-15）**：`backend-ci` success（4m32s，`container-tests` 转绿）、`frontend-ci`/`e2e-ci` success、`image-build-ci` skipped（`ifModify` 生效）。Runner 白名单确认放行 5432 / 8080 / 3001。
 
 > **变更（2026-10-14）**：main 流水线**不再构建/发布 dev 镜像**（原 `release-amd64` 内有一个
 > `build dev image and push :dev` 阶段，已移除，`deploy/Dockerfile.dev` 本身保留）。
@@ -224,7 +227,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **280 passed / 0 failed / 5 ignored**（2026-10-15 本批实测；gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
+| `cargo test --workspace` | ✅ **288 passed / 0 failed / 5 ignored**（2026-10-15 本批实测；gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例在未设 `DATABASE_URL`/`TEST_DATABASE_URL` 时自动跳过） |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
@@ -240,19 +243,19 @@ docker compose up -d          # 界面 http://<host>:8080
 
 ## 7. 已知限制与未完成
 
-1. **MCP 协议版本**：`rust-mcp-sdk` 2.0 实测仅支持草稿协议 `2026-07-28`（握手为 **`server/discover`**，没有 `initialize`），会拒绝已发布版本（2024-11-05 / 2025-06-18 等）。**因此使用 2025-06-18 的主流 MCP 客户端目前无法连接**。已确认不兼容旧版；如需兼容需换 SDK 或自研 JSON-RPC 端点。详见 `docs/interfaces.md §6.1`。
+1. **MCP 协议版本**：`rust-mcp-sdk` 2.0 只支持 `2026-07-28`（握手 **`server/discover`**，无 `initialize`），会拒绝其它版本（`2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25`）。**口径订正（2026-10-15）**：`2026-07-28` 是 MCP **当前稳定规范**（第 5 版，无状态），**上一稳定版是 `2025-11-25`**——旧文档称其为「草稿协议」、称「主流客户端用 2025-06-18」**均过时**。**决策：维持 A**（不降级/不协商）；可选升级路径 = 官方 `rmcp`（自动协商、兼容旧版），作为**触发式后备**。详见 `docs/f1-protocol-options.md` 与 `docs/interfaces.md §6.1`。
 2. ~~**外部 MCP 目标无前端页面**~~：✅ 已完成（2026-10-15）。`/mcp-external` 页面已上线，支持列表/新增/删除。
 3. ~~**inline 明文凭证**~~：✅ 已完成（2026-10-15）。`PLATFORM_ALLOW_INLINE_CREDENTIALS` 环境变量控制开关（默认关闭）；DTO 层 `validate_credential_ref(allow_inline)` 参数化；`CompositeResolver` 用配置构建；CLI 同步支持。
 4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
    用户管理**后端 API（t11，2026-10-15）与前端 `/users` 页（t5）均已实现**：`platform-admin` 新增 `handlers/users.rs` 与 4 条 `/api/v1/users*` 路由；存储层 `UserRepo` 增加改角色 / 删除（事务化，含防自删与防最后一个 admin 降级/删除）。规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
-5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `tests/support::host_of` 解析）。`testcontainers` 0.27.3 **不支持** `TESTCONTAINERS_HOST_OVERRIDE`，改用自定义 `PLATFORM_TESTCONTAINERS_HOST`（`tests/support/mod.rs::host_override`；CI `container-tests` 已注入 `127.0.0.1`）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；**CI 已接入（M4-C4，2026-10-15）**：PR `backend-ci` 的 `container-tests` stage（见 §5.3）。**首跑 PR #17 暴露端口白名单问题（`PoolTimedOut`），已修复**：容器固定映射到互不相同的白名单端口 5432/8080/3001、Vault 改容器内 healthcheck；**修复后首跑待验证**。
-6. **审计日志保留/归档（B3，2026-10-15）：存储层 + 配置 + 服务端装配均已落盘**。已实现：配置 `audit.{enabled, retention_days, cleanup_interval_secs, archive_dir}`（`config/default.yaml` + `platform-core::AuditConfig`，默认 `true / 0 / 3600 / ""` ⇒ **缺省行为与旧版一致、永久保留**）；`platform-storage` 新增 `retention.rs`（`retention_cutoff` / `purge_once` / `run_retention_loop`）与 `archive.rs`（删除前导出 CSV，列序见 `interfaces.md §17.2`），`AuditRepo::{fetch_older_than, delete_ids}`（批量 1000、先归档后删除、写盘失败则该批不删）；契约见 `interfaces.md §17`。**运行时装配（t18，2026-10-15）**：`platform-server/src/main.rs:110` 启动时 `tokio::spawn(run_retention_loop(hot.clone(), storage.audit()))`；循环每 tick 读取热配置并自门控（`audit.enabled && retention_days > 0 && cleanup_interval_secs > 0`），缺省 `retention_days = 0` ⇒ 空转、永久保留（与旧版一致）。本批已 `cargo fmt/clippy/test` 验证通过。**CLI `audit purge`（`--older-than-days N [--archive-dir DIR] [--dry-run]`，`0` 拒参）与指标 `platform_audit_purged_total` 已实现（2026-10-15）**，契约见 `interfaces.md §17.5`。遗留：**无多租户管理 UI**（租户由启动引导 + CLI 创建）。
+5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `tests/support::host_of` 解析）。`testcontainers` 0.27.3 **不支持** `TESTCONTAINERS_HOST_OVERRIDE`，改用自定义 `PLATFORM_TESTCONTAINERS_HOST`（`tests/support/mod.rs::host_override`；CI `container-tests` 已注入 `127.0.0.1`）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；**CI 已接入（M4-C4，2026-10-15）**：PR `backend-ci` 的 `container-tests` stage（见 §5.3）。**首跑 PR #17 暴露端口白名单问题（`PoolTimedOut`），已修复**：容器固定映射到互不相同的白名单端口 5432/8080/3001、Vault 改容器内 healthcheck；**PR #18 首跑转绿**。
+6. **审计日志保留/归档（B3，2026-10-15）：存储层 + 配置 + 服务端装配均已落盘**。已实现：配置 `audit.{enabled, retention_days, cleanup_interval_secs, archive_dir}`（`config/default.yaml` + `platform-core::AuditConfig`，默认 `true / 0 / 3600 / ""` ⇒ **缺省行为与旧版一致、永久保留**）；`platform-storage` 新增 `retention.rs`（`retention_cutoff` / `purge_once` / `run_retention_loop`）与 `archive.rs`（删除前导出 CSV，列序见 `interfaces.md §17.2`），`AuditRepo::{fetch_older_than, delete_ids}`（批量 1000、先归档后删除、写盘失败则该批不删）；契约见 `interfaces.md §17`。**运行时装配（t18，2026-10-15）**：`platform-server/src/main.rs:110` 启动时 `tokio::spawn(run_retention_loop(hot.clone(), storage.audit()))`；循环每 tick 读取热配置并自门控（`audit.enabled && retention_days > 0 && cleanup_interval_secs > 0`），缺省 `retention_days = 0` ⇒ 空转、永久保留（与旧版一致）。本批已 `cargo fmt/clippy/test` 验证通过。**CLI `audit purge`（`--older-than-days N [--archive-dir DIR] [--dry-run]`，`0` 拒参）与指标 `platform_audit_purged_total` 已实现（2026-10-15）**，契约见 `interfaces.md §17.5`。遗留：**多租户管理 UI（B4）已实现（2026-10-15）**——后端 `/api/v1/tenants*`（`interfaces.md §5.4`，仅 `default` 租户 admin）+ 前端 `/tenants` 页。
 7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（12 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**；**CI 门禁已接入（M4-C4，2026-10-15）**：PR 作业 `e2e-ci`（见 §5.3）；**PR #17 上首跑通过（4m53s）**。
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
 9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需 `TEST_DATABASE_URL`/`DATABASE_URL`，未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
-10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，修复后首跑待验证**。
+10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，PR #18 首跑转绿**。
 
 ---
 

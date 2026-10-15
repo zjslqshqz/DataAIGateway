@@ -45,11 +45,12 @@
 **验收**：仅读 progress.md 即可完整还原凭证模型与启动前置条件，无需翻代码。
 
 ### F — 决策项（P0，阻塞排期）
-- **F1 MCP 协议兼容**（progress §7.1）：`rust-mcp-sdk` 2.0 仅支持草稿协议 `2026-07-28`（握手 `server/discover`），主流的 2025-06-18 客户端（Claude / Cursor）会被 `400 -32022` 拒绝。D4 已决定不兼容，但这是**对外可用性风险**，需明确取舍：
-  - **A. 维持现状**：只服务自研 Agent —— 零成本，受众受限。
-  - **B. 换 SDK / 版本**：换用支持 2025-06-18 的实现 —— 工作量中等，需重验传输层。
-  - **C. 自研兼容薄层**：在 3001 前加 JSON-RPC 协议适配 —— 成本最高，可控性最好。
-  - **决策前不排期。**
+- **F1 MCP 协议兼容**（progress §7.1 / `docs/f1-protocol-options.md`）：`2026-07-28` 是 MCP **当前稳定规范**，`rust-mcp-sdk` 2.0 只支持它；更早版本（`2025-11-25` / `2025-06-18` 等）会被 `400 -32022` 拒绝。**简报结论（2026-10-15）**：维持 **A** + 两条零成本收尾；**B2**（迁移官方 `rmcp`，自动协商）为**触发式后备**；C 不排期。原选项：
+  - **A. 维持现状**：只服务自研 Agent / 可探测新协议的客户端 —— 零成本。（✅ 简报采纳）
+  - **B1. 降到 `rust-mcp-sdk` 1.x（`2025-11-25`）** —— ⛔ 不推荐（把项目钉在上一代）。
+  - **B2. 迁移官方 `rmcp`（自动协商，兼容旧版）** —— 🎯 出现真实外部客户端需求就做（含 MSRV/CI 连带 + 传输重验）。
+  - **C. 自研兼容薄层** —— ❌ 不排期。
+  - **待上级最终认可简报后收口。**
 
 ### A — 凭证体系收尾（P1）
 - **A1** 实现 `PLATFORM_MASTER_KEY_FILE`（interfaces §9.1 优先级：`KEY`（非空）→ `FILE`）。
@@ -65,7 +66,7 @@
 - **B2**（P1）`daily_quota` 每日配额：按 `(tenant, datasource, tool)` 的按日计数器 + 跨天重置，超限返回规范错误码（optimization-plan §2.1）。
   Owner：`platform-core`（策略模型）→ `platform-storage`（迁移/仓储）→ `platform-gateway`（判定），**串行**。
 - **B3**（P2）审计日志保留/归档策略：可配置保留天数 + 定时清理 / 导出归档（progress §7.6）。✅ **已落地（2026-10-15，含 t18 装配）**：`platform-storage/src/{retention,archive}.rs` + `platform-core::AuditConfig` + `config/default.yaml` 的 `audit.*` 已实现；`platform-server/src/main.rs:110` 启动时 `tokio::spawn(run_retention_loop(...))`，循环自门控（缺省 `retention_days = 0` ⇒ 不清理）。契约见 `interfaces.md §17`。本批已 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 验证通过。
-- **B4**（P2）多租户管理 UI：租户 CRUD（现由启动引导 + CLI 创建），优先级最低。
+- **B4**（P2）多租户管理 UI：租户 CRUD（现由启动引导 + CLI 创建），优先级最低。✅ **已完成（2026-10-15）**：后端 `/api/v1/tenants*`（`interfaces.md §5.4`，仅 `default` 租户 admin）+ 前端 `/tenants` 页。
 
 ### C — 测试纵深（P1）
 - **C1** SQL 预检端点 HTTP 回归脚手架：为 `platform-admin` 建最小 HTTP 测试器，补「数据源不存在→404」「无 `tool:call`→403」两条（progress §7.9）。
@@ -114,7 +115,7 @@ B3 / B4   低优先，最后
 
 ## 5. 需用户决策 / 待确认
 
-1. **F1 协议兼容**走 A（维持）/ B（换 SDK）/ C（自研适配）？—— 决定是否/何时排期，以及对外兼容性叙事。
+1. ~~**F1 协议兼容**走 A（维持）/ B（换 SDK）/ C（自研适配）？~~ → 📄 已出简报 `docs/f1-protocol-options.md`：建议**维持 A**（`rmcp` 迁移作触发式后备）；**待你最终认可**后收口。
 2. **B4 多租户管理 UI** 是否本阶段做（还是继续引导 + CLI）？
 3. ~~**C4 e2e** 是否纳入 CI 门禁（还是仅本地 / 真机手动跑）？~~ → ✅ **已采纳（2026-10-15）**：PR 门禁新增 `e2e-ci` 与 `container-tests`；PR #17 首跑 `e2e-ci` 通过，`container-tests` 端口问题已修复。
 4. **D1–D3 文档修正**是否立即执行（我建议立即，成本极低且当前 progress.md 有实质遗漏）。
