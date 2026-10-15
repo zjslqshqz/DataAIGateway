@@ -141,6 +141,9 @@ main:
       docker:
         image: rust:1.94-slim
       stages:
+        # 注：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会
+        # "unauthorized: action: push" 失败，故 PR 版维持普通 build；层缓存留给
+        # main/tag 的 release 作业（CNB_TOKEN 登录后 push）。
         - name: build all-in-one image
           script: docker build -f deploy/Dockerfile.allinone -t local/dataaigateway-app:ci .
 
@@ -155,13 +158,16 @@ main:
       docker:
         image: node:20-bookworm
         volumes:
-          # 复用 backend-ci 的编译缓存，避免每次全新编译后端
+          # 只缓存后端 target（节点本地复用；冷节点由 hydrate 回填）。
+          # 不再缓存 node_modules：pnpm 的硬链接/symlink 结构跨层拷贝会丢可选原生依赖。
           - /workspace/backend/target:copy-on-write
       env:
         # config 加载要求非空 JWT secret（fail-fast）；CI 用占位值
         PLATFORM_JWT_SECRET: e2e-only-not-a-real-secret
         # 主密钥：合法占位（base64 32B，仅测试）
         PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+        # 与缓存镜像（deploy/ci/e2e-cache.Dockerfile）保持一致，保证后端产物指纹命中
+        CARGO_INCREMENTAL: "0"
         # 启动引导管理员（default 租户），与 e2e 默认账号一致
         PLATFORM_BOOTSTRAP_ADMIN_USERNAME: admin
         PLATFORM_BOOTSTRAP_ADMIN_PASSWORD: admin123
@@ -174,14 +180,40 @@ main:
         # 04/05/10/11 依赖「02 已注册的数据源」，并行会因时序 skip（见 frontend/e2e/README）。
         CI: "1"
       stages:
-        # node:20-bookworm 自带 apt；补 Rust 1.94 与原生构建依赖
-        - name: toolchain
+        # 跨节点缓存镜像：把 Rust 工具链 + 原生/浏览器系统依赖 + node_modules + Chromium
+        # + 预热后端 target 固化；versionBy 只含两把锁 ⇒ 源码变更不触发重建。
+        - name: e2e cache image
+          type: docker:cache
+          options:
+            dockerfile: deploy/ci/e2e-cache.Dockerfile
+            by:
+              - backend
+              - frontend
+            versionBy:
+              - backend/Cargo.lock
+              - frontend/pnpm-lock.yaml
+            sync: true
+          exports:
+            name: E2E_CACHE_IMAGE
+        # 冷节点回填：把镜像内预热的 node_modules / target 拷进作业的 copy-on-write 卷；
+        # 热节点卷非空则跳过（避免每次拷 GB 级数据）。
+        - name: hydrate
+          image: $E2E_CACHE_IMAGE
           script: |
-            apt-get update && apt-get install -y --no-install-recommends \
-              build-essential pkg-config libssl-dev cmake perl curl ca-certificates
-            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.94
-        # 关键：PG/后端与 e2e 必须在同一 stage 内——后台进程不跨 stage 存活
+            # node_modules：无条件从镜像回填（与镜像同 lockfile，含各平台原生可选依赖，
+            #   如 rolldown 的 binding-*.node）。**不要再 `pnpm install`**——重装会触发
+            #   optionalDependencies 的已知 bug（npm/cli#4828），丢掉原生 binding 导致 vite 起不来。
+            mkdir -p /workspace/frontend/node_modules
+            cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
+            # 后端 target：仅冷节点回填（体积大）。
+            if [ -z "$(ls -A /workspace/backend/target 2>/dev/null)" ]; then
+              mkdir -p /workspace/backend/target
+              cp -a /cache-target/. /workspace/backend/target/
+            fi
+        # 关键：PG/后端与 e2e 必须在同一 stage 内——后台进程不跨 stage 存活。
+        # 工具链 / Chromium / 依赖均来自缓存镜像（不再 apt / rustup / install）。
         - name: e2e
+          image: $E2E_CACHE_IMAGE
           script: |
             set -eu
 
@@ -197,7 +229,6 @@ main:
             docker exec e2e-pg pg_isready -U postgres
 
             # 2) 后端（config/default.yaml 的 database.url 即 localhost:5432/platform）
-            . "$HOME/.cargo/env"
             cd backend
             cargo build -p platform-server -p platform-cli
             ./target/debug/platform-server -f ../config/default.yaml > /tmp/platform-server.log 2>&1 &
@@ -212,13 +243,11 @@ main:
               --database-url "postgres://postgres:postgres@127.0.0.1:5432/platform" \
               --tenant default --username viewer --password viewer123 --role viewer
 
-            # 4) 前端依赖 + Chromium（含系统依赖）
+            # 4) 前端：node_modules / Chromium 均随镜像 hydrate（不做 install，见 hydrate 说明）
             cd ../frontend
-            corepack enable
-            pnpm install --frozen-lockfile
-            pnpm e2e:install
-
-            # 5) 全量 e2e
+            ls node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@*/node_modules/@rolldown/binding-linux-x64-gnu/*.node >/dev/null 2>&1 \
+              && echo "rolldown native binding OK" \
+              || echo "WARN: rolldown native binding missing"
             pnpm e2e
 
 # 推送 Tag 时构建并发布镜像（main 分支普通 push 不再触发）。
