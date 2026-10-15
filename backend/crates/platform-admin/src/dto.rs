@@ -119,6 +119,44 @@ impl UserDto {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Tenants (interfaces v2 §5.4)
+// ---------------------------------------------------------------------------
+
+/// `GET /api/v1/tenants?page=&page_size=`.
+#[derive(Debug, Deserialize)]
+pub struct TenantListQuery {
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub page_size: Option<u32>,
+}
+
+/// `POST /api/v1/tenants` body. `id` is optional; a UUID is generated when
+/// omitted.
+#[derive(Debug, Deserialize)]
+pub struct CreateTenantRequest {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+}
+
+/// `PATCH /api/v1/tenants/{id}` body.
+#[derive(Debug, Deserialize)]
+pub struct UpdateTenantRequest {
+    pub name: String,
+}
+
+/// Tenant ids appear in URLs and are stored verbatim, so keep them to a
+/// conservative set that never needs escaping (`docs/interfaces.md` §5.4).
+pub fn is_valid_tenant_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// Parse a `role` string against the `admin|operator|viewer` word list (§5.3),
 /// reporting an unknown value as `400`.
 pub fn parse_role(raw: &str) -> Result<Role, ApiError> {

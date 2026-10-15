@@ -14,8 +14,8 @@ use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegist
 use platform_gateway::McpRouter;
 use platform_mcp_server::McpCatalog;
 use platform_storage::{
-    AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo, ToolPolicyRepo,
-    UserRepo,
+    AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo, TenantRepo,
+    ToolPolicyRepo, UserRepo,
 };
 
 use crate::response::ApiError;
@@ -29,6 +29,8 @@ pub struct AdminState {
     pub settings: SettingsRepo,
     pub external: ExternalTargetRepo,
     pub users: UserRepo,
+    /// Platform-level tenant CRUD (`docs/interfaces.md` §5.4).
+    pub tenants: TenantRepo,
     pub auth: AuthService,
     /// Tool listing / dispatch for `/api/v1/mcp/tools*` (BE-07).
     pub mcp: Arc<McpRouter>,
@@ -67,6 +69,7 @@ impl AdminState {
         settings: SettingsRepo,
         external: ExternalTargetRepo,
         users: UserRepo,
+        tenants: TenantRepo,
         auth: AuthService,
         mcp: Arc<McpRouter>,
         catalog: McpCatalog,
@@ -87,6 +90,7 @@ impl AdminState {
             settings,
             external,
             users,
+            tenants,
             auth,
             mcp,
             catalog,
