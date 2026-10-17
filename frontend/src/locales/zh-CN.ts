@@ -45,6 +45,8 @@ export default {
     title: '登录',
     username: '用户名',
     password: '密码',
+    tenant: '租户',
+    tenantPlaceholder: '租户 ID（缺省 default）',
     submit: '登录',
     usernameRequired: '请输入用户名',
     passwordRequired: '请输入密码',

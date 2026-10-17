@@ -8,7 +8,7 @@
 //! Covers: the empty-tenant CRUD round trip, duplicate/invalid `id` → 400/409,
 //! deleting the `default` tenant or an occupied tenant → 409, a non-default
 //! tenant's admin → 403 (the platform-operator guard, §5.4), and a viewer
-//! (no `settings:manage`) → 403.
+//! (no `tenant:manage`) → 403.
 
 mod support;
 
@@ -223,9 +223,9 @@ async fn admin_of_another_tenant_is_403() {
     };
     let harness = build_state(pool, GrantStore::new());
     // A valid admin token for a tenant other than the platform default. The
-    // platform-operator guard rejects it with 403 (§5.4). This branch is
-    // theoretical today (`auth/login` only resolves users from the default
-    // tenant) but is exactly what a future multi-tenant login must hit.
+    // platform-operator guard rejects it with 403 (§5.4). Since BE1 such a user
+    // can really log in (multi-tenant login), so this branch is reachable in
+    // production, not just in tests.
     let outsider = harness
         .auth
         .issue_token("outsider", "another-tenant", Role::Admin, Vec::new())
@@ -249,7 +249,7 @@ async fn non_admin_is_403() {
         return;
     };
     let harness = build_state(pool, GrantStore::new());
-    // Viewer lacks `settings:manage` (§11) — the rule that actually guards §5.4.
+    // Viewer lacks `tenant:manage` (§5.4 / §11.1) — the rule that actually guards §5.4.
     let viewer = token(&harness.auth, Role::Viewer);
 
     let (status, envelope) =

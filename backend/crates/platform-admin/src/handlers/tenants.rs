@@ -2,11 +2,12 @@
 //!
 //! Tenants are a **platform-scoped** resource, unlike every other admin
 //! endpoint (which is confined to the caller's tenant). Two guards apply: the
-//! usual `settings:manage` check (§11) and a default-tenant check, so one
+//! `tenant:manage` check (§5.4 / §11.1) and a default-tenant check, so one
 //! tenant's admin cannot enumerate or mutate every other tenant. The `403`
-//! branch is **theoretical today** — `auth/login` only resolves users from the
-//! default tenant, so a non-default tenant's admin cannot log in yet. Deletion
-//! never cascades: a tenant that still owns rows is reported as `409`.
+//! branch is **reachable since BE1** — multi-tenant login lets a non-default
+//! tenant's admin in, but the platform-operator guard still keeps them out of
+//! tenant management. Deletion never cascades: a tenant that still owns rows is
+//! reported as `409`.
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;

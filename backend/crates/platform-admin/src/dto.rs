@@ -50,6 +50,11 @@ pub fn normalize_paging(page: Option<u32>, page_size: Option<u32>) -> (u32, u32,
 pub struct LoginRequest {
     pub username: String,
     pub password: String,
+    /// Tenant to resolve the username in (`docs/interfaces.md` §4.1).
+    /// Omitted / null / blank = the platform default tenant, so pre-BE1
+    /// clients (which send only username + password) keep working.
+    #[serde(default)]
+    pub tenant: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

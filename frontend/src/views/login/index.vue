@@ -32,6 +32,17 @@
             <template #prefix><LockOutlined /></template>
           </a-input-password>
         </a-form-item>
+        <a-form-item name="tenant" :label="$t('login.tenant')">
+          <a-input
+            v-model:value="form.tenant"
+            size="large"
+            allow-clear
+            data-testid="login-tenant"
+            :placeholder="$t('login.tenantPlaceholder')"
+          >
+            <template #prefix><TeamOutlined /></template>
+          </a-input>
+        </a-form-item>
         <a-form-item>
           <a-button
             type="primary"
@@ -54,7 +65,7 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { LockOutlined, UserOutlined } from '@ant-design/icons-vue'
+import { LockOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -63,12 +74,12 @@ const { t } = useI18n()
 const userStore = useUserStore()
 
 const loading = ref(false)
-const form = reactive({ username: '', password: '' })
+const form = reactive({ username: '', password: '', tenant: '' })
 
 async function onSubmit() {
   loading.value = true
   try {
-    await userStore.doLogin(form.username, form.password)
+    await userStore.doLogin(form.username, form.password, form.tenant)
     message.success(t('login.success'))
     const redirect = (route.query.redirect as string) || '/dashboard'
     router.push(redirect)

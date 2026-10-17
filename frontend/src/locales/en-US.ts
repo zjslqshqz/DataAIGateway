@@ -45,6 +45,8 @@ export default {
     title: 'Sign in',
     username: 'Username',
     password: 'Password',
+    tenant: 'Tenant',
+    tenantPlaceholder: 'Tenant ID (defaults to default)',
     submit: 'Sign in',
     usernameRequired: 'Please enter username',
     passwordRequired: 'Please enter password',
