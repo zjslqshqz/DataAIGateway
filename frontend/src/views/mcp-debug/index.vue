@@ -18,9 +18,14 @@
                     <a-button size="small" @click="replay(record.tool, record.args)">
                       {{ $t('mcpDebug.open') }}
                     </a-button>
-                    <a-button size="small" danger @click="onDeleteTemplate(record.id)">
-                      {{ $t('common.delete') }}
-                    </a-button>
+                    <a-popconfirm
+                      :title="$t('mcpDebug.deleteTemplateConfirm', { name: record.name })"
+                      :ok-text="$t('common.confirm')"
+                      :cancel-text="$t('common.cancel')"
+                      @confirm="onDeleteTemplate(record)"
+                    >
+                      <a-button size="small" danger>{{ $t('common.delete') }}</a-button>
+                    </a-popconfirm>
                   </a-space>
                 </template>
                 <template v-else-if="column.dataIndex === 'args'">
@@ -165,8 +170,9 @@ function refreshTemplates() {
   templates.value = listTemplates()
 }
 
-function onDeleteTemplate(id: string) {
-  removeTemplate(id)
+/** 删模板即时生效（本地 localStorage）：补二次确认防误删（FE3）。 */
+function onDeleteTemplate(record: ToolTemplate) {
+  removeTemplate(record.id)
   refreshTemplates()
 }
 

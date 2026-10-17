@@ -4,15 +4,26 @@
       <slot name="extra" />
     </template>
 
-    <a-alert v-if="error" class="list-alert" type="error" show-icon :message="error" />
-
     <div v-if="$slots.filters" class="list-filters">
       <slot name="filters" />
     </div>
 
     <slot name="prepend" />
 
+    <a-result
+      v-if="error"
+      class="list-error"
+      status="error"
+      :title="$t('error.loadFailed')"
+      :sub-title="error"
+    >
+      <template #extra>
+        <a-button type="primary" @click="onRetry">{{ $t('common.retry') }}</a-button>
+      </template>
+    </a-result>
+
     <a-table
+      v-else
       :data-source="dataSource"
       :loading="loading"
       :row-key="rowKey"
@@ -50,7 +61,10 @@ withDefaults(
     title?: string
     dataSource: readonly unknown[]
     loading?: boolean
-    /** 出错时在表格上方展示错误条（权威错误态）。 */
+    /**
+     * 出错时以错误态（`a-result` + 重试按钮）替换表格，与「无数据」空态明确
+     * 区分（FE2）；重试通过 `@retry` 事件交回页面重新拉取。
+     */
     error?: string
     rowKey?: string
     pagination?: boolean | Record<string, unknown>
@@ -58,7 +72,7 @@ withDefaults(
     emptyText?: string
     /** 透传给 `<a-table>` 的行选择配置（批量操作页用；含 selectedRowKeys / onChange）。 */
     rowSelection?: Record<string, unknown>
-    /** 窄屏横向滚动；列多时传 `'max-content'`，避免列被挤压（E4 响应式）。 */
+    /** 横向滚动：默认 `'max-content'`，列多时不被挤压（E4 响应式）；传 `''` 可关闭。 */
     scrollX?: string
   }>(),
   {
@@ -70,20 +84,25 @@ withDefaults(
     size: 'middle',
     emptyText: '',
     rowSelection: undefined,
-    scrollX: '',
+    scrollX: 'max-content',
   },
 )
 
-const emit = defineEmits<{ (e: 'change', pagination: unknown): void }>()
+const emit = defineEmits<{ (e: 'change', pagination: unknown): void; (e: 'retry'): void }>()
 
 function onChange(pagination: unknown) {
   emit('change', pagination)
 }
+
+/** 错误态「重试」：由页面重新拉取（FE2）。 */
+function onRetry() {
+  emit('retry')
+}
 </script>
 
 <style scoped>
-.list-alert {
-  margin-bottom: 16px;
+.list-error {
+  padding: 24px 0;
 }
 
 .list-filters {

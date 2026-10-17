@@ -3,9 +3,11 @@
     :title="$t('toolPolicy.title')"
     :data-source="rows"
     :loading="loading"
+    :error="error"
     row-key="name"
     size="small"
     :empty-text="$t('toolPolicy.noRows')"
+    @retry="reload"
   >
     <template #filters>
       <a-form layout="inline">
@@ -96,15 +98,16 @@
         >
           {{ $t('common.save') }}
         </a-button>
-        <a-button
-          size="small"
-          class="reset"
-          :disabled="isDefault(record)"
-          :loading="saving[record.name]"
-          @click="resetRow(record)"
+        <a-popconfirm
+          :title="$t('toolPolicy.resetConfirm', { tool: record.tool })"
+          :ok-text="$t('common.confirm')"
+          :cancel-text="$t('common.cancel')"
+          @confirm="resetRow(record)"
         >
-          {{ $t('toolPolicy.reset') }}
-        </a-button>
+          <a-button size="small" class="reset" :disabled="isDefault(record)" :loading="saving[record.name]">
+            {{ $t('toolPolicy.reset') }}
+          </a-button>
+        </a-popconfirm>
       </template>
     </a-table-column>
   </AppListPage>
@@ -117,6 +120,7 @@ import { useI18n } from 'vue-i18n'
 import AppListPage from '@/components/AppListPage.vue'
 import * as datasourceApi from '@/api/datasource'
 import * as mcpApi from '@/api/mcp'
+import { errorMessage } from '@/utils/errorMessage'
 import type { DataSource } from '@/types/datasource'
 import type { ToolPolicy, ToolPolicyPayload } from '@/types/mcp'
 import { BASE_TOOLS, qualifiedToolName } from '@/utils/mcpTools'
@@ -135,11 +139,13 @@ interface PolicyRow {
 
 const { t } = useI18n()
 
+// 每个数据源固定 6 个工具（BASE_TOOLS），行数有界，无需分页。
 const sources = ref<DataSource[]>([])
 const loadingSources = ref(false)
 const datasourceId = ref<string | undefined>()
 const rows = ref<PolicyRow[]>([])
 const loading = ref(false)
+const error = ref('')
 const saving = reactive<Record<string, boolean>>({})
 /** 服务端已知值，用于判断某行是否被改动。 */
 const baseline = reactive<Record<string, string>>({})
@@ -218,6 +224,8 @@ async function loadSources() {
     if (!datasourceId.value && sources.value.length) {
       datasourceId.value = sources.value[0].id
     }
+  } catch (e) {
+    error.value = errorMessage(e)
   } finally {
     loadingSources.value = false
   }
@@ -229,6 +237,7 @@ async function loadPolicies() {
     return
   }
   loading.value = true
+  error.value = ''
   try {
     // The list endpoint hides disabled tools, so the six names are derived from
     // the data source id instead — otherwise a disabled tool could never be
@@ -242,9 +251,17 @@ async function loadPolicies() {
       baseline[row.name] = snapshot(row)
       return row
     })
+  } catch (e) {
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }
+}
+
+/** 错误态重试：数据源下拉与策略行都重拉。 */
+function reload() {
+  error.value = ''
+  return Promise.all([loadSources(), loadPolicies()])
 }
 
 async function put(row: PolicyRow, payload: ToolPolicyPayload) {
@@ -254,6 +271,9 @@ async function put(row: PolicyRow, payload: ToolPolicyPayload) {
     Object.assign(row, toRow(updated))
     baseline[row.name] = snapshot(row)
     message.success(t('toolPolicy.saved'))
+  } catch {
+    // 失败回滚：放弃本地未保存改动，按服务端真值重拉（FE3）
+    await loadPolicies()
   } finally {
     saving[row.name] = false
   }

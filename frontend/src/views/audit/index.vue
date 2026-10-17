@@ -3,10 +3,12 @@
     :title="$t('audit.title')"
     :data-source="store.list"
     :loading="store.loading"
+    :error="store.error"
     row-key="id"
     :pagination="pagination"
     scroll-x="max-content"
     @change="onTableChange"
+    @retry="load"
   >
     <template #extra>
       <a-button :loading="exporting" data-testid="audit-export" @click="onExport">
@@ -161,7 +163,8 @@ function buildParams(): auditApi.AuditQuery {
 }
 
 function load() {
-  store.fetchList(buildParams())
+  // store 记录 error 后重抛；这里吞掉避免未处理拒绝，UI 走 store.error + @retry
+  store.fetchList(buildParams()).catch(() => undefined)
 }
 function onSearch() {
   page.value = 1
