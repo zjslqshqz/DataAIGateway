@@ -31,16 +31,19 @@ pub enum Permission {
     AuditRead,
     /// Manage platform settings.
     SettingsManage,
+    /// Manage tenants (platform-scoped, §5.4 / §11.1).
+    TenantManage,
 }
 
 impl Permission {
     /// Every permission, for exhaustive checks and tests.
-    pub const ALL: [Permission; 5] = [
+    pub const ALL: [Permission; 6] = [
         Permission::DatasourceRead,
         Permission::DatasourceWrite,
         Permission::ToolCall,
         Permission::AuditRead,
         Permission::SettingsManage,
+        Permission::TenantManage,
     ];
 
     /// The stable wire name — also the `operation` grant target (§11.1).
@@ -51,6 +54,7 @@ impl Permission {
             Permission::ToolCall => "tool:call",
             Permission::AuditRead => "audit:read",
             Permission::SettingsManage => "settings:manage",
+            Permission::TenantManage => "tenant:manage",
         }
     }
 
@@ -62,6 +66,7 @@ impl Permission {
             Permission::ToolCall => role.can_call_tools(),
             Permission::AuditRead => role.can_view_audit(),
             Permission::SettingsManage => role.can_manage_settings(),
+            Permission::TenantManage => role.can_manage_tenants(),
         }
     }
 }
@@ -304,6 +309,35 @@ mod tests {
             // An empty allow-list means "every data source in the tenant".
             assert!(store.authorize(&ctx, GrantKind::Datasource, "prod-pg"));
         }
+    }
+
+    /// `tenant:manage` (§5.4 / §11.1): admin-only in the fallback matrix,
+    /// and grantable to other roles through an explicit `operation` grant.
+    #[test]
+    fn tenant_manage_falls_back_to_admin_only_and_is_grantable() {
+        let store = GrantStore::new();
+
+        // No grants recorded: only admin holds it.
+        for role in [Role::Admin, Role::Operator, Role::Viewer] {
+            let expected = matches!(role, Role::Admin);
+            assert_eq!(
+                store.authorize_operation(&ctx(role), Permission::TenantManage),
+                expected,
+                "{role:?} tenant:manage fallback must match the matrix"
+            );
+        }
+
+        // An explicit allow lifts an operator into the capability.
+        let mut table = GrantTable::new();
+        table.insert(
+            "t1",
+            Role::Operator,
+            Grant::new(GrantKind::Operation, "tenant:manage", true),
+        );
+        store.replace(table);
+        assert!(store.authorize_operation(&ctx(Role::Operator), Permission::TenantManage));
+        // …and a viewer without a record is still out.
+        assert!(!store.authorize_operation(&ctx(Role::Viewer), Permission::TenantManage));
     }
 
     #[test]

@@ -45,10 +45,15 @@ fn is_duplicate(err: &PlatformError) -> bool {
 
 /// Admin **of the default tenant** — the platform-operator rule (§5.4).
 ///
+/// The capability is `tenant:manage` (§5.4 / §11.1): admin-only in the fallback
+/// matrix, but grantable/narrowable per tenant via `role_grants`. The extra
+/// default-tenant check is what makes this platform-scoped rather than
+/// tenant-scoped.
+///
 /// `default_tenant` is the existing [`AdminState`] field `auth/login` already
 /// resolves against, so this is a first-class concept, not a hard-coded string.
 fn authorize_operator(state: &AdminState, ctx: &TenantContext) -> Result<(), ApiError> {
-    state.authorize(ctx, Permission::SettingsManage)?;
+    state.authorize(ctx, Permission::TenantManage)?;
     if ctx.tenant_id == state.default_tenant {
         Ok(())
     } else {

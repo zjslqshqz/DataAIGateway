@@ -28,6 +28,7 @@ export const OPERATIONS = [
   'tool:call',
   'audit:read',
   'settings:manage',
+  'tenant:manage',
 ] as const
 
 /** 可编辑的角色：`admin` 不可改写（后端会拒绝，防止把自己锁死）。 */
