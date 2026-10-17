@@ -10,7 +10,7 @@
 //! platform-cli user list
 //! platform-cli credential reencrypt --from-version 1 --old-key-file old.key
 //! platform-cli config validate --file config.yaml
-//! platform-cli audit purge --older-than-days 90 [--archive-dir DIR] [--dry-run]
+//! platform-cli audit purge --older-than-days 90 [--archive-dir DIR] [--dry-run] [--tenant ID]
 //! ```
 //!
 //! The platform metadata database URL comes from `--database-url` or the
@@ -335,6 +335,8 @@ mod tests {
             "--archive-dir",
             "/tmp/audit",
             "--dry-run",
+            "--tenant",
+            "acme",
         ])
         .expect("valid audit purge invocation");
 
@@ -348,7 +350,20 @@ mod tests {
                     Some(std::path::Path::new("/tmp/audit"))
                 );
                 assert!(args.dry_run);
+                assert_eq!(args.tenant.as_deref(), Some("acme"));
             }
+            _ => panic!("expected `audit purge`"),
+        }
+    }
+
+    #[test]
+    fn audit_purge_tenant_is_optional() {
+        let cli = Cli::try_parse_from(["platform-cli", "audit", "purge", "--older-than-days", "7"])
+            .expect("valid audit purge invocation");
+        match cli.command {
+            Command::Audit {
+                cmd: AuditCmd::Purge(args),
+            } => assert_eq!(args.tenant, None, "omitted --tenant means the global batch"),
             _ => panic!("expected `audit purge`"),
         }
     }

@@ -17,10 +17,10 @@ use platform_core::{
     PlatformError, Role, TenantContext, ToolPolicy,
 };
 use platform_storage::{
-    count_expired, migrator, purge_once, ApiKeyRepo, AuditQuery, AuditRepo, DataSourceFilter,
-    DataSourceRecord, DataSourceRepo, ExternalTargetRepo, ExternalTransport, NewApiKey,
-    NewAuditLog, NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo,
-    TenantRepo, ToolPolicyRepo, UserRepo, CSV_HEADER,
+    count_expired, count_expired_for_tenant, migrator, purge_once, purge_tenant_once, ApiKeyRepo,
+    AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord, DataSourceRepo, ExternalTargetRepo,
+    ExternalTransport, NewApiKey, NewAuditLog, NewExternalTarget, NewTenant, NewToolPolicy,
+    NewUser, RoleGrantRepo, SettingsRepo, TenantRepo, ToolPolicyRepo, UserRepo, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -630,7 +630,10 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
 /// `purge_once` and `fetch_older_than` are not tenant-scoped — a live retention
 /// purge deletes rows for *every* tenant older than the cutoff. Run in parallel
 /// (the default), a purge in one test steals rows from another test's
-/// assertions. These three tests take this lock so they never overlap.
+/// assertions. The tenant-scoped tests take the lock too: they never delete
+/// other tenants' rows themselves, but a parallel *global* purge can still
+/// steal the rows they assert on. These tests take this lock so they never
+/// overlap.
 static AUDIT_TABLE_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
 async fn lock_audit_table() -> tokio::sync::MutexGuard<'static, ()> {
@@ -710,7 +713,7 @@ async fn retention_purges_expired_rows_and_archives_them_first() {
         archive_dir: dir.to_string_lossy().into_owned(),
     };
 
-    let report = purge_once(&repo, &audit).await.expect("purge");
+    let report = purge_once(&repo, &audit, &[]).await.expect("purge");
     assert!(report.deleted >= 1, "expired row should be purged");
     assert_eq!(
         report.archived_rows, report.deleted,
@@ -761,11 +764,193 @@ async fn count_expired_previews_without_deleting() {
     let counted = count_expired(&repo, &audit).await.expect("count expired");
     assert!(counted >= 2, "both expired rows counted, got {counted}");
 
-    let report = purge_once(&repo, &audit).await.expect("purge");
+    let report = purge_once(&repo, &audit, &[]).await.expect("purge");
     assert!(
         report.deleted >= counted,
         "dry-run undercounted: preview {counted} vs deleted {}",
         report.deleted
     );
     assert_eq!(report.archived_rows, 0, "no archive dir ⇒ no archival");
+}
+
+#[tokio::test]
+async fn retention_purge_tenant_once_touches_only_that_tenant() {
+    let Some(pool) = setup().await else { return };
+    let _guard = lock_audit_table().await;
+    let repo = AuditRepo::new(pool.clone());
+    let scoped = uid();
+    let bystander = uid();
+
+    let scoped_old = insert_audit_at(&pool, &scoped, "expired", "2000-01-01T00:00:00Z").await;
+    let scoped_recent = insert_audit_at(&pool, &scoped, "kept", "2999-01-01T00:00:00Z").await;
+    let bystander_old = insert_audit_at(&pool, &bystander, "expired", "2000-01-01T00:00:00Z").await;
+
+    let audit = AuditConfig {
+        enabled: true,
+        retention_days: 7_300, // cutoff ≈ 2006
+        cleanup_interval_secs: 3_600,
+        archive_dir: String::new(),
+    };
+
+    let report = purge_tenant_once(&repo, &audit, &scoped)
+        .await
+        .expect("purge tenant");
+    assert_eq!(report.deleted, 1, "only the scoped tenant's expired row");
+
+    // The scoped tenant lost exactly its expired row.
+    let page = repo
+        .query(&AuditQuery::for_tenant(&scoped))
+        .await
+        .expect("query scoped tenant");
+    let ids: Vec<i64> = page.items.iter().map(|row| row.id).collect();
+    assert!(!ids.contains(&scoped_old), "expired row must be deleted");
+    assert!(ids.contains(&scoped_recent), "recent row must survive");
+
+    // The bystander tenant is untouched — per-tenant passes never overlap.
+    let other = repo
+        .query(&AuditQuery::for_tenant(&bystander))
+        .await
+        .expect("query bystander tenant");
+    let other_ids: Vec<i64> = other.items.iter().map(|row| row.id).collect();
+    assert!(
+        other_ids.contains(&bystander_old),
+        "another tenant's expired row must survive a per-tenant purge"
+    );
+}
+
+#[tokio::test]
+async fn retention_global_pass_excludes_overridden_tenants() {
+    let Some(pool) = setup().await else { return };
+    let _guard = lock_audit_table().await;
+    let repo = AuditRepo::new(pool.clone());
+    let plain = uid();
+    let overridden = uid();
+
+    let plain_old = insert_audit_at(&pool, &plain, "expired", "2000-01-01T00:00:00Z").await;
+    let overridden_old =
+        insert_audit_at(&pool, &overridden, "expired", "2000-01-01T00:00:00Z").await;
+
+    let audit = AuditConfig {
+        enabled: true,
+        retention_days: 7_300, // cutoff ≈ 2006
+        cleanup_interval_secs: 3_600,
+        archive_dir: String::new(),
+    };
+
+    // The global pass skips the tenant that carries its own (longer) override.
+    let excluded = vec![overridden.clone()];
+    let report = purge_once(&repo, &audit, &excluded)
+        .await
+        .expect("purge global");
+    assert_eq!(report.deleted, 1, "only the non-excluded tenant's row");
+
+    let plain_ids: Vec<i64> = repo
+        .query(&AuditQuery::for_tenant(&plain))
+        .await
+        .expect("query plain tenant")
+        .items
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert!(!plain_ids.contains(&plain_old), "plain tenant purged");
+
+    let overridden_ids: Vec<i64> = repo
+        .query(&AuditQuery::for_tenant(&overridden))
+        .await
+        .expect("query overridden tenant")
+        .items
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    assert!(
+        overridden_ids.contains(&overridden_old),
+        "excluded tenant's rows must survive the global pass"
+    );
+}
+
+#[tokio::test]
+async fn count_expired_for_tenant_previews_one_tenant() {
+    let Some(pool) = setup().await else { return };
+    let _guard = lock_audit_table().await;
+    let repo = AuditRepo::new(pool.clone());
+    let scoped = uid();
+    let bystander = uid();
+
+    insert_audit_at(&pool, &scoped, "expired-a", "2000-01-01T00:00:00Z").await;
+    insert_audit_at(&pool, &scoped, "expired-b", "2001-01-01T00:00:00Z").await;
+    insert_audit_at(&pool, &bystander, "expired", "2000-01-01T00:00:00Z").await;
+
+    let audit = AuditConfig {
+        enabled: true,
+        retention_days: 7_300, // cutoff ≈ 2006
+        cleanup_interval_secs: 3_600,
+        archive_dir: String::new(),
+    };
+
+    // Exact counts: the rows belong to fresh tenants and the table is locked,
+    // so nothing else can purge between the count and the assertion.
+    assert_eq!(
+        count_expired_for_tenant(&repo, &audit, &scoped)
+            .await
+            .expect("count scoped tenant"),
+        2,
+        "both of the scoped tenant's expired rows"
+    );
+    assert_eq!(
+        count_expired_for_tenant(&repo, &audit, &bystander)
+            .await
+            .expect("count bystander tenant"),
+        1,
+        "only the bystander's own row"
+    );
+    assert_eq!(
+        count_expired(&repo, &audit).await.expect("count global"),
+        3,
+        "the global preview still sees every tenant"
+    );
+}
+
+#[tokio::test]
+async fn tenants_with_retention_override_lists_and_validates() {
+    let Some(pool) = setup().await else { return };
+    let repo = SettingsRepo::new(pool.clone());
+    let tenant = uid();
+    let key = format!("audit.retention_days.{tenant}");
+
+    // Canonical flow: a tenant writes its own override.
+    repo.set(&tenant, &key, &serde_json::json!(90))
+        .await
+        .expect("set override");
+    assert_eq!(
+        repo.get(&tenant, &key).await.unwrap(),
+        Some(serde_json::json!(90)),
+        "override round-trips"
+    );
+
+    // A malformed override key is written directly — bypassing the whitelist,
+    // as a legacy row or a bad writer could — and must be skipped by the
+    // listing rather than poisoning it.
+    sqlx::query(
+        "INSERT INTO settings (tenant_id, key, value) VALUES ($1, $2, $3) \
+         ON CONFLICT (tenant_id, key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(&tenant)
+    .bind("audit.retention_days.bad/id")
+    .bind(serde_json::json!(1))
+    .execute(&pool)
+    .await
+    .expect("insert malformed override");
+
+    let tenants = repo
+        .tenants_with_retention_override()
+        .await
+        .expect("list overrides");
+    assert!(
+        tenants.contains(&tenant),
+        "the well-formed override is listed"
+    );
+    assert!(
+        !tenants.iter().any(|t| t.contains('/')),
+        "malformed keys are skipped, not parsed"
+    );
 }
