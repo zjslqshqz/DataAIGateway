@@ -86,7 +86,7 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
@@ -177,21 +177,33 @@ async function onSubmit() {
   }
 }
 
-async function onRoleChange(record: User, role: Role) {
+/**
+ * 角色变更即提权：先二次确认再落库（FE3）。
+ * 下拉是受控的（:value 绑 record.role），确认前不改数据 ⇒ 取消时自动还原为
+ * 服务端值；确认后按响应真值更新，失败则重拉回滚。
+ */
+function onRoleChange(record: User, role: Role) {
   if (role === record.role) return
   if (record.role === 'admin' && role !== 'admin' && adminCount.value <= 1) {
     message.warning(t('users.lastAdmin'))
     return
   }
-  try {
-    const updated = await usersApi.updateRole(record.id, role)
-    record.role = updated.role
-    message.success(t('users.roleUpdated'))
-    await loadAdminCount()
-  } catch {
-    // 失败（如后端 409）时按服务端真值回滚显示
-    await load()
-  }
+  Modal.confirm({
+    title: t('users.roleChangeConfirm', { name: record.username, from: record.role, to: role }),
+    okText: t('common.confirm'),
+    cancelText: t('common.cancel'),
+    onOk: async () => {
+      try {
+        const updated = await usersApi.updateRole(record.id, role)
+        record.role = updated.role
+        message.success(t('users.roleUpdated'))
+        await loadAdminCount()
+      } catch {
+        // 失败（如后端 409）时按服务端真值回滚显示
+        await load()
+      }
+    },
+  })
 }
 
 async function onDelete(record: User) {

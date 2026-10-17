@@ -98,15 +98,16 @@
         >
           {{ $t('common.save') }}
         </a-button>
-        <a-button
-          size="small"
-          class="reset"
-          :disabled="isDefault(record)"
-          :loading="saving[record.name]"
-          @click="resetRow(record)"
+        <a-popconfirm
+          :title="$t('toolPolicy.resetConfirm', { tool: record.tool })"
+          :ok-text="$t('common.confirm')"
+          :cancel-text="$t('common.cancel')"
+          @confirm="resetRow(record)"
         >
-          {{ $t('toolPolicy.reset') }}
-        </a-button>
+          <a-button size="small" class="reset" :disabled="isDefault(record)" :loading="saving[record.name]">
+            {{ $t('toolPolicy.reset') }}
+          </a-button>
+        </a-popconfirm>
       </template>
     </a-table-column>
   </AppListPage>
@@ -270,6 +271,9 @@ async function put(row: PolicyRow, payload: ToolPolicyPayload) {
     Object.assign(row, toRow(updated))
     baseline[row.name] = snapshot(row)
     message.success(t('toolPolicy.saved'))
+  } catch {
+    // 失败回滚：放弃本地未保存改动，按服务端真值重拉（FE3）
+    await loadPolicies()
   } finally {
     saving[row.name] = false
   }
