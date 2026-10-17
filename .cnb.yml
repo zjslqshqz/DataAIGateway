@@ -261,6 +261,11 @@ main:
           retry: 1
           script: |
             set -eu
+            # CI2：进程/日志不跨 stage 存活（/tmp 随 stage 容器销毁），失败后 failStages
+            # 只能拿到工作区文件。用 EXIT trap 把后端日志落到工作区根目录——任何一步
+            # 失败（起 PG/编译/起服务/跑 e2e）都能留下 platform-server.log 供排查。
+            WS="$PWD"
+            trap 'cp /tmp/platform-server.log "$WS/platform-server.log" 2>/dev/null || true' EXIT
 
             # 1) PostgreSQL（固定端口 5432）
             docker rm -f e2e-pg >/dev/null 2>&1 || true
@@ -294,6 +299,55 @@ main:
               && echo "rolldown native binding OK" \
               || echo "WARN: rolldown native binding missing"
             pnpm e2e
+
+      # ── CI2：e2e 失败时把 Playwright 报告/trace 打包上传为 commit 附件。
+      #    背景：trace/video/screenshot 只在失败时产出（playwright.config.ts：
+      #    trace on-first-retry / video retain-on-failure / screenshot only-on-failure），
+      #    不上传则失败后报告全丢、只能靠日志猜。failStages 在本流水线任一 stage
+      #    失败后依次执行；stage 间只有工作区文件存活，报告/trace 可直接取到，
+      #    后端日志由上面 e2e stage 的 EXIT trap 落盘。
+      failStages:
+        - name: pack e2e artifacts
+          # 体积控制：playwright-report（HTML 全量）+ test-results（仅失败用例的
+          # trace/video/screenshot）分别 tar.gz 再传，通常 <100MB（附件上限 64GB）。
+          # 打包永不许失败：目录不存在（如 hydrate 阶段就挂了）时只留说明文件。
+          timeout: 5m
+          script: |
+            set -u
+            mkdir -p e2e-artifacts
+            packed=0
+            for d in playwright-report test-results; do
+              if [ -d "frontend/$d" ]; then
+                tar czf "e2e-artifacts/$d.tgz" -C frontend "$d" || true
+                echo "packed frontend/$d → e2e-artifacts/$d.tgz ($(du -h "e2e-artifacts/$d.tgz" | cut -f1))"
+                packed=1
+              else
+                echo "frontend/$d not found（e2e 可能在产出报告前就失败了）"
+              fi
+            done
+            if [ -f platform-server.log ]; then
+              cp platform-server.log e2e-artifacts/ && packed=1
+            fi
+            # 清单永存：保证上传阶段 glob 至少命中一个文件，并留下「无产物」面包屑
+            {
+              echo "e2e-ci 失败产物清单"
+              echo "event: ${CNB_EVENT_URL:-unknown}"
+              echo "commit: ${CNB_COMMIT:-unknown}"
+              echo "packed=$packed"
+              ls -lh e2e-artifacts/ 2>/dev/null || true
+            } > e2e-artifacts/MANIFEST.txt
+        - name: upload e2e artifacts
+          # CNB 官方附件插件 cnbcool/attachments：上传为 commit 附件（Commit 详情页
+          # 可下载）；pull_request 事件自动关联 $CNB_COMMIT，无需显式传 commit。
+          # ttl 30 天自动清理，避免失败调试附件无限堆积。
+          # allowFailure：附件上传是尽力而为的排查辅助，其失败绝不影响/掩盖真实失败信号。
+          image: cnbcool/attachments:latest
+          timeout: 5m
+          allowFailure: true
+          settings:
+            attachments:
+              - ./e2e-artifacts/*
+            ttl: 30
 
 $:
   vscode:
