@@ -33,8 +33,13 @@ main:
         # **只有 Cargo.lock（或该 Dockerfile）变化才重建**，源码变更不触发重建，于是
         # 冷节点也能复用第三方依赖的编译产物（消掉「冷节点全量重编」这一最坏情况）。
         # `sync: true` 确保镜像 push 完成后再进入后续阶段。
+        # ── CI1：timeout 取值依据 PR #29–#33 的 `get-ci-timing` 实测（2026-10-17）：
+        #    backend-ci 稳态 ~1m（#29），冷节点最坏 6m5s（#32：target 全量重编）。
+        #    注意：声明 timeout 会同时顶替默认 10m 无输出超时；编译类 stage 输出连续，不会误杀。
         - name: backend cache image
           type: docker:cache
+          # 仅在 Cargo.lock/Dockerfile 变化时重建；冷首建要编译全量第三方依赖（分钟级）
+          timeout: 10m
           options:
             dockerfile: deploy/ci/backend-cache.Dockerfile
             by:
@@ -49,6 +54,8 @@ main:
         # 避免每次都拷一份数 GB 的 target。镜像里产物位于 /cache-target（该路径在 CI 会被卷遮蔽）。
         - name: hydrate warm target
           image: $BACKEND_CACHE_IMAGE
+          # 热节点 489ms（#29）；冷节点要拷 GB 级 target，给 5m 防挂起
+          timeout: 5m
           script: |
             if [ -z "$(ls -A /workspace/backend/target/debug/deps 2>/dev/null)" ]; then
               echo "cold node → hydrate warm target from cache image"
@@ -60,12 +67,18 @@ main:
         # 以下编译阶段统一使用缓存镜像：自带 clippy/rustfmt、原生构建依赖与已 fetch 的 registry。
         - name: fmt
           image: $BACKEND_CACHE_IMAGE
+          # 实测 593ms（#29）；5m 已是 8 倍余量（防磁盘/节点抖动）
+          timeout: 5m
           script: cd backend && cargo fmt --all -- --check
         - name: clippy
           image: $BACKEND_CACHE_IMAGE
+          # 实测 947ms（#29 热节点）；冷节点 hydrate 后重编可达数分钟，取 8m
+          timeout: 8m
           script: cd backend && cargo clippy --workspace --all-targets -- -D warnings
         - name: test
           image: $BACKEND_CACHE_IMAGE
+          # 实测 5.4s（#29 热节点）；冷节点重编 + 288 个用例，取 8m
+          timeout: 8m
           script: cd backend && cargo test --workspace
         # C4：容器集成用例（testcontainers：PG / MySQL / Vault）。默认 `#[ignore]`，
         # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
@@ -73,6 +86,9 @@ main:
         # 故把容器固定映射到白名单端口（见下方 env 与 docs/local-dev.md §10.1）。
         - name: container-tests
           image: $BACKEND_CACHE_IMAGE
+          # 实测 42.9s（#29）；冷节点要拉 PG/MySQL/Vault 三镜像 + 重编 3 个测试二进制，取 10m。
+          # （DinD 起容器属启动类抖动高发段，但按 CI1 范围重试只加在 e2e 启动阶段。）
+          timeout: 10m
           env:
             # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
             # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
@@ -101,21 +117,35 @@ main:
         #    `rolldown` 报 `Cannot find module '@rolldown/binding-linux-x64-musl'`，
         #    且陈旧卷不会自愈。改为每次在干净 node_modules 上 `pnpm install`
         #    （node_modules 不是可靠缓存对象——平台相关；如需加速应缓存平台无关的 pnpm store）。
+      # ── CI1：frontend-ci 无跨节点缓存镜像，install 是最大头（实测 57.6s，#29；
+      #    整作业稳态 ~1m17s）。timeout 同样顶替无输出超时，pnpm 下载期间输出连续。
       stages:
         - name: install
+          # 实测 57.6s（#29 热节点）；冷 registry 更慢，取 8m
+          timeout: 8m
           script: |
             cd frontend
             corepack enable
             pnpm install --frozen-lockfile
         - name: format-check
+          # 实测 2.2s（#29）；取 3m 防节点抖动
+          timeout: 3m
           script: cd frontend && pnpm format:check
         - name: lint
+          # 实测 2.6s（#29）；取 3m
+          timeout: 3m
           script: cd frontend && pnpm lint
         - name: stylelint
+          # 实测 3.1s（#29）；取 3m
+          timeout: 3m
           script: cd frontend && pnpm stylelint
         - name: type-check
+          # 实测 531ms（#29 热）；vue-tsc 冷启更慢，取 5m
+          timeout: 5m
           script: cd frontend && pnpm type-check
         - name: build
+          # 实测 3.6s（#29 热）；vite build 冷启取 5m
+          timeout: 5m
           script: cd frontend && pnpm build
 
     # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
@@ -137,6 +167,9 @@ main:
         # "unauthorized: action: push" 失败，故 PR 版维持普通 build；层缓存留给
         # main/tag 的 release 作业（CNB_TOKEN 登录后 push）。
         - name: build all-in-one image
+          # PR 上下文无 registry 层缓存，每次都是完整多阶段构建（rust 编译 + pnpm build），
+          # 实测 5m48s（#29）已接近 8m 的 72%，故放宽到 12m 防慢节点误杀
+          timeout: 12m
           script: docker build -f deploy/Dockerfile.allinone -t local/dataaigateway-app:ci .
 
     # C4：前端 e2e 门禁（Playwright，12 个 spec）。
@@ -175,8 +208,15 @@ main:
       stages:
         # 跨节点缓存镜像：把 Rust 工具链 + 原生/浏览器系统依赖 + node_modules + Chromium
         # + 预热后端 target 固化；versionBy 只含两把锁 ⇒ 源码变更不触发重建。
+        # ── CI1：e2e-ci 取值依据 get-ci-timing 实测（#29：整作业 2m53s；#30 最坏 6m15s；
+        #    冷首建缓存镜像 4m28s，progress.md §5.3）。e2e 是「起 PG→起后端→Playwright」
+        #    全在一阶段的长作业，挂起即烧配额，故 timeout 从紧、并对启动类阶段重试一次。
         - name: e2e cache image
           type: docker:cache
+          # 冷首建实测 4m28s（含拉 Chromium/编译依赖）；热复用 42.1s（#29）
+          timeout: 10m
+          # 镜像构建是纯网络/构建抖动高发段（拉层失败等），重试 1 次（间隔 1s,2s,4s…）
+          retry: 1
           options:
             dockerfile: deploy/ci/e2e-cache.Dockerfile
             by:
@@ -192,6 +232,10 @@ main:
         # 热节点卷非空则跳过（避免每次拷 GB 级数据）。
         - name: hydrate
           image: $E2E_CACHE_IMAGE
+          # 实测 8.4s（#29 热）；冷节点拷 node_modules+target（GB 级），取 5m
+          timeout: 5m
+          # 启动类阶段：拷贝失败多为节点 IO 抖动，重试 1 次
+          retry: 1
           script: |
             # node_modules：无条件从镜像回填（与镜像同 lockfile，含各平台原生可选依赖，
             #   如 rolldown 的 binding-*.node）。**不要再 `pnpm install`**——重装会触发
@@ -208,8 +252,20 @@ main:
         # 工具链 / Chromium / 依赖均来自缓存镜像（不再 apt / rustup / install）。
         - name: e2e
           image: $E2E_CACHE_IMAGE
+          # 实测 1m54s（#29）/ 冷节点整作业至 6m15s（#30）。12m 覆盖冷节点 + 启动等待；
+          # 代价：真失败时会多重跑一轮（≤12m）才判红——接受，换取 PG/后端/vite 启动抖动不误杀。
+          # （Playwright 自身 CI=1 已带 retries=1，这里是第二层：只管进程/容器级启动。）
+          timeout: 12m
+          # 启动类阶段：起 PG（pg_isready 等待）、起后端（health 等待）、vite dev server
+          # 均在本 stage 内，偶发网络/浏览器启动抖动直接判红是历史痛点，故整段重试 1 次
+          retry: 1
           script: |
             set -eu
+            # CI2：进程/日志不跨 stage 存活（/tmp 随 stage 容器销毁），失败后 failStages
+            # 只能拿到工作区文件。用 EXIT trap 把后端日志落到工作区根目录——任何一步
+            # 失败（起 PG/编译/起服务/跑 e2e）都能留下 platform-server.log 供排查。
+            WS="$PWD"
+            trap 'cp /tmp/platform-server.log "$WS/platform-server.log" 2>/dev/null || true' EXIT
 
             # 1) PostgreSQL（固定端口 5432）
             docker rm -f e2e-pg >/dev/null 2>&1 || true
@@ -244,6 +300,55 @@ main:
               || echo "WARN: rolldown native binding missing"
             pnpm e2e
 
+      # ── CI2：e2e 失败时把 Playwright 报告/trace 打包上传为 commit 附件。
+      #    背景：trace/video/screenshot 只在失败时产出（playwright.config.ts：
+      #    trace on-first-retry / video retain-on-failure / screenshot only-on-failure），
+      #    不上传则失败后报告全丢、只能靠日志猜。failStages 在本流水线任一 stage
+      #    失败后依次执行；stage 间只有工作区文件存活，报告/trace 可直接取到，
+      #    后端日志由上面 e2e stage 的 EXIT trap 落盘。
+      failStages:
+        - name: pack e2e artifacts
+          # 体积控制：playwright-report（HTML 全量）+ test-results（仅失败用例的
+          # trace/video/screenshot）分别 tar.gz 再传，通常 <100MB（附件上限 64GB）。
+          # 打包永不许失败：目录不存在（如 hydrate 阶段就挂了）时只留说明文件。
+          timeout: 5m
+          script: |
+            set -u
+            mkdir -p e2e-artifacts
+            packed=0
+            for d in playwright-report test-results; do
+              if [ -d "frontend/$d" ]; then
+                tar czf "e2e-artifacts/$d.tgz" -C frontend "$d" || true
+                echo "packed frontend/$d → e2e-artifacts/$d.tgz ($(du -h "e2e-artifacts/$d.tgz" | cut -f1))"
+                packed=1
+              else
+                echo "frontend/$d not found（e2e 可能在产出报告前就失败了）"
+              fi
+            done
+            if [ -f platform-server.log ]; then
+              cp platform-server.log e2e-artifacts/ && packed=1
+            fi
+            # 清单永存：保证上传阶段 glob 至少命中一个文件，并留下「无产物」面包屑
+            {
+              echo "e2e-ci 失败产物清单"
+              echo "event: ${CNB_EVENT_URL:-unknown}"
+              echo "commit: ${CNB_COMMIT:-unknown}"
+              echo "packed=$packed"
+              ls -lh e2e-artifacts/ 2>/dev/null || true
+            } > e2e-artifacts/MANIFEST.txt
+        - name: upload e2e artifacts
+          # CNB 官方附件插件 cnbcool/attachments：上传为 commit 附件（Commit 详情页
+          # 可下载）；pull_request 事件自动关联 $CNB_COMMIT，无需显式传 commit。
+          # ttl 30 天自动清理，避免失败调试附件无限堆积。
+          # allowFailure：附件上传是尽力而为的排查辅助，其失败绝不影响/掩盖真实失败信号。
+          image: cnbcool/attachments:latest
+          timeout: 5m
+          allowFailure: true
+          settings:
+            attachments:
+              - ./e2e-artifacts/*
+            ttl: 30
+
 $:
   vscode:
     clouddev:
@@ -275,11 +380,17 @@ $:
         image: rust:1.94-slim
       env:
         IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
+      # ── CI1：发布作业是多架构构建（比 PR 的 image-build-ci 慢），timeout 一律放宽，
+      #    构建段 25m（PR 实测 5m48s 的两倍余量+），避免误杀慢节点上的完整构建。
       stages:
         - name: docker login
+          # 登录是纯网络操作，5m 足够
+          timeout: 5m
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         # 单架构（原生）构建 + 制品库缓存（依赖层可复用）
         - name: build amd64 (native) and push
+          # 多架构构建 + registry 缓存推送，最重的一段；取 25m 防误杀
+          timeout: 25m
           script: |
             docker buildx build --platform linux/amd64 \
               --cache-from type=registry,ref="${IMAGE}:buildcache-amd64" \
@@ -294,6 +405,8 @@ $:
           type: cnb:resolve
           options:
             key: built-amd64
+          # resolve 是轻量通知，5m 足够
+          timeout: 5m
 
     # 2) arm64：原生 arm64/v8 节点构建并推送 <tag>-arm64（比模拟快很多）
     - name: release-arm64
@@ -309,12 +422,18 @@ $:
       stages:
         # debian:*-slim 不含 CA 证书与 git；docker login / buildx 访问制品库需要 TLS 信任
         - name: prepare
+          # apt 装 CA/git：网络操作，5m
+          timeout: 5m
           script: >-
             apt-get update && apt-get install -y --no-install-recommends
             ca-certificates git
         - name: docker login
+          # 登录是纯网络操作，5m 足够
+          timeout: 5m
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         - name: build arm64 (native) and push
+          # 同 amd64：多架构构建 + 缓存推送，取 25m
+          timeout: 25m
           script: |
             docker buildx build --platform linux/arm64 \
               --cache-from type=registry,ref="${IMAGE}:buildcache-arm64" \
@@ -326,6 +445,8 @@ $:
           type: cnb:resolve
           options:
             key: built-arm64
+          # resolve 是轻量通知，5m 足够
+          timeout: 5m
 
     # 3) 等两个架构都完成，用 imagetools 合成多架构 manifest（<Tag> 与 :latest）
     - name: release-manifest
@@ -336,22 +457,31 @@ $:
       env:
         IMAGE: ${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app
       stages:
+        # await 要等另一架构整条构建流水线（最坏 25m+prepare/login），故 30m
         - name: await amd64
           type: cnb:await
           options:
             key: built-amd64
+          timeout: 30m
         - name: await arm64
           type: cnb:await
           options:
             key: built-arm64
+          timeout: 30m
         # debian:*-slim 不含 CA 证书；访问制品库需要 TLS 信任
         - name: prepare
+          # apt 装 CA：网络操作，5m
+          timeout: 5m
           script: >-
             apt-get update && apt-get install -y --no-install-recommends
             ca-certificates
         - name: docker login
+          # 登录是纯网络操作，5m 足够
+          timeout: 5m
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         - name: create and push multi-arch manifest
+          # imagetools 只搬 manifest 引用，不传层，10m 足够
+          timeout: 10m
           script: |
             docker buildx imagetools create \
               -t "${IMAGE}:${CNB_BRANCH}" \
