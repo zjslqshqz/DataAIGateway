@@ -240,7 +240,14 @@ async fn main() -> anyhow::Result<()> {
         "listeners ready"
     );
 
-    let api = axum::serve(api_listener, admin_app).with_graceful_shutdown(shutdown_signal());
+    // Connect-info is what lets the login handler key its rate limiter on the
+    // client IP (`docs/interfaces.md` §4.1); the metrics listener has no such
+    // need and keeps the plain make-service.
+    let api = axum::serve(
+        api_listener,
+        admin_app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal());
     let stats = axum::serve(stats_listener, metrics_app).with_graceful_shutdown(shutdown_signal());
 
     tokio::select! {

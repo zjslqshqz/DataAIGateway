@@ -4,6 +4,8 @@ import type { Role, UserInfo } from '@/types/user'
 export interface LoginParams {
   username: string
   password: string
+  /** 目标租户（docs/interfaces.md §4.1）；省略 / 空 = default 租户（向后兼容） */
+  tenant?: string
 }
 
 /** 见 docs/interfaces.md §4 */

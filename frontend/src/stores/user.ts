@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import * as authApi from '@/api/auth'
 import { getToken, removeToken, setToken } from '@/utils/auth'
+import type { LoginParams } from '@/api/auth'
 import type { Role, UserInfo } from '@/types/user'
 
 const USER_KEY = 'platform_user'
@@ -36,8 +37,12 @@ export const useUserStore = defineStore('user', () => {
   const roles = computed<Role[]>(() => (userInfo.value ? [userInfo.value.role] : []))
   const permissions = computed<string[]>(() => rolesToPermissions(roles.value))
 
-  async function doLogin(username: string, password: string) {
-    const res = await authApi.login({ username, password })
+  async function doLogin(username: string, password: string, tenant?: string) {
+    const params: LoginParams = { username, password }
+    // 空串 / 纯空白 / undefined 都不进请求体，保持旧客户端形状（§4.1 向后兼容）
+    const trimmedTenant = tenant?.trim()
+    if (trimmedTenant) params.tenant = trimmedTenant
+    const res = await authApi.login(params)
     token.value = res.token
     setToken(res.token)
     await fetchUserInfo()

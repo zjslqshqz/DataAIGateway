@@ -123,6 +123,9 @@ impl Role {
     pub fn can_manage_settings(&self) -> bool {
         matches!(self, Role::Admin)
     }
+    pub fn can_manage_tenants(&self) -> bool {
+        matches!(self, Role::Admin)
+    }
 }
 
 impl fmt::Display for Role {
@@ -335,6 +338,9 @@ mod tests {
         assert!(!Role::Viewer.can_view_audit());
         assert!(Role::Admin.can_manage_settings());
         assert!(!Role::Operator.can_manage_settings());
+        assert!(Role::Admin.can_manage_tenants());
+        assert!(!Role::Operator.can_manage_tenants());
+        assert!(!Role::Viewer.can_manage_tenants());
     }
 
     #[test]

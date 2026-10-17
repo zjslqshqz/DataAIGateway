@@ -11,6 +11,7 @@ platform-datasource = { path = "../platform-datasource" }
 platform-mcp-server = { path = "../platform-mcp-server" }
 platform-gateway = { path = "../platform-gateway" }
 platform-auth = { path = "../platform-auth" }
+dashmap = { workspace = true }
 axum = { workspace = true }
 tower = { workspace = true }
 tower-http = { workspace = true }

@@ -2,11 +2,12 @@
 //!
 //! Tenants are a **platform-scoped** resource, unlike every other admin
 //! endpoint (which is confined to the caller's tenant). Two guards apply: the
-//! usual `settings:manage` check (§11) and a default-tenant check, so one
+//! `tenant:manage` check (§5.4 / §11.1) and a default-tenant check, so one
 //! tenant's admin cannot enumerate or mutate every other tenant. The `403`
-//! branch is **theoretical today** — `auth/login` only resolves users from the
-//! default tenant, so a non-default tenant's admin cannot log in yet. Deletion
-//! never cascades: a tenant that still owns rows is reported as `409`.
+//! branch is **reachable since BE1** — multi-tenant login lets a non-default
+//! tenant's admin in, but the platform-operator guard still keeps them out of
+//! tenant management. Deletion never cascades: a tenant that still owns rows is
+//! reported as `409`.
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
@@ -45,10 +46,15 @@ fn is_duplicate(err: &PlatformError) -> bool {
 
 /// Admin **of the default tenant** — the platform-operator rule (§5.4).
 ///
+/// The capability is `tenant:manage` (§5.4 / §11.1): admin-only in the fallback
+/// matrix, but grantable/narrowable per tenant via `role_grants`. The extra
+/// default-tenant check is what makes this platform-scoped rather than
+/// tenant-scoped.
+///
 /// `default_tenant` is the existing [`AdminState`] field `auth/login` already
 /// resolves against, so this is a first-class concept, not a hard-coded string.
 fn authorize_operator(state: &AdminState, ctx: &TenantContext) -> Result<(), ApiError> {
-    state.authorize(ctx, Permission::SettingsManage)?;
+    state.authorize(ctx, Permission::TenantManage)?;
     if ctx.tenant_id == state.default_tenant {
         Ok(())
     } else {
