@@ -37,12 +37,22 @@
 
 ## 4. 登录
 
-- `POST /api/v1/auth/login` 请求 `{ "username": "...", "password": "..." }`
+- `POST /api/v1/auth/login` 请求 `{ "username": "...", "password": "...", "tenant": "<id>" }`
+  - `tenant` **可选**（BE1，2026-10-17 冻结）：省略或空串 = `default` 租户（**向后兼容**，旧客户端无感）。
+  - 按 `(tenant_id, username)` 查用户（`users` 表 `UNIQUE(tenant_id, username)`，迁移 001）；JWT `Claims` 已含 `tenant_id`，**无需改表**。
 - 成功 `data`：
   ```json
   { "token": "<JWT>", "role": "admin|operator|viewer", "tenant_id": "<id>", "expires_at": 1710000000 }
   ```
   `expires_at` 为 Unix 秒。
+
+### 4.1 多租户登录（BE1，2026-10-17 冻结）
+
+- **统一失败语义（防租户探测）**：`tenant` 不存在、用户不存在、口令错误**一律返回相同的 401**（同错误码同文案），响应不得泄露「租户是否存在」。
+- **词法处理**：`tenant` 非空但不符合 §5.4 id 词法（`[A-Za-z0-9_-]{1,64}`）时，按「不存在」走统一 401，**不单独 400**（避免成为租户存在性探针）。
+- **登录面限速（防爆破）**：在 `platform-admin` 登录 handler 内以 `DashMap` 令牌桶实现，键为 `(客户端 IP, username)`，建议 ≤10 次/分钟，超限 **429**；登录成功重置该键计数。判定放 admin 而非 gateway：gateway 的 `ToolGovernor` 只覆盖 MCP 路径，登录端点归 admin（实现时在代码注释写明此理由）。
+- **前端**：登录页增加可选「租户」输入框（placeholder 提示缺省 `default`，走 i18n，zh-CN/en-US 同步）；现有「账号 + 密码」流程与响应处理不变。
+- **`default` 租户解析**：继续用 `AdminState.default_tenant`（既有字段，**非硬编码字符串**）；`tenant` 缺省时取该值。
 
 ## 5. 端点归属
 
@@ -52,7 +62,7 @@
 
 - `SettingsRepo::set` 对非白名单 key 返回 `Err(PlatformError::Config)`。
 - **admin 必须先用 `is_managed_key` / `MANAGED_KEYS` 校验**，非法 key 直接返回 **HTTP 400**；不要依赖把 `Config` 映射成 400（`PlatformError::Config` 默认 http_status 是 500）。
-- 当前 `MANAGED_KEYS` = `rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`（与 FE-12 写入的 key 一致）。
+- 当前 `MANAGED_KEYS` = `rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`（与 FE-12 写入的 key 一致）+ `audit.retention_days.<tenant_id>`（BE3，2026-10-17 冻结；**前缀模式**：`is_managed_key` 须接受此前缀 + 合法 tenant id 词法，见 §17.1）。
 
 ## 5.2 `GET /api/v1/auth/userinfo`（BE-10 补充端点，2026-10-14 冻结）
 
@@ -117,10 +127,10 @@
 - 列表按 `created_at DESC, id DESC` 排序（**最新在前**，稳定分页）；**新建租户排在第一页**（2026-10-15 调整，原 ASC/末页 已作废）。
 
 **授权与隔离**
-- 权限点**沿用 `settings:manage`**（admin），**不新增词表项**——与 §5.3 同法。
-- 租户是**平台级**资源（非租户内资源）：仅 **`ctx.tenant_id == default_tenant`** 的 admin 可调用；其他租户的 admin ⇒ **403**。
+- 权限点：**`tenant:manage`**（BE2，2026-10-17 冻结；新增词表项，见 §11.1）。回退矩阵中仅 **admin** 拥有；可通过 `role_grants` 的 `operation` 授权显式授予/收窄（`admin` 角色自身不可改写，见 §11.1）。
+- 租户是**平台级**资源（非租户内资源）：判定 = **`tenant:manage` ∧ `ctx.tenant_id == default_tenant`**；其他租户的调用者 ⇒ **403**（不泄露跨租户存在性）。
   - `default_tenant` 是既有的 `AdminState.default_tenant` 字段（`auth/login` 已按它解析用户），**非硬编码字符串**。
-  - 该 **403 分支当前为理论预留**：`auth/login` 只从 `default` 租户取用户，非默认租户的 admin **尚无法登录**（多租户登录未支持）。保留该判定，是为了将来支持多租户登录后不出现「任一租户 admin 可枚举全平台租户」的信息泄露面；届时应升级为独立权限点（如 `tenant:manage` + 作用域）。
+  - BE1（多租户登录）落地后该 403 分支**已可达**：非 default 租户的 admin 可登录，但不可枚举全平台租户。后续若放开「各租户自管本租户」，须另开契约（去掉 default 限定 + 授权作用域），**本版不做**。
 
 **业务规则 / 错误码**
 - `id` 非法（非 `[A-Za-z0-9_-]`、超 64 字符）、`name` 空 ⇒ **400**。
@@ -383,8 +393,9 @@ CREATE TABLE tool_usage_daily (
                 { "kind": "operation",  "target": "audit:read", "allow": false } ] }
   ```
   空数组即清空，行为回到默认矩阵。
-- **`operation` 的 target 词表**（与 `Permission` 的 `Display` 一致，共 5 个）：
-  `datasource:read`、`datasource:write`、`tool:call`、`audit:read`、`settings:manage`。
+- **`operation` 的 target 词表**（与 `Permission` 的 `Display` 一致，共 6 个）：
+  `datasource:read`、`datasource:write`、`tool:call`、`audit:read`、`settings:manage`、`tenant:manage`。
+  - `tenant:manage`（BE2，2026-10-17 冻结）：租户管理端点（§5.4）专用权限点；回退矩阵仅 admin 拥有。
 - **`tool` 的 target**：**裸工具名**（`execute_query` 等 6 个之一），跨数据源生效。`datasource` 与 `tool` 是两层正交的判定。
 - **判定入口**：`platform-core` 的 `GrantStore::authorize(ctx, kind, target) -> bool`；并额外提供 `authorize_operation(ctx, Permission)` 以便 handler 用枚举表达。
 - **回退语义（保证向后兼容）**——`(tenant, role, kind, target)` 无显式记录时按既有矩阵回退：
@@ -730,8 +741,10 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 | `audit.cleanup_interval_secs` | `3600` | 清理周期（秒）；`0` = 关闭清理任务 |
 | `audit.archive_dir` | `""` | 非空 = 删除前把过期记录导出 CSV 到该目录；空 = 只删不归档 |
 
-- 保留期按 **UTC**、**全租户统一**（平台级策略，**不做 per-tenant**）。
-- 清理**触发条件**：`enabled && retention_days > 0 && cleanup_interval_secs > 0` 三者同时成立。
+- 保留期按 **UTC** 计算。
+- **按租户覆盖（BE3，2026-10-17 冻结）**：settings 键 `audit.retention_days.<tenant_id>` 覆盖该租户保留期（`<tenant_id>` 词法同 §5.4 id，经 §5.1 白名单校验）；未覆盖的租户用全局 `audit.retention_days`。
+- **读取优先级**：`audit.retention_days.<tenant_id>` → `audit.retention_days` → `0`（永久保留，与旧版一致）。
+- 清理**触发条件**：`enabled && retention_days > 0 && cleanup_interval_secs > 0` 三者同时成立（per-tenant 覆盖同样受 `enabled` 门控；覆盖值 `0` = 该租户永久保留）。
 - 无专门环境变量覆盖（§7 白名单不含 `audit.*`），仅由 `config/default.yaml` / 热重载配置提供。
 
 ### 17.2 归档 CSV 列序（**冻结**，勿重排——下游按列位读取）
@@ -750,14 +763,19 @@ id, tenant_id, user_id, tool_name, datasource_id, result_rows, duration_ms, stat
 ```rust
 // AuditRepo
 pub async fn fetch_older_than(&self, cutoff: DateTime<Utc>, limit: i64) -> Result<Vec<AuditLog>, PlatformError>;
+pub async fn fetch_older_than_for_tenant(&self, cutoff: DateTime<Utc>, limit: i64, tenant_id: &str) -> Result<Vec<AuditLog>, PlatformError>;
 pub async fn delete_ids(&self, ids: &[i64]) -> Result<u64, PlatformError>;   // 空 ids 返回 0
 
 // retention
 pub fn retention_cutoff(now: DateTime<Utc>, retention_days: u64) -> DateTime<Utc>;   // now - days(UTC)，上限 36500 天
-pub async fn purge_once(repo: &AuditRepo, audit: &AuditConfig) -> Result<PurgeReport, PlatformError>;
+pub async fn purge_once(repo: &AuditRepo, audit: &AuditConfig) -> Result<PurgeReport, PlatformError>;                    // 全局批（排除有覆盖的租户）
+pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id: &str) -> Result<PurgeReport, PlatformError>;  // 单租户批
 ```
 
 - 循环语义：`fetch_older_than(cutoff, 1000)` → （`archive_dir` 非空时**先写归档**）→ `delete_ids`，直到取空；**写盘失败则不删该批**（避免归档丢失）。
+- **按租户清理（BE3，2026-10-17 冻结）**：保留循环每 tick ① 经 `SettingsRepo` 取「存在 `audit.retention_days.<tenant>` 覆盖的租户集合」（新增前缀查询能力，如 `SettingsRepo::tenants_with_retention_override()`）；② 逐个覆盖租户按各自保留期跑 `purge_tenant_once`；③ 再跑一次全局 `purge_once`，其 `fetch_older_than` 内部 **排除有覆盖的租户**（`WHERE tenant_id NOT IN (...)`）——防止全局保留期误删被覆盖租户的更长保留数据。
+- **顺序固定「先 per-tenant、后全局」**：两趟过滤互补；任一趟失败仅 `warn!` 不影响另一趟（best-effort 不变）。
+- **并行用例互删问题（BE3 修复）**：per-tenant 过滤后不同租户的清理互不重叠，测试并行跑不同租户不再需要加锁。
 - `purge_once` 返回 `PurgeReport { batches, deleted, archived_rows }`。
 - 用 `fetch → delete` 取代「先查后删」的竞态。
 
@@ -768,8 +786,10 @@ pub async fn purge_once(repo: &AuditRepo, audit: &AuditConfig) -> Result<PurgeRe
 
 ### 17.5 CLI 手动 purge + 指标（**已实现，2026-10-15**）
 
-- `platform-cli audit purge --older-than-days N [--archive-dir DIR] [--dry-run]`：
+- `platform-cli audit purge --older-than-days N [--archive-dir DIR] [--dry-run] [--tenant <id>]`：
   - `--older-than-days` **必填且必须 > 0**（`0` 会清空全部，直接报错拒参）；`--archive-dir` 非空时复用 `purge_once` 的「先归档后删」；`--dry-run` 走 `count_expired` **只数不删**、不触碰数据。
+  - `--tenant <id>`（BE3，2026-10-17 冻结）：省略 = 全局（§17.3 语义，排除有覆盖的租户）；指定 = 只清理该租户（`purge_tenant_once`）。
   - 输出 JSON：dry-run → `{ dry_run, older_than_days, would_delete }`；实删 → `{ batches, deleted, archived_rows }`。
   - 与调度循环共用同一批存储原语（oldest-first、批量 1000），语义一致。
 - 指标 `platform_audit_purged_total`（counter）：`purge_once` 每批删除后按删除行数累加（中途失败也如实计数），前缀 `platform_`。仅在装配了 recorder 的进程（`platform-server` 的 `/metrics`、由保留循环触发）可见；CLI 单跑无 exporter，只输出上述 JSON。
+- **指标加租户维度（BE3，2026-10-17 冻结）**：`platform_audit_purged_total` 改为带 `tenant` label 的 counter（`IntCounterVec`）：per-tenant 清理记 `tenant="<id>"`，全局清理批记 `tenant="__global__"`（与限流 `__global__` 口径一致）。
