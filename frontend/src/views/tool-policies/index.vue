@@ -135,6 +135,7 @@ interface PolicyRow {
 
 const { t } = useI18n()
 
+// 每个数据源固定 6 个工具（BASE_TOOLS），行数有界，无需分页。
 const sources = ref<DataSource[]>([])
 const loadingSources = ref(false)
 const datasourceId = ref<string | undefined>()

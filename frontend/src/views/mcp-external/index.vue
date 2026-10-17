@@ -1,5 +1,12 @@
 <template>
-  <AppListPage :title="$t('mcpExternal.title')" :data-source="targets" :loading="loading" row-key="id">
+  <AppListPage
+    :title="$t('mcpExternal.title')"
+    :data-source="targets"
+    :loading="loading"
+    row-key="id"
+    :pagination="pagination"
+    @change="onTableChange"
+  >
     <template #extra>
       <a-button type="primary" data-testid="ext-create" @click="openCreate">
         <template #icon><PlusOutlined /></template>
@@ -78,6 +85,7 @@ import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import AppListPage from '@/components/AppListPage.vue'
+import { useClientPagination } from '@/composables/useTableQuery'
 import * as mcpApi from '@/api/mcp'
 import type { ExternalTarget } from '@/types/mcp'
 
@@ -87,6 +95,8 @@ const loading = ref(false)
 const saving = ref(false)
 const targets = ref<ExternalTarget[]>([])
 const drawerOpen = ref(false)
+// 后端 `GET /api/v1/mcp/external` 无分页参数（一次性返回全部），客户端分页兜底
+const { pagination, onTableChange } = useClientPagination(targets)
 
 const form = reactive({
   name: '',

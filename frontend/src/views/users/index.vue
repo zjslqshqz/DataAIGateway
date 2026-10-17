@@ -1,5 +1,13 @@
 <template>
-  <AppListPage :title="$t('users.title')" :data-source="rows" :loading="loading" row-key="id" size="small">
+  <AppListPage
+    :title="$t('users.title')"
+    :data-source="rows"
+    :loading="loading"
+    row-key="id"
+    size="small"
+    :pagination="pagination"
+    @change="onTableChange"
+  >
     <template #extra>
       <a-button type="primary" data-testid="user-create" @click="openCreate">
         <template #icon><PlusOutlined /></template>
@@ -75,13 +83,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
+import { useTableQuery } from '@/composables/useTableQuery'
 import * as usersApi from '@/api/users'
 import { ROLES, type Role, type User } from '@/types/user'
 import { useUserStore } from '@/stores/user'
@@ -89,8 +98,10 @@ import { useUserStore } from '@/stores/user'
 const { t } = useI18n()
 const userStore = useUserStore()
 
-const rows = ref<User[]>([])
-const loading = ref(false)
+// 服务端分页（契约 §2：GET /api/v1/users 支持 page/page_size）
+const { rows, page, loading, pagination, load, onTableChange } = useTableQuery<User>({
+  fetch: ({ page, page_size }) => usersApi.list({ page, page_size }),
+})
 const saving = ref(false)
 const modalOpen = ref(false)
 const formRef = ref<FormInstance>()
@@ -106,7 +117,20 @@ const rules: Record<string, Rule[]> = {
   role: [{ required: true, message: t('users.roleRequired') }],
 }
 
-const adminCount = computed(() => rows.value.filter((u) => u.role === 'admin').length)
+/**
+ * 租户内 admin 总数（独立于当前页）：列表分页后「最后一个 admin」判断不能只看
+ * 当前页。一次性拉全量（`page_size` 上限 100）计数；超 100 用户时少计只会让守卫
+ * 更保守（后端 409 仍是最终防线）。
+ */
+const adminCount = ref(0)
+async function loadAdminCount() {
+  try {
+    const all = await usersApi.list({ page: 1, page_size: 100 })
+    adminCount.value = all.items.filter((u) => u.role === 'admin').length
+  } catch {
+    // 计数失败不阻塞列表；后端「最后一个 admin」防护仍生效
+  }
+}
 
 function isSelf(record: User): boolean {
   return !!userStore.userInfo && record.username === userStore.userInfo.username
@@ -122,16 +146,6 @@ function deleteBlockReason(record: User): string {
   if (isSelf(record)) return t('users.selfDelete')
   if (isLastAdmin(record)) return t('users.lastAdmin')
   return ''
-}
-
-async function load() {
-  loading.value = true
-  try {
-    const page = await usersApi.list({ page: 1, page_size: 100 })
-    rows.value = page.items
-  } finally {
-    loading.value = false
-  }
 }
 
 function openCreate() {
@@ -153,6 +167,7 @@ async function onSubmit() {
     message.success(t('users.created'))
     modalOpen.value = false
     await load()
+    if (form.role === 'admin') await loadAdminCount()
   } catch {
     // 400/409（用户名重复等）已由响应拦截器提示；保留弹窗让用户修改
   } finally {
@@ -170,6 +185,7 @@ async function onRoleChange(record: User, role: Role) {
     const updated = await usersApi.updateRole(record.id, role)
     record.role = updated.role
     message.success(t('users.roleUpdated'))
+    await loadAdminCount()
   } catch {
     // 失败（如后端 409）时按服务端真值回滚显示
     await load()
@@ -179,10 +195,16 @@ async function onRoleChange(record: User, role: Role) {
 async function onDelete(record: User) {
   await usersApi.remove(record.id)
   message.success(t('users.deleted'))
+  // 删空当前页且非首页时回退一页，避免停在空页
+  if (page.value > 1 && rows.value.length === 1) page.value -= 1
   await load()
+  await loadAdminCount()
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadAdminCount()
+})
 </script>
 
 <style scoped>

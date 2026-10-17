@@ -109,6 +109,8 @@ interface GrantRow {
 
 const { t } = useI18n()
 
+// 授权矩阵是可编辑表单（行随增删变化），且每角色授权条数有界（数据源×3 + 工具 +
+// 操作），不加分页：客户端翻页会把「新增一条」与其它行的编辑上下文拆散。
 const role = ref<string>('viewer')
 const rows = ref<GrantRow[]>([])
 const loading = ref(false)
