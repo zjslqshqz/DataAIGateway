@@ -1,6 +1,6 @@
 <template>
   <PageContainer :title="$t('datasource.basicInfo')">
-    <AsyncState :loading="loading">
+    <AsyncState :loading="loading" :error="error" :retry="load">
       <a-descriptions bordered :column="2" size="middle">
         <a-descriptions-item :label="$t('datasource.id')">{{ data?.id }}</a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.name')">{{ data?.name }}</a-descriptions-item>
@@ -67,6 +67,7 @@ import PageContainer from '@/layout/PageContainer.vue'
 import AsyncState from '@/components/AsyncState.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as dsApi from '@/api/datasource'
+import { errorMessage } from '@/utils/errorMessage'
 import type { DataSource, DataSourceHealth } from '@/types/datasource'
 
 const route = useRoute()
@@ -74,12 +75,17 @@ const { t } = useI18n()
 const loading = ref(false)
 const testing = ref(false)
 const data = ref<DataSource | null>(null)
+const error = ref('')
 const health = ref<DataSourceHealth | null>(null)
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     data.value = await dsApi.getDetail(String(route.params.id))
+  } catch (e) {
+    // 失败时展示错误态 + 重试，而非渲染一页空字段（FE2）
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }

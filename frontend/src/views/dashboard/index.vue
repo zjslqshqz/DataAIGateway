@@ -1,6 +1,10 @@
 <template>
   <PageContainer :title="$t('dashboard.title')">
-    <a-alert v-if="error" class="mb-16" type="error" show-icon :message="$t('dashboard.loadFailed')" />
+    <a-alert v-if="error" class="mb-16" type="error" show-icon :message="error || $t('dashboard.loadFailed')">
+      <template #action>
+        <a-button size="small" @click="load">{{ $t('common.retry') }}</a-button>
+      </template>
+    </a-alert>
     <a-row :gutter="[16, 16]">
       <a-col :xs="24" :sm="12" :md="6">
         <a-card><a-statistic :title="$t('dashboard.totalDatasources')" :value="dsStore.total" /></a-card>
@@ -97,6 +101,7 @@ import AsyncState from '@/components/AsyncState.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
 import { useDataSourceStore } from '@/stores/datasource'
+import { errorMessage } from '@/utils/errorMessage'
 import type { AuditLog } from '@/types/audit'
 import { auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
 
@@ -182,7 +187,7 @@ async function load() {
       ? Math.round(span.items.reduce((a, l) => a + (l.duration_ms ?? 0), 0) / span.items.length)
       : 0
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e)
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }

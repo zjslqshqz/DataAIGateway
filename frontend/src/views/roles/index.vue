@@ -1,5 +1,13 @@
 <template>
-  <AppListPage :title="$t('roles.title')" :data-source="rows" :loading="loading" row-key="_key" size="small">
+  <AppListPage
+    :title="$t('roles.title')"
+    :data-source="rows"
+    :loading="loading"
+    :error="error"
+    row-key="_key"
+    size="small"
+    @retry="loadGrants"
+  >
     <template #filters>
       <a-form layout="inline">
         <a-form-item :label="$t('roles.role')">
@@ -96,6 +104,7 @@ import { useI18n } from 'vue-i18n'
 import AppListPage from '@/components/AppListPage.vue'
 import * as datasourceApi from '@/api/datasource'
 import * as rolesApi from '@/api/roles'
+import { errorMessage } from '@/utils/errorMessage'
 import { EDITABLE_ROLES, GRANT_KINDS, OPERATIONS, type GrantKind } from '@/types/roles'
 import { BASE_TOOLS } from '@/utils/mcpTools'
 
@@ -114,6 +123,7 @@ const { t } = useI18n()
 const role = ref<string>('viewer')
 const rows = ref<GrantRow[]>([])
 const loading = ref(false)
+const error = ref('')
 const saving = ref(false)
 const datasourceOptions = ref<{ value: string }[]>([])
 /** Serialised server state, to tell whether the form has been touched. */
@@ -161,10 +171,13 @@ async function loadDatasources() {
 async function loadGrants() {
   if (!role.value) return
   loading.value = true
+  error.value = ''
   try {
     const data = await rolesApi.getGrants(role.value)
     rows.value = data.grants.map(toRow)
     baseline.value = snapshot(rows.value)
+  } catch (e) {
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }

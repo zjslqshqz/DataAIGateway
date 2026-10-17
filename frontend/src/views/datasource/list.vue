@@ -3,11 +3,13 @@
     :title="$t('datasource.list')"
     :data-source="store.list"
     :loading="store.loading"
+    :error="store.error"
     row-key="id"
     :pagination="pagination"
     :row-selection="rowSelection"
     scroll-x="max-content"
     @change="onTableChange"
+    @retry="load"
   >
     <template #extra>
       <a-space>
@@ -191,7 +193,8 @@ const pagination = computed(() => ({
 }))
 
 function load() {
-  return store.fetchList({ ...query, page: page.value, page_size: pageSize.value })
+  // store 记录 error 后重抛；这里吞掉避免未处理拒绝，UI 走 store.error + @retry
+  return store.fetchList({ ...query, page: page.value, page_size: pageSize.value }).catch(() => undefined)
 }
 function onSearch() {
   page.value = 1
@@ -274,6 +277,8 @@ async function onRefresh() {
   refreshing.value = true
   try {
     await load()
+    // 列表拉取失败时不再误报「已刷新」（store.error 已置位）
+    if (store.error) return
     await refreshHealth()
     message.success(t('datasource.healthRefreshed'))
   } finally {

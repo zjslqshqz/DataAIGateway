@@ -24,6 +24,7 @@ export default {
     comingSoon: 'Coming soon',
     empty: 'No data',
     error: 'Something went wrong',
+    retry: 'Retry',
   },
   menu: {
     dashboard: 'Dashboard',
@@ -392,6 +393,7 @@ export default {
     '404': 'Page not found',
     network: 'Network error',
     requestFailed: 'Request failed',
+    loadFailed: 'Failed to load',
     unauthorized: 'Session expired, please sign in again',
     forbidden: 'You are not allowed to access this resource',
     boundaryTitle: 'Something went wrong',

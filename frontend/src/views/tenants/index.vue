@@ -3,10 +3,12 @@
     :title="$t('tenants.title')"
     :data-source="rows"
     :loading="loading"
+    :error="error"
     row-key="id"
     size="small"
     :pagination="pagination"
     @change="onTableChange"
+    @retry="load"
   >
     <template #extra>
       <a-button type="primary" data-testid="tenant-create" @click="openCreate">
@@ -92,6 +94,7 @@ import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
 import * as tenantsApi from '@/api/tenant'
+import { errorMessage } from '@/utils/errorMessage'
 import type { Tenant } from '@/types/tenant'
 
 /** 平台引导租户，禁删（契约 §5.4）。 */
@@ -103,6 +106,7 @@ const { t } = useI18n()
 
 const rows = ref<Tenant[]>([])
 const loading = ref(false)
+const error = ref('')
 const saving = ref(false)
 const page = ref(1)
 const pageSize = ref(20)
@@ -150,10 +154,13 @@ function onTableChange(p: any) {
 
 async function load() {
   loading.value = true
+  error.value = ''
   try {
     const res = await tenantsApi.list({ page: page.value, page_size: pageSize.value })
     rows.value = res.items
     total.value = res.total
+  } catch (e) {
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }

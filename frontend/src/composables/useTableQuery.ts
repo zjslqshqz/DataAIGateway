@@ -1,4 +1,5 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { errorMessage } from '@/utils/errorMessage'
 
 /**
  * 列表页分页 / 加载 / 错误态 composable（`docs/dev-plan-v3.md` §2.2 FE1 沉淀）。
@@ -49,8 +50,8 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
       rows.value = res.items
       total.value = res.total
     } catch (e) {
-      // 保留上一次成功数据，错误条 + 重试按钮负责可感知与可恢复（FE2）
-      error.value = e instanceof Error ? e.message : String(e)
+      // 保留上一次成功数据，错误态 + 重试按钮负责可感知与可恢复（FE2）
+      error.value = errorMessage(e)
     } finally {
       loading.value = false
     }

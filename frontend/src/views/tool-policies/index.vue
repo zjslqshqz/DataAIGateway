@@ -3,9 +3,11 @@
     :title="$t('toolPolicy.title')"
     :data-source="rows"
     :loading="loading"
+    :error="error"
     row-key="name"
     size="small"
     :empty-text="$t('toolPolicy.noRows')"
+    @retry="reload"
   >
     <template #filters>
       <a-form layout="inline">
@@ -117,6 +119,7 @@ import { useI18n } from 'vue-i18n'
 import AppListPage from '@/components/AppListPage.vue'
 import * as datasourceApi from '@/api/datasource'
 import * as mcpApi from '@/api/mcp'
+import { errorMessage } from '@/utils/errorMessage'
 import type { DataSource } from '@/types/datasource'
 import type { ToolPolicy, ToolPolicyPayload } from '@/types/mcp'
 import { BASE_TOOLS, qualifiedToolName } from '@/utils/mcpTools'
@@ -141,6 +144,7 @@ const loadingSources = ref(false)
 const datasourceId = ref<string | undefined>()
 const rows = ref<PolicyRow[]>([])
 const loading = ref(false)
+const error = ref('')
 const saving = reactive<Record<string, boolean>>({})
 /** 服务端已知值，用于判断某行是否被改动。 */
 const baseline = reactive<Record<string, string>>({})
@@ -219,6 +223,8 @@ async function loadSources() {
     if (!datasourceId.value && sources.value.length) {
       datasourceId.value = sources.value[0].id
     }
+  } catch (e) {
+    error.value = errorMessage(e)
   } finally {
     loadingSources.value = false
   }
@@ -230,6 +236,7 @@ async function loadPolicies() {
     return
   }
   loading.value = true
+  error.value = ''
   try {
     // The list endpoint hides disabled tools, so the six names are derived from
     // the data source id instead — otherwise a disabled tool could never be
@@ -243,9 +250,17 @@ async function loadPolicies() {
       baseline[row.name] = snapshot(row)
       return row
     })
+  } catch (e) {
+    error.value = errorMessage(e)
   } finally {
     loading.value = false
   }
+}
+
+/** 错误态重试：数据源下拉与策略行都重拉。 */
+function reload() {
+  error.value = ''
+  return Promise.all([loadSources(), loadPolicies()])
 }
 
 async function put(row: PolicyRow, payload: ToolPolicyPayload) {

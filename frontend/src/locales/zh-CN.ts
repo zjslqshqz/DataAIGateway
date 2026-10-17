@@ -24,6 +24,7 @@ export default {
     comingSoon: '功能建设中',
     empty: '暂无数据',
     error: '出错了',
+    retry: '重试',
   },
   menu: {
     dashboard: '仪表盘',
@@ -366,6 +367,7 @@ export default {
     '404': '页面不存在',
     network: '网络错误',
     requestFailed: '请求失败',
+    loadFailed: '加载失败',
     unauthorized: '登录已过期，请重新登录',
     forbidden: '无权限访问该资源',
     boundaryTitle: '页面出错了',

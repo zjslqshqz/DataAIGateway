@@ -3,10 +3,12 @@
     :title="$t('users.title')"
     :data-source="rows"
     :loading="loading"
+    :error="error"
     row-key="id"
     size="small"
     :pagination="pagination"
     @change="onTableChange"
+    @retry="load"
   >
     <template #extra>
       <a-button type="primary" data-testid="user-create" @click="openCreate">
@@ -99,7 +101,7 @@ const { t } = useI18n()
 const userStore = useUserStore()
 
 // 服务端分页（契约 §2：GET /api/v1/users 支持 page/page_size）
-const { rows, page, loading, pagination, load, onTableChange } = useTableQuery<User>({
+const { rows, page, loading, error, pagination, load, onTableChange } = useTableQuery<User>({
   fetch: ({ page, page_size }) => usersApi.list({ page, page_size }),
 })
 const saving = ref(false)
