@@ -181,6 +181,64 @@ impl AuditRepo {
         Ok(rows)
     }
 
+    /// Oldest-first batch restricted to a **single tenant** (BE3,
+    /// `interfaces.md` §17.3): same window and ordering as
+    /// [`AuditRepo::fetch_older_than`], plus `AND tenant_id = $2`. Backs
+    /// `crate::retention::purge_tenant_once`.
+    pub async fn fetch_older_than_for_tenant(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: i64,
+        tenant_id: &str,
+    ) -> Result<Vec<AuditLog>, PlatformError> {
+        let rows = sqlx::query_as::<_, AuditLog>(
+            "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
+             duration_ms, status, created_at FROM audit_logs \
+             WHERE created_at < $1 AND tenant_id = $2 ORDER BY created_at ASC, id ASC LIMIT $3",
+        )
+        .bind(cutoff)
+        .bind(tenant_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Oldest-first batch that **excludes** the given tenants (BE3,
+    /// `interfaces.md` §17.3): the global retention pass skips tenants that
+    /// carry their own `audit.retention_days.<tenant>` override, so a shorter
+    /// global window can never delete rows a longer per-tenant window still
+    /// protects.
+    ///
+    /// An **empty** `excluded` list degrades to "no exclusion at all": the
+    /// clause is omitted rather than sent as an empty array, so the result is
+    /// identical to [`AuditRepo::fetch_older_than`] (never an empty result
+    /// set). The list is bound as one array parameter (`<> ALL($1)`).
+    pub async fn fetch_older_than_excluding(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: i64,
+        excluded: &[String],
+    ) -> Result<Vec<AuditLog>, PlatformError> {
+        let mut qb = QueryBuilder::<Postgres>::new(
+            "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
+             duration_ms, status, created_at FROM audit_logs WHERE created_at < ",
+        );
+        qb.push_bind(cutoff);
+        if !excluded.is_empty() {
+            qb.push(" AND tenant_id <> ALL(")
+                .push_bind(excluded.to_vec())
+                .push(")");
+        }
+        qb.push(" ORDER BY created_at ASC, id ASC LIMIT ")
+            .push_bind(limit);
+        let rows = qb
+            .build_query_as::<AuditLog>()
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows)
+    }
+
     /// Rows created strictly before `cutoff`, counted without touching them.
     /// Backs the `audit purge --dry-run` preview (`crate::retention`).
     pub async fn count_older_than(&self, cutoff: DateTime<Utc>) -> Result<u64, PlatformError> {
@@ -188,6 +246,24 @@ impl AuditRepo {
             "SELECT COUNT(*)::BIGINT FROM audit_logs WHERE created_at < $1",
         )
         .bind(cutoff)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count as u64)
+    }
+
+    /// Rows of **one tenant** created strictly before `cutoff`, counted
+    /// without touching them. Backs the tenant-scoped
+    /// `audit purge --tenant --dry-run` preview (BE3).
+    pub async fn count_older_than_for_tenant(
+        &self,
+        cutoff: DateTime<Utc>,
+        tenant_id: &str,
+    ) -> Result<u64, PlatformError> {
+        let count: i64 = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*)::BIGINT FROM audit_logs WHERE created_at < $1 AND tenant_id = $2",
+        )
+        .bind(cutoff)
+        .bind(tenant_id)
         .fetch_one(&self.pool)
         .await?;
         Ok(count as u64)

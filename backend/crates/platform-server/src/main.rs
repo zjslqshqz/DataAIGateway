@@ -103,11 +103,19 @@ async fn main() -> anyhow::Result<()> {
     // Publish `platform_datasource_health` for every registered data source.
     tokio::spawn(metrics::run_datasource_health_reporter(registry.clone()));
 
-    // Audit retention/archival loop (B3, `interfaces.md` §17). Self-gates on the
-    // hot-reloaded `audit.*` config: it purges only when `enabled` and
-    // `retention_days > 0`, and re-reads the config every tick, so changes take
-    // effect without a restart. Idles otherwise.
-    tokio::spawn(run_retention_loop(hot.clone(), storage.audit()));
+    // Audit retention/archival loop (B3 + BE3, `interfaces.md` §17). Self-gates
+    // on the hot-reloaded `audit.*` config: the global pass purges only when
+    // `enabled` and `retention_days > 0`, and the loop re-reads the config
+    // every tick, so changes take effect without a restart. Idles otherwise.
+    // BE3: each tick it also purges every tenant carrying an
+    // `audit.retention_days.<tenant>` settings override with that tenant's own
+    // window, then runs the global pass excluding those tenants — hence the
+    // `SettingsRepo` handle.
+    tokio::spawn(run_retention_loop(
+        hot.clone(),
+        storage.audit(),
+        storage.settings(),
+    ));
 
     // --- MCP routing (BE-07) --------------------------------------------
     // Targets are the live data sources; `DatasourceToolBackend` executes them
