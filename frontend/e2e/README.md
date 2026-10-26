@@ -25,6 +25,7 @@ pnpm e2e:ui               # 交互模式
 | `E2E_VIEWER_USER` / `E2E_VIEWER_PASSWORD` | 权限用例的 viewer 账号（不给则跳过） | — |
 | `E2E_METRICS=1` | 断言 `/metrics`(15020) 含 `platform_` 指标 | 跳过 |
 | `E2E_DB_CHECK=1` | 「直连 PG 断言 `credential_enc` 无明文」用例 | 跳过 |
+| `E2E_TENANT2` / `E2E_TENANT2_USER` / `E2E_TENANT2_PASSWORD` | 第二租户的真实账号（多租户登录用例；不给则跳过） | — |
 
 Vite dev server 侧（dev 镜像用）：`VITE_DEV_HOST`（默认 `0.0.0.0`）、`VITE_DEV_PORT`、
 `VITE_API_TARGET`（默认 `http://localhost:3000`）、`VITE_MCP_TARGET`（默认 `http://localhost:3001`）。
@@ -42,6 +43,7 @@ Vite dev server 侧（dev 镜像用）：`VITE_DEV_HOST`（默认 `0.0.0.0`）�
 | `07-ports.spec.ts` | `/api/v1/health`、MCP(3001) 401、`/metrics`(15020) |
 | `08-test-connection.spec.ts` | 未保存即测「测试连接」，失败展示**真实原因**（PR#10 回归） |
 | `09-smoke.spec.ts` | 仪表盘 / 审计 / 设置 冒烟 |
+| `14-tenant-login.spec.ts` | 多租户登录：省略/空串/显式 default 等价、未知租户与口令错误的 401 逐字节一致（防租户探测）、跨租户同名账号不可登录、登录页租户框 |
 
 ## 说明
 
