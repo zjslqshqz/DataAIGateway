@@ -1,6 +1,7 @@
 # DataAIGateway 开发计划 v3（拓展与优化方向）
 
 > 制定日期：2026-10-15 · 基线：`main @ 225f295`（已打 tag `v0.0.1`，单镜像多架构）
+> **状态更新：2026-10-26**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）**已并入 `main@c115130`**，逐条对账见 **§6**；M7 进行中。
 > 前序计划：`docs/dev-plan-v2.md`（A–F 全部收口）、`docs/progress.md`（t1–t16 收官，16/16 done）
 > 选题来源：本轮「基于现有功能，讨论可拓展 / 可优化方向」小组选题（Agent Home 频道 `0d767bde`）——**后端工程 / 前端工程B / CI 工程 各 5 条**，主管逐条读码复核
 > 定位：**增量路线图**。只列「现有功能的上限 / 空白 / 易用性 / 可靠性 / 性能 / 安全」六个切面，不重复已交付叙事，不改动 v2 结论。
@@ -124,10 +125,10 @@
 
 **建议里程碑**
 
-- **M5（前端护栏 + CI 韧性，低风险快赢）**：FE1/FE2/FE3 + CI1/CI2。纯前端 + `.cnb.yml`，互不阻塞，先摘 P0。
-- **M6（多租户闭环）**：BE2 → BE1 →（BE3），前后端一体的「多租户真正可用」叙事；BE1 含前端登录页租户输入。
-- **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。
-- **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。
+- **M5（前端护栏 + CI 韧性，低风险快赢）**：FE1/FE2/FE3 + CI1/CI2。纯前端 + `.cnb.yml`，互不阻塞，先摘 P0。**状态：已交付（2026-10-17，`c115130`）**，FE1 的排序部分未做、转 M7。
+- **M6（多租户闭环）**：BE2 → BE1 →（BE3），前后端一体的「多租户真正可用」叙事；BE1 含前端登录页租户输入。**状态：已交付（2026-10-17，`c115130`）**，串行顺序按 BE2→BE1 执行。
+- **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。**状态：进行中（2026-10-26）**；另并入原 FE1 遗留的「服务端排序」。
+- **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。**状态：未开始**。
 
 ---
 
@@ -144,12 +145,35 @@
 
 ## 5. 待决策 / 待确认
 
-1. **M5 是否先做**（纯前端 + CI 快赢，零后端依赖）——建议是。
-2. **BE1 登录契约**：`tenant` 放 body 还是 header？（影响前端与限速策略）——建议 body 可选字段，缺省 `default`。
+1. **M5 是否先做**（纯前端 + CI 快赢，零后端依赖）——建议是。**已决（2026-10-17）：先做，且已交付（§6）。**
+2. **BE1 登录契约**：`tenant` 放 body 还是 header？（影响前端与限速策略）——建议 body 可选字段，缺省 `default`。**已决：body 可选字段，见 `interfaces.md §4.1`（已冻结并交付）。**
 3. **BE5 细节**：`credential reencrypt` 轮换后「运行实例如何感知」需后端工程出正式方案（当前仅方向）。
 4. **CI3 安全门禁上线姿态**：先「仅报告」一段时间再收紧阈值，是否认可。
 5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？范围较大，建议拆单。
-6. **FE3 交互变更**是否需产品确认（危险操作加确认会变重）。
+6. **FE3 交互变更**是否需产品确认（危险操作加确认会变重）。**已决：确认已加（`Popconfirm` / `Modal.confirm`），2026-10-17 交付。**
+
+---
+
+## 6. 交付状态对账（2026-10-26 更新）
+
+> 口径与 `docs/progress.md` 一致，事实来源 = `main@c115130` 的提交，命令：`git log --oneline --no-merges` / `git show --stat <sha>`。
+> 验证分级：**已验证** = 本批有可复现命令与输出；**未验证** = 提交自述绿但本批未复跑（沙箱无 `cargo`、无 `node_modules`）。
+
+| 条目 | 状态 | 落地提交 | 事实 / 缺口 |
+|---|---|---|---|
+| **FE1** 列表页分页 + 横向滚动 | **部分交付** | `169771e` | 新增 `useTableQuery` / `useClientPagination`，`users` 走服务端分页、`mcp-external` 走客户端分页、`AppListPage.scrollX` 默认 `max-content`（7 页生效）。**排序（sorter）未做**：`frontend/src` 内 `sorter` 0 命中，4 个列表端点契约无排序参数、固定 `ORDER BY` → 须先改 `interfaces.md §2`（M7 批次待办） |
+| **FE2** 请求失败可见 + 重试 | **已交付** | `adb2752` | `AppListPage`/`AsyncState` 改 `a-result status="error"` + 重试；`utils/errorMessage.ts`；7 个列表页绑 `:error`/`@retry`；`datasource/detail` 白屏修复；`dashboard` 错误提示 |
+| **FE3** 危险 / 提权操作二次确认 | **已交付** | `a6eb6bb` | `users` 改角色、`tool-policies` 恢复默认、`mcp-debug` 删模板全部走确认，失败回滚 |
+| **CI1** 全 job `timeout` + e2e 启动类重试 | **已交付** | `f07d8fb` | `.cnb.yml` 30 处 `timeout`、`e2e-ci` 3 处 `retry: 1`；YAML 经 `npx js-yaml` 解析通过（已验证）；流水线实跑未验证 |
+| **CI2** 失败时上传 Playwright 报告 / trace | **已交付** | `1ed67ce` | `failStages` 打包 `playwright-report`/`test-results` + 后端日志，`cnbcool/attachments` 传为 commit 附件（`ttl: 30`、`allowFailure: true`）；实跑未验证 |
+| **BE2** 新增 `tenant:manage` | **已交付** | `e82b32a` | `Permission` 5→6，wire `tenant:manage`，回退仅 admin 但可显式授予；`handlers/tenants.rs` 改用新权限点；前端 `types/roles.ts` 同步 |
+| **BE1** 多租户登录打通 | **已交付** | `8f8187a` | 登录 body 可选 `tenant`（缺省 `default`）、按 `(tenant, username)` 查、失败统一 401；`LoginRateLimiter` 10 次/60s/(IP,username) → 429；前端登录页加租户输入 |
+| **BE3** 审计保留按租户覆盖 / 清理 | **已交付** | `94dccd4` | settings 前缀键 `audit.retention_days.<tenant>`、`purge_tenant_once`、全局批排除覆盖租户、指标加 `tenant` label、CLI `--tenant`；**未新增迁移**；`repos.rs` +199 行 |
+| **M6 契约冻结** | **已交付** | `7b83abc` | `interfaces.md §4.1`（登录）/ §11.1（`tenant:manage`）/ §17.1–§17.5（按租户保留） |
+| **FE4 / CI3 / CI4**（M7） | 截至 `c115130` 未交付 | — | M7 批次在办（分包收口 / 供应链门禁 / digest + 覆盖率）；**交付后请更新本行** |
+| **BE4 / BE5 / FE5 / CI5**（M8） | 截至 `c115130` 未交付 | — | 低优先，未排期 |
+
+**本批未验证项（须在合并前补跑）**：`cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace`（本沙箱无 cargo）、`pnpm verify`（无 `node_modules`）、CNB 流水线实跑（`e2e-ci` 的 CI1/CI2 改动只有在真实 PR 上才会被触发）。
 
 ---
 
@@ -158,3 +182,4 @@
 - 选题频道：Agent Home `DataAIGateway 下一步开发（CI 修复+去重 / 后端 / 前端）`（`0d767bde`）
 - 任务：t17（后端工程，done）/ t18（前端工程B，done）/ t19（CI 工程，done）
 - 本条计划所有引用均已对上 `main@225f295`；实现前若代码有漂移，以实现时 `main` 为准。
+- **2026-10-26 对账**：M5/M6 落地情况见 §6，对应 `main@c115130`（`git log --oneline --no-merges` 中的 `f07d8fb`/`1ed67ce`/`169771e`/`adb2752`/`a6eb6bb`/`7b83abc`/`e82b32a`/`8f8187a`/`94dccd4`）。
