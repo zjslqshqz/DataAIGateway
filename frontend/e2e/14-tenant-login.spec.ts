@@ -170,7 +170,7 @@ test.describe('多租户登录 · 接口契约', () => {
       headers: { Authorization: `Bearer ${token}` },
       failOnStatusCode: false,
     })
-    expect(userinfo.status).toBe(200)
+    expect(userinfo.status()).toBe(200)
     const body = (await userinfo.json()) as { data?: { username: string; tenant_id: string } }
     expect(body.data?.username).toBe(TEST_USER)
     expect(body.data?.tenant_id).toBe(DEFAULT_TENANT)
