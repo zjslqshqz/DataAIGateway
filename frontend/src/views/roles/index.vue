@@ -43,7 +43,7 @@
         </a-select>
       </template>
     </a-table-column>
-    <a-table-column key="target" :title="$t('roles.target')">
+    <a-table-column key="target" :title="$t('roles.target')" :sorter="byString('target')">
       <template #default="{ record }">
         <a-select
           v-if="record.kind === 'operation'"
@@ -107,6 +107,7 @@ import * as rolesApi from '@/api/roles'
 import { errorMessage } from '@/utils/errorMessage'
 import { EDITABLE_ROLES, GRANT_KINDS, OPERATIONS, type GrantKind } from '@/types/roles'
 import { BASE_TOOLS } from '@/utils/mcpTools'
+import { byString } from '@/composables/useTableQuery'
 
 /** A locally editable row; `_key` keeps the table's row identity stable. */
 interface GrantRow {

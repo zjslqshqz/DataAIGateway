@@ -24,8 +24,13 @@
     </template>
 
     <a-table-column key="id" :title="$t('tenants.id')" data-index="id" />
-    <a-table-column key="name" :title="$t('tenants.name')" data-index="name" />
-    <a-table-column key="created_at" :title="$t('tenants.createdAt')" data-index="created_at" />
+    <a-table-column key="name" :title="$t('tenants.name')" data-index="name" :sorter="byString('name')" />
+    <a-table-column
+      key="created_at"
+      :title="$t('tenants.createdAt')"
+      data-index="created_at"
+      :sorter="byDate('created_at')"
+    />
     <a-table-column key="actions" :title="$t('common.actions')" :width="160">
       <template #default="{ record }">
         <a @click="openRename(record)">{{ $t('common.edit') }}</a>
@@ -93,6 +98,7 @@ import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
+import { byDate, byString } from '@/composables/useTableQuery'
 import * as tenantsApi from '@/api/tenant'
 import { errorMessage } from '@/utils/errorMessage'
 import type { Tenant } from '@/types/tenant'
@@ -147,6 +153,8 @@ const pagination = computed(() => ({
 }))
 
 function onTableChange(p: any) {
+  // 仅翻页 / 改页大小时重新拉取；点列头排序由表格在内存中完成（后端列表接口暂无排序参数）
+  if (p.current === page.value && p.pageSize === pageSize.value) return
   page.value = p.current
   pageSize.value = p.pageSize
   load()

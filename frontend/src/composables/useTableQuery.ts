@@ -57,12 +57,16 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
     }
   }
 
-  /** `<a-table>` 翻页 / 改页大小：同步状态后重新拉取。 */
+  /**
+   * `<a-table>` 的 change 回调：只有在页码 / 页大小变化时才重新拉取。
+   * 点列头排序时 antd 已在内存里排好当前页，不需要再打一次接口。
+   */
   function onTableChange(pagination: unknown) {
     const p = pagination as { current: number; pageSize: number }
+    const paging = p.current !== page.value || p.pageSize !== pageSize.value
     page.value = p.current
     pageSize.value = p.pageSize
-    return load()
+    if (paging) return load()
   }
 
   if (options.immediate !== false) void load()
@@ -78,6 +82,47 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
     load,
     reload: load,
     onTableChange,
+  }
+}
+
+/**
+ * 列排序比较器（FE1）。
+ *
+ * 后端列表接口目前只接受 `page` / `page_size`，没有排序参数，因此这里提供的是
+ * **当前页内**的排序：交给 antd 表格在内存里比较，翻页后重新按后端默认顺序返回。
+ * 待后端补 `sort_by` / `order` 后再切换为服务端排序（届时只需在本文件里换成
+ * 解析 `sorter` 并塞进 fetch 参数）。
+ */
+/** 取某一行的字段值；行类型由各页面决定，这里只按 key 读。 */
+function field(row: unknown, key: string): unknown {
+  return (row as Record<string, unknown> | null | undefined)?.[key]
+}
+
+/** 字符串列：按 `localeCompare`，空值当空串处理。 */
+export function byString(key: string) {
+  return (a: unknown, b: unknown) =>
+    String(field(a, key) ?? '').localeCompare(String(field(b, key) ?? ''), 'zh-Hans-CN')
+}
+
+/** 数值列：非数值排最后。 */
+export function byNumber(key: string) {
+  return (a: unknown, b: unknown) => {
+    const x = field(a, key)
+    const y = field(b, key)
+    if (typeof x !== 'number') return typeof y === 'number' ? 1 : 0
+    if (typeof y !== 'number') return -1
+    return x - y
+  }
+}
+
+/** 时间列：按时间戳比较，解析失败的排最后。 */
+export function byDate(key: string) {
+  return (a: unknown, b: unknown) => {
+    const x = Date.parse(String(field(a, key) ?? ''))
+    const y = Date.parse(String(field(b, key) ?? ''))
+    if (Number.isNaN(x)) return Number.isNaN(y) ? 0 : 1
+    if (Number.isNaN(y)) return -1
+    return x - y
   }
 }
 

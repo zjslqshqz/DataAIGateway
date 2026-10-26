@@ -88,10 +88,18 @@ withDefaults(
   },
 )
 
-const emit = defineEmits<{ (e: 'change', pagination: unknown): void; (e: 'retry'): void }>()
+const emit = defineEmits<{
+  (e: 'change', pagination: unknown, filters: unknown, sorter: unknown): void
+  (e: 'retry'): void
+}>()
 
-function onChange(pagination: unknown) {
-  emit('change', pagination)
+/**
+ * 透传 antd 表格的 `change(pagination, filters, sorter)` 三件套。
+ * 排序目前在表格内部完成（后端无排序参数），但 sorter 仍要透出，
+ * 供页面做埋点或后续切服务端排序（FE1）。
+ */
+function onChange(pagination: unknown, filters: unknown, sorter: unknown) {
+  emit('change', pagination, filters, sorter)
 }
 
 /** 错误态「重试」：由页面重新拉取（FE2）。 */

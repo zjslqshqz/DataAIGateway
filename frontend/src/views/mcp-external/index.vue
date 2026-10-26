@@ -16,7 +16,7 @@
       </a-button>
     </template>
 
-    <a-table-column key="name" :title="$t('mcpExternal.name')" data-index="name" />
+    <a-table-column key="name" :title="$t('mcpExternal.name')" data-index="name" :sorter="byString('name')" />
     <a-table-column key="transport" :title="$t('mcpExternal.transport')" :width="100">
       <template #default="{ record }">
         <a-tag :color="record.transport === 'http' ? 'blue' : 'green'">{{ record.transport }}</a-tag>
@@ -30,7 +30,12 @@
         </a-tag>
       </template>
     </a-table-column>
-    <a-table-column key="created_at" :title="$t('mcpExternal.createdAt')" data-index="created_at" />
+    <a-table-column
+      key="created_at"
+      :title="$t('mcpExternal.createdAt')"
+      data-index="created_at"
+      :sorter="byDate('created_at')"
+    />
     <a-table-column key="actions" :title="$t('common.actions')" :width="100">
       <template #default="{ record }">
         <a-popconfirm
@@ -87,7 +92,7 @@ import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import AppListPage from '@/components/AppListPage.vue'
-import { useClientPagination } from '@/composables/useTableQuery'
+import { byDate, byString, useClientPagination } from '@/composables/useTableQuery'
 import * as mcpApi from '@/api/mcp'
 import { errorMessage } from '@/utils/errorMessage'
 import type { ExternalTarget } from '@/types/mcp'
