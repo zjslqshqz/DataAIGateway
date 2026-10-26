@@ -148,6 +148,122 @@ main:
           timeout: 5m
           script: cd frontend && pnpm build
 
+    # ── CI3：供应链门禁（**先「仅报告」**：两个 stage 都 allowFailure + trivy --exit-code 0，
+    #    只产报告、不拦合并；收紧阈值留给下一批，见 docs/dev-plan-v3.md CI3）。
+    #    设计取舍：
+    #    · 与 backend-ci / frontend-ci 并行，不占 PR 关键路径；
+    #    · ifModify 只在「依赖清单 / 构建定义」变化时触发——纯源码 PR 直接跳过；
+    #      代价是「依赖漂移但锁文件没变」这类问题由 release 阶段的镜像扫描兜底；
+    #    · 镜像本身的扫描放在 release-amd64（镜像已进制品库、可按引用远程扫描），
+    #      不在 PR 里做：DinD 下 `docker save` 的产物无法 bind mount 进扫描容器。
+    - name: security-ci
+      ifModify:
+        - backend/Cargo.lock
+        - backend/Cargo.toml
+        - "**/Cargo.toml"
+        - frontend/pnpm-lock.yaml
+        - deploy/**
+        - .cnb.yml
+      docker:
+        image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+        volumes:
+          # cargo-audit 编译出来的二进制缓存在节点级卷上：首次 ~3-5min，之后秒级
+          - /workspace/.ci-cache:copy-on-write
+      env:
+        CARGO_INCREMENTAL: "0"
+      stages:
+        - name: cargo audit (report only)
+          # 首次要编译 cargo-audit（依赖树较大，且 cargo-audit 的 git2 依赖需要
+          # pkg-config + libssl-dev —— rust:*-slim 不自带，下面显式装）
+          timeout: 15m
+          allowFailure: true
+          script: |
+            set -eu
+            BIN=/workspace/.ci-cache/audit/bin/cargo-audit
+            if [ ! -x "$BIN" ]; then
+              echo "cargo-audit 未缓存 → 首次安装（apt 装 git2 的构建依赖 + cargo install）"
+              apt-get update
+              apt-get install -y --no-install-recommends pkg-config libssl-dev
+              rm -rf /var/lib/apt/lists/*
+              cargo install cargo-audit --locked --root /workspace/.ci-cache/audit
+            fi
+            cd backend
+            # 退出码非 0 表示有 RUSTSEC 命中；本批「仅报告」，故由 allowFailure 兜住，
+            # 报告正文在 stage 日志里（漏洞 id / 受影响 crate / 修复版本）。
+            "$BIN" audit
+        - name: trivy fs (vuln/secret/misconfig, report only)
+          # 官方 trivy 镜像按 digest 固定（与基础镜像同一策略：tag 会被上游重指）
+          image: aquasec/trivy@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8
+          timeout: 10m
+          allowFailure: true
+          script: |
+            # 仅报告：--exit-code 0 恒成功；severity 只收 HIGH/CRITICAL 控噪。
+            # vuln：Cargo.lock / pnpm-lock.yaml 的已知 CVE；
+            # secret：仓库里误提交的密钥；
+            # misconfig：Dockerfile / compose / .cnb.yml 的配置类问题。
+            trivy fs \
+              --scanners vuln,secret,misconfig \
+              --severity HIGH,CRITICAL \
+              --exit-code 0 \
+              --no-progress \
+              --skip-dirs .git \
+              --skip-dirs frontend/node_modules \
+              /workspace
+
+    # ── CI4：后端覆盖率上报（cargo-llvm-cov；**只看趋势、不设阈值**）。
+    #    为什么不塞进 backend-ci：llvm-cov 要用 instrumented RUSTFLAGS 重编，
+    #    与缓存镜像里「非 instrumented」的 target 指纹不匹配 ⇒ 必然全量重编；
+    #    放进 PR 关键路径会把门禁作业拖长数分钟。独立作业 + 专属 target 卷
+    #    （target-cov）既能隔离两种产物，热节点又能复用。
+    - name: coverage-ci
+      ifModify:
+        - backend/**
+      docker:
+        image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+        volumes:
+          # 覆盖率产物与非 instrumented 的 build 产物分开，互不污染指纹
+          - /workspace/backend/target-cov:copy-on-write
+          # cargo-llvm-cov 二进制缓存（首次编译数分钟，之后秒级）
+          - /workspace/.ci-cache:copy-on-write
+      env:
+        CARGO_INCREMENTAL: "0"
+        # 与 backend-ci 一致：config 加载要求非空（fail-fast），CI 用占位值
+        PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
+        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      stages:
+        - name: install cargo-llvm-cov
+          timeout: 20m
+          script: |
+            set -eu
+            # llvm-cov / llvm-profdata 来自 rustup 组件，rust:*-slim 不自带
+            rustup component add llvm-tools-preview
+            if [ ! -x /workspace/.ci-cache/cov/bin/cargo-llvm-cov ]; then
+              echo "cargo-llvm-cov 未缓存 → 首次安装（数分钟，之后走节点卷）"
+              cargo install cargo-llvm-cov --locked --root /workspace/.ci-cache/cov
+            fi
+        - name: coverage
+          # 冷节点要全量重编（instrumented）；热节点复用 target-cov，约等于 cargo test 的耗时
+          timeout: 25m
+          allowFailure: true
+          script: |
+            set -eu
+            export PATH="/workspace/.ci-cache/cov/bin:$PATH"
+            export CARGO_TARGET_DIR=/workspace/backend/target-cov
+            mkdir -p coverage
+            cd backend
+            # lcov 给机器读（后续可接趋势图/第三方），summary 给人读（stage 日志）
+            cargo llvm-cov --workspace --lcov --output-path ../coverage/lcov.info
+            cargo llvm-cov report --summary-only | tee ../coverage/summary.txt
+        - name: upload coverage
+          # 与 e2e 失败产物同一套附件机制；ttl 30 天自动清理
+          image: cnbcool/attachments:latest
+          timeout: 5m
+          allowFailure: true
+          settings:
+            attachments:
+              - ./coverage/*
+            ttl: 30
+
     # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
     # 防止 Dockerfile（原生依赖 / glibc / pnpm 策略等）在合并后才发现回归。
     # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
@@ -398,6 +514,24 @@ $:
               -f deploy/Dockerfile.allinone \
               -t "${IMAGE}:${CNB_BRANCH}-amd64" \
               --push .
+        # CI3：对**刚推送**的镜像跑 trivy（仅报告）。
+        # 用 `--image-src remote` 直接按引用从制品库拉取扫描——不依赖 Docker daemon，
+        # 绕开 DinD 下「本地 tar 在宿主侧不可 bind mount」的坑；凭据与登录同一套 token。
+        - name: trivy image (report only)
+          image: aquasec/trivy@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8
+          timeout: 15m
+          allowFailure: true
+          env:
+            TRIVY_USERNAME: ${CNB_TOKEN_USER_NAME}
+            TRIVY_PASSWORD: ${CNB_TOKEN}
+          script: |
+            trivy image \
+              --image-src remote \
+              --severity HIGH,CRITICAL \
+              --exit-code 0 \
+              --no-progress \
+              "${IMAGE}:${CNB_BRANCH}-amd64"
+
         # 注意：dev 镜像（deploy/Dockerfile.dev）**不由流水线发布**。
         # 需要 dev 环境时请本地构建：docker build -f deploy/Dockerfile.dev -t app:dev .
         # （或直接用 docker-compose.dev.yml，它从源码构建。）
@@ -488,3 +622,25 @@ $:
               -t "${IMAGE}:latest" \
               "${IMAGE}:${CNB_BRANCH}-amd64" \
               "${IMAGE}:${CNB_BRANCH}-arm64"
+
+        # CI4：把本次发布产物的**不可变引用**落成文件 + 日志。
+        # tag（<Tag> / latest）会被下一次发布覆盖，`<image>@sha256:…` 不会；
+        # 部署侧固定到 digest 才能真正复现「这一版」。
+        - name: record released digest
+          # 上一步的 multi-arch manifest 已是 <Tag> 与 :latest 的唯一指向，取它的 digest
+          timeout: 5m
+          script: |
+            set -eu
+            DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${CNB_BRANCH}" \
+              --format '{{.Manifest.Digest}}')
+            printf '%s@%s\n' "${IMAGE}" "${DIGEST}" > released-image.txt
+            echo "released image: $(cat released-image.txt)"
+        - name: upload released digest
+          # 附件留档：部署时从这里取 digest，不用回头翻日志
+          image: cnbcool/attachments:latest
+          timeout: 5m
+          allowFailure: true
+          settings:
+            attachments:
+              - ./released-image.txt
+            ttl: 30
