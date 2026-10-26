@@ -258,8 +258,10 @@ function isSqlField(key: string): boolean {
   return key === 'sql'
 }
 
-function enumOptions(values: unknown[]) {
-  return values.map((v) => ({ label: String(v), value: v }))
+function enumOptions(values: unknown[]): { label: string; value: string | number }[] {
+  return values
+    .filter((v): v is string | number => typeof v === 'string' || typeof v === 'number')
+    .map((v) => ({ label: String(v), value: v }))
 }
 
 function isRequired(key: string): boolean {
@@ -336,7 +338,8 @@ async function onSubmit() {
   }
 }
 
-function onLoadTemplate(id: string) {
+function onLoadTemplate(value: unknown) {
+  const id = String(value)
   const tpl = templates.value.find((x) => x.id === id)
   if (!tpl) return
   for (const k of Object.keys(model)) delete model[k]

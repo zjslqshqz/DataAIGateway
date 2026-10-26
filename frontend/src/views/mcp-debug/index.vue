@@ -22,7 +22,7 @@
                       :title="$t('mcpDebug.deleteTemplateConfirm', { name: record.name })"
                       :ok-text="$t('common.confirm')"
                       :cancel-text="$t('common.cancel')"
-                      @confirm="onDeleteTemplate(record)"
+                      @confirm="onDeleteTemplate(record as { id: string })"
                     >
                       <a-button size="small" danger>{{ $t('common.delete') }}</a-button>
                     </a-popconfirm>
@@ -171,7 +171,7 @@ function refreshTemplates() {
 }
 
 /** 删模板即时生效（本地 localStorage）：补二次确认防误删（FE3）。 */
-function onDeleteTemplate(record: ToolTemplate) {
+function onDeleteTemplate(record: Pick<ToolTemplate, 'id'>) {
   removeTemplate(record.id)
   refreshTemplates()
 }

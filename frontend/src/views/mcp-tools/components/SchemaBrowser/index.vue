@@ -66,7 +66,7 @@
           <template v-else-if="column.dataIndex === 'nullable'">
             {{ record.nullable ? $t('common.yes') : $t('common.no') }}
           </template>
-          <template v-else>{{ record[column.dataIndex] ?? '—' }}</template>
+          <template v-else>{{ record[String(column.dataIndex)] ?? '—' }}</template>
         </template>
       </a-table>
 
@@ -110,6 +110,7 @@
 import { computed, ref } from 'vue'
 import * as mcpApi from '@/api/mcp'
 import type { CatalogTableSchema } from '@/types/mcp'
+import type { TreeProps } from 'ant-design-vue/es/tree'
 
 interface TreeNode {
   title: string
@@ -170,13 +171,15 @@ async function loadSchemas() {
   }
 }
 
-async function onLoadData(node: { key?: unknown; eventKey?: unknown; dataRef?: TreeNode }): Promise<void> {
+type LoadDataFn = NonNullable<TreeProps['loadData']>
+
+const onLoadData: LoadDataFn = async (node) => {
   const key = String(node.key ?? node.eventKey)
   if (!key.startsWith('schema:')) return
   const schema = key.slice('schema:'.length)
   const data = await call('list_tables', { schema })
   const list = Array.isArray(data) ? data : ((data as { tables?: unknown[] })?.tables ?? [])
-  const target = node.dataRef
+  const target = node.dataRef as TreeNode | undefined
   if (!target) return
   target.children = (list as Array<string | { name: string }>).map((tb) => {
     const name = typeof tb === 'string' ? tb : tb.name
