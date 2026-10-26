@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-15 · 对应 `main`（`d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-26 · 对应 `main`（`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结已并入；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -74,6 +74,9 @@ config/   默认配置 default.yaml
 - **权限判定单一来源**（interfaces v2 §11）：`platform-core::GrantStore::authorize(ctx, kind, target)`；gateway 的 `McpRouter` 与 admin 的所有 handler（统一走 `AdminState::authorize(ctx, Permission)`）调用同一处，不再各自读 `Role::can_*`。
 - **按租户的角色授权覆盖**：表 `role_grants`，`kind ∈ {datasource, tool, operation}`；`allow = false` 可收窄单点权限。`tool` 层同时作用于 `tools/list`（工具消失）与调用（403）。**未配置任何授权的租户行为与三角色矩阵完全一致**（穷举测试锁定）。
 - 登录 `admin/<密码>` 返回 JWT；口令用 **Argon2id** 哈希存储。
+- **多租户登录（BE1，2026-10-26，契约 `interfaces.md §4.1`）**：`POST /api/v1/auth/login` body 新增**可选** `tenant`；缺省 / null / 空白一律回落 `AdminState.default_tenant`（非硬编码字符串），旧客户端行为不变。认证改为按 `(tenant, username)` 查（`users` 表已有 `UNIQUE(tenant_id, username)`，**无需改表**）；`tenant` 不存在、用户不存在、口令错误三者返回**相同的 401**，租户 id 词法非法也走同一 401、不单独 400——不让响应成为租户存在性探针。
+- **登录面限速（BE1）**：`LoginRateLimiter`（`handlers/auth.rs`，`DashMap` 固定窗口）键为 `(客户端 IP, username)`，**10 次 / 60 秒**，超限 **429**；登录成功即清除该键计数（不惩罚正常用户输错）。放在 admin 而非 gateway，因为 `ToolGovernor` 只覆盖 MCP 路径。
+- **RBAC 增 `tenant:manage`（BE2，2026-10-26）**：`Permission` 由 5 个扩到 **6 个**（wire `tenant:manage`），回退矩阵**仅 admin**，但可经 `operation` 授权显式授予 operator/viewer；`handlers/tenants.rs` 不再借用 `settings:manage`。契约见 `interfaces.md §11.1`。
 - 鉴权后注入 `TenantContext`（tenant/role/datasource 白名单），所有工具调用按租户隔离。
 
 ### 3.4 限流与审计（platform-gateway / platform-storage）
@@ -87,7 +90,7 @@ config/   默认配置 default.yaml
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | `/api/v1/auth/login` | 登录，返回 `{token, role, tenant_id, expires_at}` |
+| POST | `/api/v1/auth/login` | 登录，返回 `{token, role, tenant_id, expires_at}`；body 为 `{username, password, tenant?}`（**BE1**：`tenant` 可选、缺省 `default`，失败一律 401，限速 10 次/分/`(IP,username)` → 429） |
 | GET | `/api/v1/auth/userinfo` | 当前用户（token 会话刷新时使用） |
 | GET | `/api/v1/datasources` | 数据源列表（按 type/status/keyword 筛选，分页 `{items,total,page,page_size}`） |
 | POST | `/api/v1/datasources` | 注册数据源 |
@@ -104,14 +107,14 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/mcp/prompts/{name}/render` | 渲染提示词（body `{"arguments"}`） |
 | POST | `/api/v1/mcp/sql/precheck` | SQL **只读预检**（不执行）：`{datasource_id, sql}` → `{allowed}` 或 `{allowed:false, reason}`；判定复用 `guard_sql`；数据源不存在 → 404。空串/语法错误返回裁决式 `allowed:false`（§15.1） |
 | GET/POST/DELETE | `/api/v1/mcp/external[/{id}]` | 外部 MCP 目标管理 |
-| GET/POST | `/api/v1/users` | 用户列表 / 创建用户（admin）—— ✅ **已实现（B1，2026-10-15）**，见 `interfaces.md §5.3` |
+| GET/POST | `/api/v1/users` | 用户列表（**支持 `page`/`page_size`，返回 `{items,total,page,page_size}`**；FE1 起前端走服务端分页）/ 创建用户（admin）—— ✅ **已实现（B1，2026-10-15）**，见 `interfaces.md §5.3` |
 | PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级）—— ✅ **已实现（B1，2026-10-15）** |
 | DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删）—— ✅ **已实现（B1，2026-10-15）** |
-| GET/POST | `/api/v1/tenants` | 租户列表（分页）/ 创建（**仅 `default` 租户 admin**）—— ✅ **已实现（B4，2026-10-15）**，见 `interfaces.md §5.4` |
-| GET/PATCH/DELETE | `/api/v1/tenants/{id}` | 读取 / 改名 / 删除（**仅空租户**；`default` 禁删）—— ✅ **已实现（B4，2026-10-15）** |
+| GET/POST | `/api/v1/tenants` | 租户列表（分页）/ 创建（**仅 `default` 租户 admin**）—— ✅ **已实现（B4，2026-10-15）**，见 `interfaces.md §5.4`；权限点已由 `settings:manage` 换为 **`tenant:manage`（BE2，2026-10-26）** |
+| GET/PATCH/DELETE | `/api/v1/tenants/{id}` | 读取 / 改名 / 删除（**仅空租户**；`default` 禁删）；同样走 `tenant:manage` |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
-| GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`） |
+| GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`；**BE3 起另接受前缀 key `audit.retention_days.<tenant_id>`**，见 §7.6） |
 | GET/PUT | `/api/v1/roles/{role}/grants` | 角色授权读写（admin；`PUT` 为整体替换，空数组=回到默认矩阵；`admin` 角色不可改写，返回 400） |
 | GET | `/api/v1/health` | 健康检查（由 platform-server 挂载） |
 
@@ -141,7 +144,7 @@ config/   默认配置 default.yaml
 
 | 路由 | 页面 | 已实现内容 |
 |---|---|---|
-| `/login` | 登录 | 账号密码登录、token 持久化、失败提示 |
+| `/login` | 登录 | 账号密码登录、token 持久化、失败提示；**BE1 起含可选「租户」输入**（`data-testid="login-tenant"`，缺省 `default`，zh-CN/en-US 同步） |
 | `/dashboard` | 仪表盘 | 4 个统计卡（数据源总数/活跃连接/今日调用/平均延迟）+ ECharts 近 7 天调用折线 + 健康列表 + 最近审计 |
 | `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 **password（默认）** / env / vault / k8s + 连接池参数 + schema 白名单，含环境变量名格式校验；inline 明文仅后端受 `PLATFORM_ALLOW_INLINE_CREDENTIALS` 控制，前端不提供入口） |
 | `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
@@ -154,7 +157,7 @@ config/   默认配置 default.yaml
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
-| `/users` | 用户管理 | 列表 / 创建 / 改角色 / 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
+| `/users` | 用户管理 | 列表（**FE1 起服务端分页**，不再 `page_size:100` 静默截断）/ 创建 / 改角色（**FE3 起二次确认**，失败回滚）/ 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
 | `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 删除（仅 admin；`default` 行删除禁用并给 tooltip，非空租户删除得 409 提示）—— ✅ **已实现（B4，2026-10-15）** |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
@@ -173,6 +176,12 @@ config/   默认配置 default.yaml
 > - **E3 页面打磨**：数据源列表与审计页补**空态**（`datasource.emptyHint`「新建」CTA、`audit.emptyHint`「重置筛选」CTA，均走 i18n）。
 > - **E4 响应式 / a11y**：`AppListPage` 新增 `scrollX` 透传（`audit` / `datasource` 列表传 `max-content` 横向滚动）；登录卡改 `width:100%` + `max-width:380px` + 容器 `padding` 做窄屏适配；`mcp-tools` / `mcp-debug` 栅格改 `:xs="24"`；工具项与 Catalog 命中项补 `role="button"` + `tabindex="0"` + Enter/Space 键盘触发 + `--app-focus-ring` `:focus-visible` 描边；对比度 token 提升（`--app-text-tertiary` 45%→55%、`--app-text-quaternary` 25%→45%，达 WCAG AA）。
 > - 归属 `frontend/**`（M4-E）；`e2e/04-mcp-tools.spec.ts` 因新增 `scroll-x` 需排除 antd `ant-table-measure-row` 已同步调整。
+>
+> **M5 前端护栏（2026-10-26，`feat/m5-frontend-hardening`）**
+> - **FE1 列表页分页 / 横向滚动统一**（`169771e`）：新增 `src/composables/useTableQuery.ts`——服务端分页（`page`/`page_size` 进、`{items,total}` 出，翻页与改页大小自动重拉，失败收拢为 `error`）+ `useClientPagination`（后端无分页参数的有界列表走内存翻页，行数变化时把当前页夹回有效范围）；`users` 接服务端分页（消除 `page_size:100` 导致的静默截断；「最后一个 admin」守卫改为独立全量计数，不随当前页漂移；删末行回退一页）；`mcp-external` 接客户端分页；`roles`/`tool-policies` 判定为条数有界、不分页；`AppListPage` 的 `scrollX` 默认改为 `'max-content'` → 7 个列表页统一横向滚动。**排序（sorter）未接入**：4 个列表端点契约只有 `page`/`page_size` + 各端点筛选，且均为固定 `ORDER BY`，没有可排序参数，需先改 `interfaces.md §2` 契约。
+> - **FE2 请求失败在 UI 上可见**（`adb2752`）：`AppListPage` / `AsyncState` 的错误态由 `a-alert` 改为 `a-result status="error"` + 重试按钮（原来「失败 == 空表」无法区分）；新增 `src/utils/errorMessage.ts`（服务端 `message` 优先，保持 `AxiosError` 原对象抛出，以免破坏 `utils/mcpErrors.ts` 依赖的 HTTP 码分类）；`stores/datasource`、`stores/audit` 增 `error` 状态；7 个列表页全部绑 `:error` + `@retry`；`datasource/detail` 失败不再白屏；`dashboard` 顶部错误提示 + 重试；新增 i18n `common.retry`、`error.loadFailed`。
+> - **FE3 危险 / 提权操作二次确认**（`a6eb6bb`）：`users` 改角色（等于提权）→ `Popconfirm` 且失败回滚 UI 状态；`tool-policies`「恢复默认」→ 确认后再 `PUT`；`mcp-debug` 删模板 → 确认。
+> - **验证口径**：三个提交自述 `pnpm lint / type-check / build / format:check / stylelint` 全绿；**本批文档同步未复跑**（沙箱无 `node_modules`），逐条校验口径见 §6 表末行「本批文档同步的独立校验」。
 
 ---
 
@@ -205,6 +214,10 @@ docker compose up -d          # 界面 http://<host>:8080
 | tag push | `release-amd64`（原生 amd64 节点） | 构建推送 `<tag>-amd64` → `cnb:resolve`（**2026-10-15 起不再重跑 fmt/clippy/test**：已由 PR `backend-ci` 合并前把关，且本仓禁止直推 `main`） |
 | tag push | `release-arm64`（原生 arm64 节点） | 构建推送 `<tag>-arm64` → `cnb:resolve` |
 | tag push | `release-manifest` | `cnb:await` 两架构完成后 `buildx imagetools create` 合成多架构 manifest：`<tag>` 与 `:latest` |
+
+> **M5 CI 韧性（2026-10-26，`ci/m5-resilience`）**
+> - **CI1 全 stage `timeout` + e2e 启动类重试**（`f07d8fb`，`+76` 行）：`.cnb.yml` 共 **30 处 `timeout`**（PR 侧 `backend-ci` `10m/5m/5m/8m/8m/10m`、`frontend-ci` `8m/3m/3m/3m/5m/5m`、`image-build-ci` `12m`、`e2e-ci` `10m/5m/12m/5m/5m`；发布侧 `release-amd64`/`release-arm64` 放宽到 `25m`、`release-manifest` 到 `30m`），取值依据 PR #29–#33 的 `get-ci-timing` 实测；`e2e-ci` 的 3 个启动类 stage 加 **`retry: 1`**（共 3 处）。注意：声明 `timeout` 会同时顶替默认 10m 无输出超时，编译类 stage 输出连续、不会被误杀。
+> - **CI2 失败产物留证**（`1ed67ce`，`+54` 行）：`e2e-ci` 新增 `failStages`——`pack e2e artifacts`（`playwright-report` 与 `test-results` 各自 `tar.gz`、附后端日志，并**恒写 `MANIFEST.txt`** 保证上传 glob 至少命中一个文件）→ `upload e2e artifacts`（`cnbcool/attachments` 上传为 **commit 附件**，`ttl: 30`、`allowFailure: true`）。打包脚本 `set -u` 且对缺失目录只留说明，打包失败绝不掩盖真实失败信号。
 
 构建缓存：**跨节点 `docker:cache` 镜像**（`deploy/ci/backend-cache.Dockerfile` → `BACKEND_CACHE_IMAGE`；`deploy/ci/e2e-cache.Dockerfile` → `E2E_CACHE_IMAGE`；版本键 = 对应 Dockerfile + `backend/Cargo.lock` / `frontend/pnpm-lock.yaml`，**源码改动不重建**）+ 节点本地卷（`/workspace/backend/target`、`/workspace/frontend/node_modules`，copy-on-write；冷节点由 `hydrate` 从镜像回填）+ tag 发布的 buildx registry 缓存（按架构 `:buildcache-amd64` / `:buildcache-arm64`）。
 
@@ -250,6 +263,8 @@ docker compose up -d          # 界面 http://<host>:8080
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
 | 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
 | CI | ✅ PR **四条**作业（`backend-ci` 含 stage `container-tests` / `frontend-ci` / `image-build-ci`（`ifModify`）/ `e2e-ci`），**均已缓存化**；**发布改为 tag 触发**（3 条流水线）。首跑验证：**#18**（`container-tests` 转绿）、**#22**（后端缓存）、**#29**（e2e 缓存，全绿：backend 1m0s / frontend 1m17s / image-build 5m48s / e2e 2m53s） |
+| M5 / M6 批次代码级验证（提交自述，**本批未复跑**） | 🟡 各 PR 提交时自述 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 与 `pnpm lint / type-check / build / format:check / stylelint` 均绿；本批无 cargo / node_modules，**不作「✅ 已通过」计**，合并前须由 lead 复跑 |
+| 本批文档同步的独立校验（2026-10-26，T5） | 🔶 **仅静态校验（已验证）**：`.cnb.yml` 可被 `npx js-yaml` 解析（顶层键 `main`/`$`）、`timeout:` **30 处**、`retry: 1` **3 处**、`frontend/src` 内 `sorter` **0 命中**、`frontend/e2e` 仍为 **13 个 spec**、上文引用的文件与契约小节（`interfaces.md §4.1 / §11.1 / §17.1–§17.5`）均存在。**未验证**：`cargo test`、`pnpm verify`、CNB 流水线实跑（本沙箱**无 cargo**、无 `node_modules`） |
 
 ---
 
@@ -262,12 +277,19 @@ docker compose up -d          # 界面 http://<host>:8080
    用户管理**后端 API（t11，2026-10-15）与前端 `/users` 页（t5）均已实现**：`platform-admin` 新增 `handlers/users.rs` 与 4 条 `/api/v1/users*` 路由；存储层 `UserRepo` 增加改角色 / 删除（事务化，含防自删与防最后一个 admin 降级/删除）。规格见 `interfaces.md §5.3`；权限矩阵编辑页 `/roles` 已存在（见 §11）。
 5. **PG/MySQL 容器集成测试**（testcontainers）默认 `#[ignore]`，需 Docker 环境；本批 **C3/t10 已在 Docker 环境跑通**（含 Docker-in-Docker / `DOCKER_HOST=tcp://…`，经 `tests/support::host_of` 解析）。`testcontainers` 0.27.3 **不支持** `TESTCONTAINERS_HOST_OVERRIDE`，改用自定义 `PLATFORM_TESTCONTAINERS_HOST`（`tests/support/mod.rs::host_override`；CI `container-tests` 已注入 `127.0.0.1`）。仍**不**随默认 `cargo test` 运行，需显式 `-- --ignored`；**CI 已接入（M4-C4，2026-10-15）**：PR `backend-ci` 的 `container-tests` stage（见 §5.3）。**首跑 PR #17 暴露端口白名单问题（`PoolTimedOut`），已修复**：容器固定映射到互不相同的白名单端口 5432/8080/3001、Vault 改容器内 healthcheck；**PR #18 首跑转绿**。
 6. **审计日志保留/归档（B3，2026-10-15）：存储层 + 配置 + 服务端装配均已落盘**。已实现：配置 `audit.{enabled, retention_days, cleanup_interval_secs, archive_dir}`（`config/default.yaml` + `platform-core::AuditConfig`，默认 `true / 0 / 3600 / ""` ⇒ **缺省行为与旧版一致、永久保留**）；`platform-storage` 新增 `retention.rs`（`retention_cutoff` / `purge_once` / `run_retention_loop`）与 `archive.rs`（删除前导出 CSV，列序见 `interfaces.md §17.2`），`AuditRepo::{fetch_older_than, delete_ids}`（批量 1000、先归档后删除、写盘失败则该批不删）；契约见 `interfaces.md §17`。**运行时装配（t18，2026-10-15）**：`platform-server/src/main.rs:110` 启动时 `tokio::spawn(run_retention_loop(hot.clone(), storage.audit()))`；循环每 tick 读取热配置并自门控（`audit.enabled && retention_days > 0 && cleanup_interval_secs > 0`），缺省 `retention_days = 0` ⇒ 空转、永久保留（与旧版一致）。本批已 `cargo fmt/clippy/test` 验证通过。**CLI `audit purge`（`--older-than-days N [--archive-dir DIR] [--dry-run]`，`0` 拒参）与指标 `platform_audit_purged_total` 已实现（2026-10-15）**，契约见 `interfaces.md §17.5`。遗留：**多租户管理 UI（B4）已实现（2026-10-15）**——后端 `/api/v1/tenants*`（`interfaces.md §5.4`，仅 `default` 租户 admin）+ 前端 `/tenants` 页。
+   **BE3（2026-10-26）在此之上加「按租户覆盖 + 按租户清理」**：settings 前缀 key `audit.retention_days.<tenant_id>`（`is_managed_key` 接受「前缀 + 合法 tenant id 词法」，**`MANAGED_KEYS` 仍为 4 个全局键**，覆盖键由 `SettingsRepo::tenants_with_retention_override()` 前缀查询发现）；`retention.rs` 新增 `purge_tenant_once` / `count_expired_for_tenant` / `with_retention_days` / `parse_retention_days`，每 tick **先逐个覆盖租户按各自窗口清理、再跑一次全局批**，全局批的 `fetch_older_than` 内部排除有覆盖的租户（`tenant_id NOT IN (...)`），保证「全局短窗口」不会误删被覆盖租户的更长保留数据；顺序固定、两趟互补、任一趟失败仅 `warn!`（best-effort 不变）。指标 `platform_audit_purged_total` 增加 `tenant` label（全局批用 `__global__`，与限流桶同名约定）；CLI `audit purge` 增 `--tenant <id>`（缺省跑全局批）。**并行用例互删问题随之消除**（不同租户清理不再重叠，无需加锁），`platform-storage/tests/repos.rs` `+199` 行覆盖。**本批未新增迁移**（仍为 001–008）。
 7. **前端 e2e 已恢复（本地可跑）**（2026-10-15，C4）：Playwright 套件仍在 `frontend/e2e/`（13 个 spec + 配置）；`frontend/package.json` 已补回 `e2e` / `e2e:ui` / `e2e:install` 三个脚本。运行前需 `playwright install chromium`，并以 `E2E_BASE_URL` 指向已跑起的服务。本批仅恢复为**本地可跑**；**CI 门禁已接入（M4-C4，2026-10-15）**：PR 作业 `e2e-ci`（见 §5.3）；**PR #17 上首跑通过（4m53s）**。
 
 8. **删除数据源已级联清理**（2026-10-14 修复）：`DataSourceRepo::delete_cascade` 在**同一事务**内完成「删源 + 清该源的 `tool_policies` + 清 `role_grants` 中 `kind='datasource'` 的行」；删除无匹配时回滚并返回 false。`kind='tool'`（跨源）与 `'operation'` 的授权**保留**。两张表仍**不设外键**（外键会挡住删源）。真实 PG 回归见 `platform-storage/tests/repos.rs`。
    `daily_quota`（每日配额，B2，2026-10-15）**已实现**：迁移 `008_daily_quota.sql` + `tool_usage_daily` 按 UTC 日计数、跨天自然重置（无需定时任务）；判定在 `ToolGovernor`，见 `interfaces.md §10.2`。
 9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需显式 `TEST_DATABASE_URL`（**无 `DATABASE_URL` 回退**），未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
 10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，PR #18 首跑转绿**。
+
+11. **M5 / M6 之后的剩余缺口（截至 `main@c115130` 盘点；对应 `dev-plan-v3` 的 M7/M8，交付后请就地更新本条）**：
+    - **FE1 未含服务端排序**：`frontend/src` 内 `sorter` **0 命中**；4 个列表端点契约只有 `page`/`page_size` + 筛选且固定 `ORDER BY` → 排序需先改 `interfaces.md §2`（M7 批次待办）。
+    - **FE4 分包在 `c115130` 尚未做**：`vite.config.ts` 无 `manualChunks`，`main.ts` 仍 `app.use(Antd)` 全量引入（M7 批次在办，落地后本条应删除）。
+    - **CI3 / CI4 在 `c115130` 尚未做**：无 `cargo audit` / `deny.toml` / trivy 扫描；基础镜像按 tag 拉取、无覆盖率上报（M7 批次在办，落地后本条应删除）。
+    - **多租户登录 e2e 在 `c115130` 尚未补**：13 个 spec 中无携带 `tenant` 的登录用例（M7 批次在办，落地后本条应删除）。
 
 ---
 
