@@ -62,7 +62,7 @@ export default defineConfig(() => {
               },
               {
                 name: 'echarts',
-                test: /node_modules[\\/](echarts|zrender|vue-echarts|@aivue)[\\/]/,
+                test: /node_modules[\\/](echarts|zrender|vue-echarts)[\\/]/,
                 priority: 25,
               },
               {
