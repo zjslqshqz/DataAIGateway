@@ -94,13 +94,13 @@
       </a-empty>
     </template>
 
-    <a-table-column key="name" :title="$t('datasource.name')" data-index="name" />
+    <a-table-column key="name" :title="$t('datasource.name')" data-index="name" :sorter="byString('name')" />
     <a-table-column key="type" :title="$t('datasource.type')">
       <template #default="{ record }"
         ><a-tag color="blue">{{ record.db_type }}</a-tag></template
       >
     </a-table-column>
-    <a-table-column key="host" :title="$t('datasource.host')" data-index="host" />
+    <a-table-column key="host" :title="$t('datasource.host')" data-index="host" :sorter="byString('host')" />
     <a-table-column key="database" :title="$t('datasource.database')" data-index="database" />
     <a-table-column key="status" :title="$t('datasource.status')">
       <template #default="{ record }">
@@ -155,6 +155,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import AppListPage from '@/components/AppListPage.vue'
+import { byString } from '@/composables/useTableQuery'
 import DataSourceForm from './components/DataSourceForm/index.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
@@ -208,6 +209,8 @@ function onReset() {
   load()
 }
 function onTableChange(p: any) {
+  // 仅翻页 / 改页大小时重新拉取；点列头排序由表格在内存中完成（后端列表接口暂无排序参数）
+  if (p.current === page.value && p.pageSize === pageSize.value) return
   page.value = p.current
   pageSize.value = p.pageSize
   load()

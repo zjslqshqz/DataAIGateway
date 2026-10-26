@@ -36,13 +36,18 @@
       <a-alert class="hint" type="info" show-icon :message="$t('toolPolicy.hint')" />
     </template>
 
-    <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" />
+    <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" :sorter="byString('tool')" />
     <a-table-column key="enabled" :title="$t('toolPolicy.enabled')" :width="90">
       <template #default="{ record }">
         <a-switch v-model:checked="record.enabled" />
       </template>
     </a-table-column>
-    <a-table-column key="max_rows" :title="$t('toolPolicy.maxRows')" :width="130">
+    <a-table-column
+      key="max_rows"
+      :title="$t('toolPolicy.maxRows')"
+      :width="130"
+      :sorter="byNumber('max_rows')"
+    >
       <template #default="{ record }">
         <a-input-number
           v-model:value="record.max_rows"
@@ -123,6 +128,7 @@ import * as mcpApi from '@/api/mcp'
 import { errorMessage } from '@/utils/errorMessage'
 import type { DataSource } from '@/types/datasource'
 import type { ToolPolicy, ToolPolicyPayload } from '@/types/mcp'
+import { byNumber, byString } from '@/composables/useTableQuery'
 import { BASE_TOOLS, qualifiedToolName } from '@/utils/mcpTools'
 
 /** 一行的可编辑状态（限额 `null` = 继承全局默认）。 */

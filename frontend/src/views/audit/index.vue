@@ -49,15 +49,35 @@
       </a-empty>
     </template>
 
-    <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />
-    <a-table-column key="tenant_id" :title="$t('audit.tenant')" data-index="tenant_id" />
+    <a-table-column
+      key="created_at"
+      :title="$t('audit.time')"
+      data-index="created_at"
+      :sorter="byDate('created_at')"
+    />
+    <a-table-column
+      key="tenant_id"
+      :title="$t('audit.tenant')"
+      data-index="tenant_id"
+      :sorter="byString('tenant_id')"
+    />
     <a-table-column key="user_id" :title="$t('audit.userId')" data-index="user_id" />
-    <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" />
+    <a-table-column
+      key="tool_name"
+      :title="$t('audit.toolName')"
+      data-index="tool_name"
+      :sorter="byString('tool_name')"
+    />
     <a-table-column key="datasource_id" :title="$t('audit.datasource')" data-index="datasource_id" />
-    <a-table-column key="duration_ms" :title="$t('audit.duration')">
+    <a-table-column key="duration_ms" :title="$t('audit.duration')" :sorter="byNumber('duration_ms')">
       <template #default="{ record }">{{ record.duration_ms }}ms</template>
     </a-table-column>
-    <a-table-column key="result_rows" :title="$t('audit.rows')" data-index="result_rows" />
+    <a-table-column
+      key="result_rows"
+      :title="$t('audit.rows')"
+      data-index="result_rows"
+      :sorter="byNumber('result_rows')"
+    />
     <a-table-column key="status" :title="$t('audit.status')">
       <template #default="{ record }">
         <StatusTag :color="auditStatusColor(record.status)" :label="$t(auditStatusLabelKey(record.status))" />
@@ -119,6 +139,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import AppListPage from '@/components/AppListPage.vue'
+import { byDate, byNumber, byString } from '@/composables/useTableQuery'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
 import { useAuditStore } from '@/stores/audit'
@@ -180,6 +201,8 @@ function onReset() {
   load()
 }
 function onTableChange(p: any) {
+  // 仅翻页 / 改页大小时重新拉取；点列头排序由表格在内存中完成（后端列表接口暂无排序参数）
+  if (p.current === page.value && p.pageSize === pageSize.value) return
   page.value = p.current
   pageSize.value = p.pageSize
   load()

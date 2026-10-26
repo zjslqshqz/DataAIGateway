@@ -23,7 +23,12 @@
       </a-alert>
     </template>
 
-    <a-table-column key="username" :title="$t('users.username')" data-index="username" />
+    <a-table-column
+      key="username"
+      :title="$t('users.username')"
+      data-index="username"
+      :sorter="byString('username')"
+    />
     <a-table-column key="role" :title="$t('users.role')" :width="160">
       <template #default="{ record }">
         <a-select
@@ -36,7 +41,12 @@
         </a-select>
       </template>
     </a-table-column>
-    <a-table-column key="created_at" :title="$t('users.createdAt')" data-index="created_at" />
+    <a-table-column
+      key="created_at"
+      :title="$t('users.createdAt')"
+      data-index="created_at"
+      :sorter="byDate('created_at')"
+    />
     <a-table-column key="actions" :title="$t('common.actions')" :width="100">
       <template #default="{ record }">
         <a-tooltip :title="deleteBlockReason(record)">
@@ -92,7 +102,7 @@ import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
-import { useTableQuery } from '@/composables/useTableQuery'
+import { byDate, byString, useTableQuery } from '@/composables/useTableQuery'
 import * as usersApi from '@/api/users'
 import { ROLES, type Role, type User } from '@/types/user'
 import { useUserStore } from '@/stores/user'
