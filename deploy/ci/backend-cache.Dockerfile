@@ -9,7 +9,22 @@
 # 版本键 = sha1(本文件 + versionBy + buildArgs + target + arch)，versionBy 见 .cnb.yml
 #   （只含 backend/Cargo.lock）。只有 Cargo.lock / 本文件变化才重建镜像；源码变更
 #   不触发重建，于是第三方依赖的编译产物可跨节点复用，只有本仓 crate 重编。
-FROM rust:1.94-slim
+# ── CI4：基础镜像按 digest 固定。tag（如 rust:1.94-slim）会被上游重新指向，本仓已被
+#    底层 libc 漂移坑过一次（e2e 链接到 glibc 2.41 的产物 → `__isoc23_sscanf` undefined
+#    symbol），故 4 个 Dockerfile 里的 FROM 一律写成 `<tag>@sha256:<index digest>`。
+#    同一 digest 在其他文件：deploy/Dockerfile.allinone（rust:1.94-slim / node:20-alpine /
+#    debian:trixie-slim）、deploy/Dockerfile.dev（rust:1.94-slim）、
+#    deploy/ci/e2e-cache.Dockerfile（node:20-bookworm）。
+#
+#    刷新（升级上游补丁 / 修 CVE 时，四处的 digest 要**一起**改，否则缓存镜像与
+#    编译作业会退回「不同 glibc」的老问题）：
+#      docker buildx imagetools inspect rust:1.94-slim | head -3
+#      docker buildx imagetools inspect node:20-alpine | head -3
+#      docker buildx imagetools inspect node:20-bookworm | head -3
+#      docker buildx imagetools inspect debian:trixie-slim | head -3
+#    取输出的 `Digest: sha256:…`（多架构 index，不是某个平台的 manifest），替换即可；
+#    改完等一次 docker:cache 重建（versionBy 含本文件，改本文件必然触发）。
+FROM rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
 
 # 原生构建依赖：openssl-sys(via hashicorp_vault→native-tls) 需 pkg-config + libssl-dev；
 # aws-lc-sys(via rust-mcp-sdk→jsonwebtoken) 需 cmake。

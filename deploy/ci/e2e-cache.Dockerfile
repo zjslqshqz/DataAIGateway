@@ -15,7 +15,7 @@
 #
 # 版本键 = sha1(本文件 + versionBy + buildArgs + target + arch)，versionBy 见 .cnb.yml
 #   （backend/Cargo.lock + frontend/pnpm-lock.yaml）：只有这两把锁变化才重建镜像。
-FROM node:20-bookworm
+FROM node:20-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5
 
 ENV DEBIAN_FRONTEND=noninteractive \
     RUSTUP_HOME=/usr/local/rustup \

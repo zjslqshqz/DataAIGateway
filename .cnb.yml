@@ -210,6 +210,60 @@ main:
               --skip-dirs frontend/node_modules \
               /workspace
 
+    # ── CI4：后端覆盖率上报（cargo-llvm-cov；**只看趋势、不设阈值**）。
+    #    为什么不塞进 backend-ci：llvm-cov 要用 instrumented RUSTFLAGS 重编，
+    #    与缓存镜像里「非 instrumented」的 target 指纹不匹配 ⇒ 必然全量重编；
+    #    放进 PR 关键路径会把门禁作业拖长数分钟。独立作业 + 专属 target 卷
+    #    （target-cov）既能隔离两种产物，热节点又能复用。
+    - name: coverage-ci
+      ifModify:
+        - backend/**
+      docker:
+        image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+        volumes:
+          # 覆盖率产物与非 instrumented 的 build 产物分开，互不污染指纹
+          - /workspace/backend/target-cov:copy-on-write
+          # cargo-llvm-cov 二进制缓存（首次编译数分钟，之后秒级）
+          - /workspace/.ci-cache:copy-on-write
+      env:
+        CARGO_INCREMENTAL: "0"
+        # 与 backend-ci 一致：config 加载要求非空（fail-fast），CI 用占位值
+        PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
+        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      stages:
+        - name: install cargo-llvm-cov
+          timeout: 20m
+          script: |
+            set -eu
+            # llvm-cov / llvm-profdata 来自 rustup 组件，rust:*-slim 不自带
+            rustup component add llvm-tools-preview
+            if [ ! -x /workspace/.ci-cache/cov/bin/cargo-llvm-cov ]; then
+              echo "cargo-llvm-cov 未缓存 → 首次安装（数分钟，之后走节点卷）"
+              cargo install cargo-llvm-cov --locked --root /workspace/.ci-cache/cov
+            fi
+        - name: coverage
+          # 冷节点要全量重编（instrumented）；热节点复用 target-cov，约等于 cargo test 的耗时
+          timeout: 25m
+          allowFailure: true
+          script: |
+            set -eu
+            export PATH="/workspace/.ci-cache/cov/bin:$PATH"
+            export CARGO_TARGET_DIR=/workspace/backend/target-cov
+            mkdir -p coverage
+            cd backend
+            # lcov 给机器读（后续可接趋势图/第三方），summary 给人读（stage 日志）
+            cargo llvm-cov --workspace --lcov --output-path ../coverage/lcov.info
+            cargo llvm-cov report --summary-only | tee ../coverage/summary.txt
+        - name: upload coverage
+          # 与 e2e 失败产物同一套附件机制；ttl 30 天自动清理
+          image: cnbcool/attachments:latest
+          timeout: 5m
+          allowFailure: true
+          settings:
+            attachments:
+              - ./coverage/*
+            ttl: 30
+
     # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
     # 防止 Dockerfile（原生依赖 / glibc / pnpm 策略等）在合并后才发现回归。
     # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
@@ -568,3 +622,25 @@ $:
               -t "${IMAGE}:latest" \
               "${IMAGE}:${CNB_BRANCH}-amd64" \
               "${IMAGE}:${CNB_BRANCH}-arm64"
+
+        # CI4：把本次发布产物的**不可变引用**落成文件 + 日志。
+        # tag（<Tag> / latest）会被下一次发布覆盖，`<image>@sha256:…` 不会；
+        # 部署侧固定到 digest 才能真正复现「这一版」。
+        - name: record released digest
+          # 上一步的 multi-arch manifest 已是 <Tag> 与 :latest 的唯一指向，取它的 digest
+          timeout: 5m
+          script: |
+            set -eu
+            DIGEST=$(docker buildx imagetools inspect "${IMAGE}:${CNB_BRANCH}" \
+              --format '{{.Manifest.Digest}}')
+            printf '%s@%s\n' "${IMAGE}" "${DIGEST}" > released-image.txt
+            echo "released image: $(cat released-image.txt)"
+        - name: upload released digest
+          # 附件留档：部署时从这里取 digest，不用回头翻日志
+          image: cnbcool/attachments:latest
+          timeout: 5m
+          allowFailure: true
+          settings:
+            attachments:
+              - ./released-image.txt
+            ttl: 30
