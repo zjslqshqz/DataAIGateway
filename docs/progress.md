@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-26 · 对应 `main`（`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结已并入；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-26 · 对应 `main`（`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e 已并入；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结已并入；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -285,11 +285,12 @@ docker compose up -d          # 界面 http://<host>:8080
 9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需显式 `TEST_DATABASE_URL`（**无 `DATABASE_URL` 回退**），未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
 10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，PR #18 首跑转绿**。
 
-11. **M5 / M6 之后的剩余缺口（截至 `main@c115130` 盘点；对应 `dev-plan-v3` 的 M7/M8，交付后请就地更新本条）**：
-    - **FE1 未含服务端排序**：`frontend/src` 内 `sorter` **0 命中**；4 个列表端点契约只有 `page`/`page_size` + 筛选且固定 `ORDER BY` → 排序需先改 `interfaces.md §2`（M7 批次待办）。
-    - **FE4 分包在 `c115130` 尚未做**：`vite.config.ts` 无 `manualChunks`，`main.ts` 仍 `app.use(Antd)` 全量引入（M7 批次在办，落地后本条应删除）。
-    - **CI3 / CI4 在 `c115130` 尚未做**：无 `cargo audit` / `deny.toml` / trivy 扫描；基础镜像按 tag 拉取、无覆盖率上报（M7 批次在办，落地后本条应删除）。
-    - **多租户登录 e2e 在 `c115130` 尚未补**：13 个 spec 中无携带 `tenant` 的登录用例（M7 批次在办，落地后本条应删除）。
+11. **M7 已交付（2026-10-26，`ab169eb`）；剩余缺口转入 M8**：
+    - **FE1 排序已接入**（7 个列表页），但后端仍只有 `page`/`page_size`，当前是**当前页内排序**；服务端排序需先改 `interfaces.md §2`。
+    - **FE4 分包已完成**：入口 1315.92 → 38.78 kB；`antd` 988.78 kB / `echarts` 507.05 kB 仍 >500 kB（真实用量），深路径导入实测无收益。
+    - **CI3 / CI4 已完成**：`security-ci`（cargo audit + trivy，仅报告）、5 个基础镜像 `@sha256` 固定、`coverage-ci`（llvm-cov，只报趋势）。
+    - **多租户登录 e2e 已补**：`frontend/e2e/14-tenant-login.spec.ts`（8 例），PR #45 的 `e2e-ci` 真栈通过。
+    - **仍未做**：BE4（租户级联删除）、BE5（轮换后池自愈）、FE5（零散 i18n 硬编码）、CI5（k8s/非 root/告警规则）——M8。
 
 ---
 
