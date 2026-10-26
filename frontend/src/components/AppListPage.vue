@@ -48,6 +48,7 @@
 
 <script setup lang="ts">
 import PageContainer from '@/layout/PageContainer.vue'
+import type { TableProps } from 'ant-design-vue/es/table'
 
 /**
  * 列表页外壳（`docs/interfaces.md` §16.3）：筛选栏 + 表格 + 分页 + 空态/错误态。
@@ -59,7 +60,7 @@ import PageContainer from '@/layout/PageContainer.vue'
 withDefaults(
   defineProps<{
     title?: string
-    dataSource: readonly unknown[]
+    dataSource: TableProps['dataSource']
     loading?: boolean
     /**
      * 出错时以错误态（`a-result` + 重试按钮）替换表格，与「无数据」空态明确
@@ -67,11 +68,11 @@ withDefaults(
      */
     error?: string
     rowKey?: string
-    pagination?: boolean | Record<string, unknown>
+    pagination?: TableProps['pagination']
     size?: 'small' | 'middle' | 'large'
     emptyText?: string
     /** 透传给 `<a-table>` 的行选择配置（批量操作页用；含 selectedRowKeys / onChange）。 */
-    rowSelection?: Record<string, unknown>
+    rowSelection?: TableProps['rowSelection']
     /** 横向滚动：默认 `'max-content'`，列多时不被挤压（E4 响应式）；传 `''` 可关闭。 */
     scrollX?: string
   }>(),
