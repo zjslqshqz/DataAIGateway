@@ -8,8 +8,8 @@ use platform_core::{DatabaseType, HealthReport, PlatformError};
 use secrecy::ExposeSecret;
 
 use crate::adapter::{DatabaseAdapter, MySqlAdapter, PgAdapter, SqliteAdapter};
-use crate::credential::CredentialResolver;
-use crate::spec::DataSourceSpec;
+use crate::credential::{CredentialRef, CredentialResolver};
+use crate::spec::{fingerprint, DataSourceSpec};
 
 /// A registered, ready-to-use data source. Cheap to clone.
 #[derive(Clone)]
@@ -18,6 +18,10 @@ pub struct DataSourceHandle {
     db_type: DatabaseType,
     readonly: bool,
     allowed_schemas: Vec<String>,
+    /// Stable fingerprint of the inputs that require a pool rebuild.
+    fingerprint: String,
+    /// Master-key version backing an encrypted credential, if any.
+    key_version: Option<i32>,
     adapter: Arc<dyn DatabaseAdapter>,
 }
 
@@ -27,6 +31,7 @@ impl std::fmt::Debug for DataSourceHandle {
             .field("id", &self.id)
             .field("db_type", &self.db_type)
             .field("readonly", &self.readonly)
+            .field("key_version", &self.key_version)
             .finish()
     }
 }
@@ -43,6 +48,16 @@ impl DataSourceHandle {
     }
     pub fn allowed_schemas(&self) -> &[String] {
         &self.allowed_schemas
+    }
+
+    /// Fingerprint of the connection inputs this handle was built from.
+    pub fn fingerprint(&self) -> &str {
+        &self.fingerprint
+    }
+
+    /// Master-key version of an encrypted credential (None for env/vault/k8s).
+    pub fn key_version(&self) -> Option<i32> {
+        self.key_version
     }
     pub fn adapter(&self) -> Arc<dyn DatabaseAdapter> {
         self.adapter.clone()
@@ -117,10 +132,32 @@ impl DataSourceRegistry {
     }
 
     /// Resolve the credential, open the pool and register the adapter.
+    ///
+    /// Compatibility wrapper: the fingerprint and key version are derived from
+    /// `spec.credential_ref`. The reconcile loop in `platform-server` uses
+    /// [`Self::register_from_spec_with_fingerprint`] so it can mirror the
+    /// persisted `key_version` column exactly.
     pub async fn register_from_spec(
         &self,
         spec: &DataSourceSpec,
         resolver: &dyn CredentialResolver,
+    ) -> Result<DataSourceHandle, PlatformError> {
+        let key_version = credential_key_version(&spec.credential_ref);
+        let fingerprint = fingerprint(spec, key_version);
+        self.register_from_spec_with_fingerprint(spec, resolver, fingerprint, key_version)
+            .await
+    }
+
+    /// Like [`Self::register_from_spec`], but with the fingerprint and key
+    /// version supplied by the caller (the reconcile loop computes them from
+    /// the persisted row). Replaces any handle already registered under the
+    /// same id; the previous handle is dropped, closing its pool.
+    pub async fn register_from_spec_with_fingerprint(
+        &self,
+        spec: &DataSourceSpec,
+        resolver: &dyn CredentialResolver,
+        fingerprint: String,
+        key_version: Option<i32>,
     ) -> Result<DataSourceHandle, PlatformError> {
         spec.validate()?;
         // SQLite is a local file: no network credential is involved.
@@ -181,10 +218,27 @@ impl DataSourceRegistry {
             db_type: spec.db_type,
             readonly: spec.readonly,
             allowed_schemas: spec.allowed_schemas.clone(),
+            fingerprint,
+            key_version,
             adapter,
         };
         self.register(handle.clone());
         Ok(handle)
+    }
+}
+
+/// Whether a registered handle must be replaced because its connection
+/// inputs changed (`docs/interfaces.md §9.5.1`). Pure so the reconcile loop
+/// can be unit-tested without opening a pool.
+pub fn needs_reload(existing: &DataSourceHandle, desired_fingerprint: &str) -> bool {
+    existing.fingerprint != desired_fingerprint
+}
+
+/// Key version carried by an encrypted credential reference.
+fn credential_key_version(reference: &CredentialRef) -> Option<i32> {
+    match reference {
+        CredentialRef::Encrypted { key_version, .. } => i32::try_from(*key_version).ok(),
+        _ => None,
     }
 }
 
@@ -222,7 +276,7 @@ fn encode_userinfo(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::credential::{CredentialRef, EnvResolver};
+    use crate::credential::EnvResolver;
     use crate::spec::PoolConfig;
 
     fn sqlite_spec(path: &str) -> DataSourceSpec {
@@ -323,5 +377,32 @@ mod tests {
             err,
             PlatformError::DatabaseError(_) | PlatformError::Internal(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn fingerprint_change_marks_handle_for_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reload.db");
+        let path_str = path.to_string_lossy().to_string();
+        let registry = DataSourceRegistry::new();
+        let spec = sqlite_spec(&path_str);
+        let expected = fingerprint(&spec, None);
+
+        let handle = registry
+            .register_from_spec(&spec, &EnvResolver)
+            .await
+            .unwrap();
+        assert_eq!(handle.fingerprint(), expected.as_str());
+        assert_eq!(handle.key_version(), None);
+        assert!(!needs_reload(&handle, &expected));
+        assert!(needs_reload(&handle, &format!("{expected}-changed")));
+
+        let replaced = registry
+            .register_from_spec_with_fingerprint(&spec, &EnvResolver, "fp-2".into(), Some(3))
+            .await
+            .unwrap();
+        assert_eq!(replaced.fingerprint(), "fp-2");
+        assert_eq!(replaced.key_version(), Some(3));
+        assert_eq!(registry.len(), 1);
     }
 }

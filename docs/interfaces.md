@@ -225,8 +225,13 @@ impl DataSourceHandle {
     pub fn db_type(&self) -> DatabaseType;
     pub fn readonly(&self) -> bool;
     pub fn allowed_schemas(&self) -> &[String];
+    pub fn fingerprint(&self) -> &str;              // M8-BE5，见 §9.5.1
+    pub fn key_version(&self) -> Option<i32>;       // M8-BE5，见 §9.5.1
     pub fn adapter(&self) -> Arc<dyn DatabaseAdapter>;
 }
+
+pub fn fingerprint(spec: &DataSourceSpec, key_version: Option<i32>) -> String; // M8-BE5
+pub fn needs_reload(existing: &DataSourceHandle, desired: &str) -> bool;      // M8-BE5
 
 pub struct DataSourceRegistry; // Clone，DashMap 内部
 impl DataSourceRegistry {
@@ -240,6 +245,8 @@ impl DataSourceRegistry {
     pub async fn health_check(&self, id: &str) -> Result<HealthReport, PlatformError>;
     pub async fn health_check_all(&self) -> Vec<(String, HealthReport)>;
     pub async fn register_from_spec(&self, spec: &DataSourceSpec, resolver: &dyn CredentialResolver) -> Result<DataSourceHandle, PlatformError>;
+    // M8-BE5：由调用方（对账循环）提供指纹与持久化 key_version，重建时替换同 id handle
+    pub async fn register_from_spec_with_fingerprint(&self, spec: &DataSourceSpec, resolver: &dyn CredentialResolver, fingerprint: String, key_version: Option<i32>) -> Result<DataSourceHandle, PlatformError>;
 }
 ```
 
@@ -314,6 +321,27 @@ platform-cli credential reencrypt --from-version N
 - **幂等**：再次运行在 `--from-version` 上找不到记录，报告 0 变更。
 - 非 `encrypted` 凭证（`env`/`vault`/`k8s`/`inline`）与版本 ≠ N 的记录**跳过**，不改动。
 - `--tenant` 缺省扫全部租户；`--dry-run` 只报告不写库。
+
+### 9.5.1 轮换后连接池自愈（BE5，2026-10-27 冻结）
+
+**问题**：`credential reencrypt` 是独立进程，只改库里的 `key_version` / 密文，运行中的 `platform-server` 连接池仍持有按旧密文建立的连接，原先必须重启才生效；且启动时只加载 `default` 租户的数据源。
+
+**语义（冻结）**：
+- `platform-server` 每 **30s** 对「**所有租户** 的 `status = enabled` 数据源」做一次对账；周期为**固定常量**（`reconcile::RECONCILE_INTERVAL`），不新增 YAML 配置项。
+- 每个已注册数据源保存**连接指纹**：`key_version` + `credential_ref` 的稳定 JSON + `db_type` + `host` / `port` / `database` / `username` + `pool_config`（`max_connections` / `acquire_timeout_secs`）+ `readonly` + `allowed_schemas`（**排序去重后**参与，仅调整顺序不触发重建）。`name`、`statement_timeout_secs` 不参与指纹。
+- 判定与动作：
+  - 指纹变化、**新启用**、或启动时注册失败（registry 中无 handle）⇒ 重新解析凭证并重建连接池，替换 registry 中的 handle；旧 handle 及其在途引用释放后连接池随之关闭。
+  - 数据源被**删除 / 禁用** ⇒ 从 registry 移除（旧 pool 关闭）。
+  - 指纹未变 ⇒ 保持原 handle，不重连。
+- **启动加载**改为「所有租户的 enabled 数据源」，并复用同一个对账函数；不再只加载 `default` 租户。
+- **失败隔离**：列表查询失败 ⇒ 本轮**不做任何移除**（避免数据库抖动误删全部池），仅 `warn`；单源解析/建池失败或超时（30s/源）⇒ 仅 `warn` 并保留旧 handle（如有），不阻塞其他数据源。日志**不打印凭证或密文**。
+- **生效时限**：轮换（或修改连接参数 / 启停）后 **≤30s** 自动生效，**无需重启**。
+
+**指标**（在 `metrics::install` 中 describe）：
+- `platform_datasource_pool_reload_total{datasource,outcome}`（counter）：`outcome = reloaded | failed | removed`；新建与重建都计入 `reloaded`。
+- `platform_datasource_key_version{datasource}`（gauge）：当前生效的主密钥版本；`0` 表示凭证未加密（env/vault/k8s），`-1` 表示该源已从 registry 移除。
+
+**兼容性**：`DataSourceRegistry::register_from_spec` 保持原签名与行为（自动由 `credential_ref` 推导指纹/版本）；新增 `register_from_spec_with_fingerprint` 供对账循环使用。`env` / `vault` / `k8s` / `inline` 凭证语义不变；不新增数据库迁移。
 
 ## 10. 工具治理（P1）
 
