@@ -213,7 +213,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | **`ifModify`**：`backend/**` / `frontend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright 14 spec；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
 | PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `docs-ci`（2026-10-27） | **`ifModify`**：`docs/**` / `README.md` / `**/*.md`；只做冲突标记 + 关键文档存在检查；纯文档 PR 唯一门禁（约秒级） |
-| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`**：仅 `deploy/**`、`**/Dockerfile*`、`docker-compose*.yml`、`.dockerignore` 变化时触发，纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
+| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`（2026-10-27 精确化）**：仅 `deploy/Dockerfile.allinone`、`deploy/entrypoint.sh`、`deploy/nginx.allinone.conf`、`config/**`、`.dockerignore` —— 即 Dockerfile 真正 COPY/依赖的输入；`deploy/k8s/**`、`deploy/prometheus/**`、`deploy/ci/**`、`Dockerfile.dev`、`docker-compose*.yml` 不再触发（它们不是该镜像的构建输入）。纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
 | PR | `security-ci`（CI3，2026-10-26） | `ifModify`：依赖清单 / 构建定义变化时触发；`cargo audit` + `trivy fs`（vuln/secret/misconfig），两个 stage 均 `allowFailure` + `--exit-code 0`，**仅报告**；M9 起另加 `promtool`（2026-10-27）校验 `deploy/prometheus/prometheus.yml` + `alerts.yaml`，配置错误**阻断合并** |
 | PR | `coverage-ci`（CI4，2026-10-26） | `ifModify`：`backend/**` 变化时触发；`cargo llvm-cov --workspace` 输出 lcov + summary 并上传附件，**只看趋势、不设阈值**；M7 未触发，PR #47/#48 首次实跑通过 |
 | tag push | `release-amd64`（原生 amd64 节点） | 构建推送 `<tag>-amd64` → `cnb:resolve`（**2026-10-15 起不再重跑 fmt/clippy/test**：已由 PR `backend-ci` 合并前把关，且本仓禁止直推 `main`） |
@@ -304,7 +304,7 @@ docker compose up -d          # 界面 http://<host>:8080
       - **BE5 真实 `reencrypt` 端到端**（服务 + CLI + 真实目标库）。
       - **SBOM + 安全门禁收紧**：SBOM 产出；cargo audit / trivy 从仅报告到 HIGH/CRITICAL 阻断 + allowlist。
       - **Helm/HPA**：需先把启动迁移拆成独立 Job，避免多副本并发迁移。
-      - **CI 触发优化**：`image-build-ci` 目前被 `deploy/**` 整体触发，k8s/prometheus 改动也会跑 5 分钟镜像构建；应精确到 Dockerfile/entrypoint/nginx/allinone 配置。
+      - ~~**CI 触发优化**~~：✅ 已完成（2026-10-27）。`image-build-ci` 的 `ifModify` 由 `deploy/**` + `**/Dockerfile*` + `docker-compose*.yml` 收窄为 `deploy/Dockerfile.allinone` / `deploy/entrypoint.sh` / `deploy/nginx.allinone.conf` / `config/**` / `.dockerignore`；k8s、prometheus、`deploy/ci/**`、`Dockerfile.dev` 改动不再白跑 ~5min 镜像构建，且补上原先漏掉的 `config/**`（Dockerfile 会 `COPY config/`）。
       - **CI5b-2 真集群冒烟**：kubectl server-side dry-run / Pod Ready / NetworkPolicy 对探针影响；FE1 的 NULL 排序语义待定。
     - **M7 结论保留**：FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
 

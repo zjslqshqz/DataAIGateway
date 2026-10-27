@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hashicorp_vault::client::HttpVerb;
 use platform_core::PlatformError;
@@ -16,6 +16,7 @@ use testcontainers::core::{Healthcheck, WaitFor};
 use testcontainers::ImageExt;
 use testcontainers_modules::hashicorp_vault::HashicorpVault;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
+use tokio::net::TcpStream;
 
 const TOKEN: &str = "myroot";
 
@@ -49,6 +50,13 @@ async fn reads_named_key_from_kv_v2_secret() {
         .get_host_port_ipv4(8200)
         .await
         .expect("vault port");
+    // A *healthy* container says nothing about its published host port: the
+    // healthcheck above runs inside the container, while everything below talks
+    // to `127.0.0.1:{port}` through the host-side port mapping. That mapping can
+    // lag the healthcheck — on runner 10.235.16.11 (PR #61) the seed request hit
+    // `Connection refused` right after a healthy start, while the PG/MySQL
+    // fixtures in the same stage passed. Probe the host port before seeding.
+    wait_for_host_port(port).await;
     let addr = format!("http://127.0.0.1:{port}");
 
     // Seed a KV v2 secret whose password lives under a non-`value` key.
@@ -90,4 +98,16 @@ async fn reads_named_key_from_kv_v2_secret() {
         .await
         .unwrap_err();
     assert!(matches!(err, PlatformError::CredentialNotFound(_)));
+}
+
+/// Wait until the published host port accepts TCP connections (max 30s).
+async fn wait_for_host_port(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("vault host port 127.0.0.1:{port} not reachable within 30s");
 }
