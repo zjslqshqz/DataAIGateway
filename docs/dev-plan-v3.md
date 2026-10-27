@@ -175,7 +175,7 @@
 | **租户登录 e2e**（M7） | **已交付** | `ab169eb` | `14-tenant-login.spec.ts` 8 例；PR #45 e2e-ci 通过 |
 | **BE4 / BE5 / FE5 / CI5**（M8） | 截至 `c115130` 未交付 | — | 低优先，未排期 |
 
-**验证状态（2026-10-26 收口）**：M7 五个 PR（#41–#45）合并前 CI 全绿——backend-ci、frontend-ci、e2e-ci、security-ci、image-build-ci 均 success；`cargo test` / `pnpm verify` 已在 CI 与集成分支上跑过。
+**验证状态（2026-10-26 收口）**：M7 五个 PR（#41–#45）的 `backend-ci` / `frontend-ci` / `e2e-ci` 均 success；`security-ci` 与 `image-build-ci` 仅在 #43 实跑通过（其余 PR 被 `ifModify` 跳过）；`coverage-ci` 只在 `backend/**` 变更时触发，M7 期间未实跑，尚未验证。
 
 ---
 

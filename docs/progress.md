@@ -288,7 +288,7 @@ docker compose up -d          # 界面 http://<host>:8080
 11. **M7 已交付（2026-10-26，`ab169eb`）；剩余缺口转入 M8**：
     - **FE1 排序已接入**（7 个列表页），但后端仍只有 `page`/`page_size`，当前是**当前页内排序**；服务端排序需先改 `interfaces.md §2`。
     - **FE4 分包已完成**：入口 1315.92 → 38.78 kB；`antd` 988.78 kB / `echarts` 507.05 kB 仍 >500 kB（真实用量），深路径导入实测无收益。
-    - **CI3 / CI4 已完成**：`security-ci`（cargo audit + trivy，仅报告）、5 个基础镜像 `@sha256` 固定、`coverage-ci`（llvm-cov，只报趋势）。
+    - **CI3 / CI4 已完成**：`security-ci`（cargo audit + trivy，仅报告）、5 个基础镜像 `@sha256` 固定、`coverage-ci`（llvm-cov，只报趋势）。注意：`coverage-ci` 只在 `backend/**` 变更时触发，M7 各 PR 均未触及后端，故**尚未实跑**（配置已就位，首次执行待后续后端 PR 验证）。
     - **多租户登录 e2e 已补**：`frontend/e2e/14-tenant-login.spec.ts`（8 例），PR #45 的 `e2e-ci` 真栈通过。
     - **仍未做**：BE4（租户级联删除）、BE5（轮换后池自愈）、FE5（零散 i18n 硬编码）、CI5（k8s/非 root/告警规则）——M8。
 
