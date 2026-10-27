@@ -245,6 +245,8 @@ docker compose up -d          # 界面 http://<host>:8080
 > ② 去重：`container-tests` 收窄为只跑 `platform-datasource` 的 3 个容器测试二进制（不再 `--workspace -- --ignored` 空跑其余）；`image-build-ci` 加 `ifModify`；`release-amd64` 删掉与 PR 重复的 `toolchain`/`native-deps`/`fmt`/`clippy`/`test` 及相关 volumes/env。
 > ✅ **PR #18 首跑验证通过（2026-10-15）**：`backend-ci` success（4m32s，`container-tests` 转绿）、`frontend-ci`/`e2e-ci` success、`image-build-ci` skipped（`ifModify` 生效）。Runner 白名单确认放行 5432 / 8080 / 3001。
 
+> **Vault 宿主端口就绪（2026-10-27，PR #61）**：`container-tests` 的 Vault 用例在 runner `10.235.16.11` 上，容器已 healthy 却仍 `Connection refused`（`127.0.0.1:3001`；同 stage 的 PG/MySQL 用例正常通过）——容器内 healthcheck 只证明容器内 8200 在监听，**不证明宿主演射端口已接受连接**。修法：seed 之前先对 `get_host_port_ipv4(8200)` 得到的宿主演射端口做 TCP 重试（`tests/vault.rs::wait_for_host_port`，200ms 间隔、上限 30s，超时 panic 并打印端口），容器内 healthcheck 保留。**重跑验证 `cnb-sj5-1k5u00743`**：`backend-ci` stage-6 success（PG 2 / MySQL 2 / **Vault 1** passed）。
+
 > **变更（2026-10-14）**：main 流水线**不再构建/发布 dev 镜像**（原 `release-amd64` 内有一个
 > `build dev image and push :dev` 阶段，已移除，`deploy/Dockerfile.dev` 本身保留）。
 > 需要 dev 环境请本地构建：`docker-compose.dev.yml`（从源码构建）或
@@ -267,7 +269,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
 | 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
-| CI | ✅ PR **七条**作业（`backend-ci` 含 stage `db-tests`/`container-tests` / `frontend-ci` / `docs-ci`（`ifModify`）/ `image-build-ci`（`ifModify`）/ `e2e-ci` / `security-ci`（`ifModify`，仅报告）/ `coverage-ci`（`ifModify`，只报趋势）），均已缓存化；纯文档 PR 由 `ifModify` 跳过重作业；**发布改为 tag 触发**（3 条流水线）。首跑验证：**#18**（`container-tests` 转绿）、**#22**（后端缓存）、**#29**（e2e 缓存）、**#47/#48**（`coverage-ci` 首次实跑通过）、**#50**（`security-ci` / `image-build-ci` 通过） |
+| CI | ✅ PR **七条**作业（`backend-ci` 含 stage `db-tests`/`container-tests` / `frontend-ci` / `docs-ci`（`ifModify`）/ `image-build-ci`（`ifModify`）/ `e2e-ci` / `security-ci`（`ifModify`，仅报告）/ `coverage-ci`（`ifModify`，只报趋势）），均已缓存化；纯文档 PR 由 `ifModify` 跳过重作业；**发布改为 tag 触发**（3 条流水线）。首跑验证：**#18**（`container-tests` 转绿）、**#22**（后端缓存）、**#29**（e2e 缓存）、**#47/#48**（`coverage-ci` 首次实跑通过）、**#50**（`security-ci` / `image-build-ci` 通过）、**#61**（Vault 宿主端口就绪探测；`image-build-ci` 触发精确化后按预期 skipped） |
 | M5 / M6 批次代码级验证（提交自述，**本批未复跑**） | 🟡 各 PR 提交时自述 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 与 `pnpm lint / type-check / build / format:check / stylelint` 均绿；本批无 cargo / node_modules，**不作「✅ 已通过」计**，合并前须由 lead 复跑 |
 | 本批文档同步的独立校验（2026-10-26，T5） | 🔶 **仅静态校验（已验证）**：`.cnb.yml` 可被 `npx js-yaml` 解析（顶层键 `main`/`$`）、`timeout:` **30 处**、`retry: 1` **3 处**、`frontend/src` 内 `sorter` **0 命中**、`frontend/e2e` 当时为 **13 个 spec**（M7 后 14）、上文引用的文件与契约小节（`interfaces.md §4.1 / §11.1 / §17.1–§17.5`）均存在。**未验证**：`cargo test`、`pnpm verify`、CNB 流水线实跑（本沙箱**无 cargo**、无 `node_modules`） |
 | **M8 批次代码级验证（2026-10-27，本地 Docker rust 1.94 + PostgreSQL 16）** | ✅ **本批复跑**：四分支 + 集成分支 `cargo fmt --check` / `clippy -D warnings` / `cargo check --workspace --all-targets` 全绿；单测 storage 20 / admin 44 / datasource 22 / storage 19；真实 PG：BE4 `tenant_cascade` 1 + `tenant_api` 10、BE5 `list_all_enabled` 1；FE5 `pnpm verify` 全绿；CI5 两个 compose `config` + 9 个 YAML 解析通过；PR #47–#50 的 `backend-ci` / `frontend-ci` / `e2e-ci`（按触发）均 success |
