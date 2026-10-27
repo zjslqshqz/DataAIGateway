@@ -328,6 +328,25 @@ main:
               --skip-dirs .git \
               --skip-dirs frontend/node_modules \
               /workspace
+        # ── CI5b-2：Prometheus 配置门禁（2026-10-27 新增）：
+        # CI5a 交付的 prometheus.yml / alerts.yaml 从未被校验过——PromQL 写错或
+        # YAML 缩进坏了，只会在部署后、告警该响时不响才暴露。这里用官方 promtool
+        # 做纯静态解析（不连网络、不起服务），秒级完成。
+        # 配置错误必须拦合并，故**不设** allowFailure；与 security-ci 其余「仅报告」
+        # 的 stage 语义不同，注释在此显式区分。
+        - name: promtool
+          # digest 为 Docker Hub v2.54.1 的 tag digest（2024-08-27 核对），
+          # 保留 tag 便于人读；与 trivy / rust 基础镜像同一「按 digest 固定」策略。
+          image: prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94
+          # 纯解析、无网络；2m 已是秒级任务的余量
+          timeout: 2m
+          script: |-
+            set -eu
+            cd deploy/prometheus
+            # check config 会顺带解析 rule_files 引用的 alerts.yaml；
+            # 再单独 check rules，让规则错误信息更聚焦（也覆盖「只改 alerts」的场景）。
+            promtool check config prometheus.yml
+            promtool check rules alerts.yaml
 
     # ── CI4：后端覆盖率上报（cargo-llvm-cov；**只看趋势、不设阈值**）。
     #    为什么不塞进 backend-ci：llvm-cov 要用 instrumented RUSTFLAGS 重编，
