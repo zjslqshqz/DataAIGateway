@@ -1,6 +1,6 @@
 # 团队协作规范（DataAIGateway）
 
-> 版本 v1 · 2026-10-15 · 维护：开发主管（docs 单一写者）
+> 版本 v1.1 · 2026-10-27（新增 §9–§11：并发上限 / 统一验证 / M9 复盘） · 维护：开发主管（docs 单一写者）
 > 触发起因：本批次出现「任务派发后长时间空转、口令未回、两个重名频道并行、合并遗漏」等问题，
 > 特立此规范，防止同类沟通损耗复发。
 
@@ -71,6 +71,57 @@
 
 - 任何结论需附**可复现命令与输出**；CI 相关附 `cnb pulls get-ci-timing`。
 - 口头「完成」不算完成，**PR + 证据**才算。
+
+---
+
+## 9. 并发与资源上限（2026-10-27 新增）
+
+> 起因：M8 同时开 4 个组长 + 4 份全量 Docker 编译 + pnpm + PostgreSQL，16 核被抢满，系统和交互明显卡顿。资源不是不够，是并发没有上限。
+
+- **写任务上限 3 个**：同一时刻最多 3 个组长/写任务并行；第 4 个起排队，等前一个交付或进入只读阶段。
+- **重型验证串行**：同一时刻最多 1 个 Docker 编译 / 镜像构建 / 真实 PG 集成验证；前端 `pnpm verify` 不与 cargo 并行。
+- **组长不跑重工具**：组长只做源码修改 + 静态检查（`git diff --check` / grep / YAML / shell / i18n key），**不运行 docker / cargo / pnpm / 镜像构建**；统一由集成 owner 串行验证。
+- **统一资源限额**：验证容器使用 `--cpus=8 --memory=12g`；cargo 如可配则 `CARGO_BUILD_JOBS=8`，不默认吃满 16 核。
+- **共享缓存**：复用 `m8-rust:1.94` 镜像与 `.cargo-cache`；不为每个组重复拉镜像、重复编译依赖。
+- **开工前检查**：`uptime` / `free -h`；load > 8 或 available < 8GiB 时暂停新任务，先清理容器/缓存。
+- **收工清理**：删除临时 PG/测试容器；保留 cargo/pnpm 缓存，但定期 `docker image prune`。
+- **工作区隔离**：每组独立 git worktree + 分支；禁改共享主检出（§3）。
+
+## 10. 统一验证流程（2026-10-27 新增）
+
+### 10.1 四段式
+
+1. **组长自检（commit 前）**：`git diff --check`、改动范围核对、YAML/shell 语法、i18n key 中英一致、无无关文件。
+2. **集成验证（协调员串行）**：合并到集成分支后**一次性**跑，不按组重复编译。
+3. **PR 门禁**：推送分支 → 开 PR（body 写命令与输出）→ CI 全绿。
+4. **合并回验**：合并后核对 `git log` / 关键行为 / 文档基线，再更新 progress。
+
+### 10.2 验证矩阵（最低要求）
+
+| 变更类型 | 最低验证 |
+|---|---|
+| Rust lib / handler | `cargo fmt --check` + `clippy -D warnings` + `cargo check --workspace --all-targets` + 相关单测 |
+| DB / storage / admin | 上述 + 真实 PostgreSQL 16（`TEST_DATABASE_URL`）跑对应 `--test`，并确认用例未静默 skip |
+| 前端 | `pnpm verify`（format/lint/stylelint/type-check/build）+ 受影响 e2e |
+| CI | YAML 解析 + stage 顺序/清理检查 + PR backend-ci 实跑 |
+| Docker / deploy | `docker compose config` + 镜像构建 + 非 root 时 `nginx -t` / 启动冒烟 |
+| 文档 / 契约 | 引用路径存在、契约小节存在、消费者测试通过；纯文档 PR 跑常规 CI |
+
+### 10.3 证据口径
+
+- 每条结论附**可复现命令 + 输出摘要**；CI 附 PR 号 / stage 耗时。
+- 单测数、真实 PG 用例数、镜像构建耗时写进 PR；未跑项明确列「未验证」，不得用「应该没问题」代替。
+- 发现首跑失败，先修根因再重跑；PR body 记录「首跑失败 → 根因 → 修复 → 复跑绿」。
+
+## 11. M9 复盘（2026-10-27）
+
+| 现象 | 根因 | 对策 |
+|---|---|---|
+| 4 组并行时系统卡顿 | 4 份全量 Docker 编译 + pnpm + PG 同时抢 16 核/IO | §9：3 组上限、重型验证串行、组长不跑 Docker |
+| 各组重复编译、target 互相污染 | 每分支各自 `cargo check`，共享 target 指纹/时序不一致 | 统一集成分支一次性编译；必要时 `touch` 源文件强制重建 |
+| `db-tests` 首跑「database system is shutting down」 | `pg_isready` 未带 `-h`，命中初始化临时 Unix socket | 强制 TCP `-h 127.0.0.1` + `psql` 60s 重试 |
+| 非 root 镜像首跑缺 `/var/cache/nginx` | Debian trixie 目录布局与旧假设不同 | `mkdir -p` 后再 `chown`；以镜像构建为准 |
+| 前端首跑 Prettier 失败 | 组长未跑 pnpm，格式未收口 | §10：PR 前统一 `pnpm verify`，格式问题在集成阶段拦截 |
 
 ---
 

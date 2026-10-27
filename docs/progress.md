@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-27 · 对应 `main`（`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-27 · 对应 `main`（`a748644`：**M9 批次**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -158,7 +158,7 @@ config/   默认配置 default.yaml
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
 | `/users` | 用户管理 | 列表（**FE1 起服务端分页**，不再 `page_size:100` 静默截断）/ 创建 / 改角色（**FE3 起二次确认**，失败回滚）/ 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
-| `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 删除（仅 admin；`default` 行删除禁用并给 tooltip，非空租户删除得 409 提示）—— ✅ **已实现（B4，2026-10-15）** |
+| `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 普通删除 / **级联删除**（M9：危险弹窗 + 逐字符输入租户 id + 归档路径/行数提示；`default` 行两个删除入口禁用）—— 普通删除/租户 CRUD 为 B4（2026-10-15），级联入口为 M9（2026-10-27，PR #53） |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
 基础设施：axios 封装（统一响应解包、401 清 token 跳登录、403 提示）、路由守卫（白名单 + 角色校验 + 刷新时拉 `userinfo`）、Pinia stores（user/datasource/mcp/app/audit）、中英文 i18n（`zh-CN`/`en-US`，可见文本全部走 `$t`）。
@@ -207,7 +207,7 @@ docker compose up -d          # 界面 http://<host>:8080
 
 | 事件 | 作业 | 内容 |
 |---|---|---|
-| PR | `backend-ci` | `cargo fmt --check` → `clippy -D warnings` → `test --workspace`；**stage `container-tests`（2026-10-15 修复+收窄）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注） |
+| PR | `backend-ci` | `cargo fmt --check` → `clippy -D warnings` → `test --workspace` → **`db-tests`（M9 新增）**：DinD 起 PG16，跑 `platform-storage --test repos` + `platform-admin --test {tenant_api,audit_sink,sql_precheck_http}`，带防假绿表数校验；**stage `container-tests`（2026-10-15 修复+收窄）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注） |
 | PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | 作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright 14 spec；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
 | PR | `frontend-ci` | `pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`**：仅 `deploy/**`、`**/Dockerfile*`、`docker-compose*.yml`、`.dockerignore` 变化时触发，纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
@@ -268,6 +268,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | M5 / M6 批次代码级验证（提交自述，**本批未复跑**） | 🟡 各 PR 提交时自述 `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 与 `pnpm lint / type-check / build / format:check / stylelint` 均绿；本批无 cargo / node_modules，**不作「✅ 已通过」计**，合并前须由 lead 复跑 |
 | 本批文档同步的独立校验（2026-10-26，T5） | 🔶 **仅静态校验（已验证）**：`.cnb.yml` 可被 `npx js-yaml` 解析（顶层键 `main`/`$`）、`timeout:` **30 处**、`retry: 1` **3 处**、`frontend/src` 内 `sorter` **0 命中**、`frontend/e2e` 当时为 **13 个 spec**（M7 后 14）、上文引用的文件与契约小节（`interfaces.md §4.1 / §11.1 / §17.1–§17.5`）均存在。**未验证**：`cargo test`、`pnpm verify`、CNB 流水线实跑（本沙箱**无 cargo**、无 `node_modules`） |
 | **M8 批次代码级验证（2026-10-27，本地 Docker rust 1.94 + PostgreSQL 16）** | ✅ **本批复跑**：四分支 + 集成分支 `cargo fmt --check` / `clippy -D warnings` / `cargo check --workspace --all-targets` 全绿；单测 storage 20 / admin 44 / datasource 22 / storage 19；真实 PG：BE4 `tenant_cascade` 1 + `tenant_api` 10、BE5 `list_all_enabled` 1；FE5 `pnpm verify` 全绿；CI5 两个 compose `config` + 9 个 YAML 解析通过；PR #47–#50 的 `backend-ci` / `frontend-ci` / `e2e-ci`（按触发）均 success |
+| **M9 第一波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #52–#54 全绿：`db-tests` 109.5s（storage 20 / tenant_api 10 / audit_sink 1 / sql_precheck 3；首次就绪判断失败已修为 TCP+重试）；`/tenants` 级联入口 `pnpm verify` + e2e 通过；单镜像非 root `image-build` 4m44s（首跑 `/var/cache/nginx` 缺失已修），`nginx -t` 以非 root + pid `/tmp` 通过 |
 
 ---
 
@@ -288,12 +289,22 @@ docker compose up -d          # 界面 http://<host>:8080
 9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需显式 `TEST_DATABASE_URL`（**无 `DATABASE_URL` 回退**），未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
 10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，PR #18 首跑转绿**。
 
-11. **M8 主批（BE4/BE5/FE5/CI5a）已交付（2026-10-27，`cbe31d4`）；CI5b 仍待办**：
-    - **BE4 租户显式级联删除**：`DELETE /api/v1/tenants/{id}?cascade=true&confirm=<id>`，先归档审计再单事务删 9 张子表 + 租户；默认「仅空租户」语义不变。使用前必须配置 `audit.archive_dir`，否则 409。契约 `interfaces.md §5.4.1`，PR #47。
-    - **BE5 连接池 30s 自愈**：所有租户 enabled 数据源每 30s 对账，按 `key_version` + `credential_ref` + 连接参数指纹重建/移除；轮换后 ≤30s 生效、无需重启；启动不再只加载 default 租户。契约 `interfaces.md §9.5.1`，PR #48。
-    - **FE5 i18n 收口**：角色/语言/单位统一走 `common.*` / `users.role_*` / `roles.role_*`，wire 值不翻译；`app.locale` 持久化并同步 `i18n.global.locale`。契约 `interfaces.md §16.3`，PR #49。
-    - **CI5a 交付**：`deploy/k8s/` 最小清单（Deployment/Service/ConfigMap/Secret 示例）、Prometheus 抓取 + 5 条告警、compose 硬化（restart/日志轮转/limits）；PR #50。**CI5b 未做**：非 root 镜像、SBOM、Ingress/Helm/HPA、NetworkPolicy、PVC。
-    - **M7 结论保留**：FE1 仅接入**当前页内排序**，服务端排序仍未做（需先改 `interfaces.md §2`）；FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
+11. **M8 主批 + M9 第一波已交付（2026-10-27，`a748644`）；下一波待办**：
+    - **M8 主批**：
+      - BE4 租户级联删除（`cascade=true&confirm=<id>`，先归档审计再删；`audit.archive_dir` 未配置 409），契约 §5.4.1，PR #47。
+      - BE5 连接池 30s 自愈（全租户 enabled 对账，轮换 ≤30s 生效），契约 §9.5.1，PR #48。
+      - FE5 i18n 收口（角色/语言/单位 + 运行时 locale 同步），契约 §16.3，PR #49。
+      - CI5a k8s 最小清单 + Prometheus 告警 + compose 硬化，PR #50。
+    - **M9 第一波**：
+      - **DB 门禁**：`backend-ci` 新增 `db-tests`（PG16 + storage/admin DB 用例 + 防假绿），PR #52。
+      - **租户级联 UI**：`/tenants` 危险弹窗 + 逐字符确认 + 归档结果 + e2e，PR #53。
+      - **CI5b-1a 非 root**：UID/GID 10001、nginx 8080、pid/temp 落 `/tmp`、compose/k8s/README/端口契约同步，PR #54。
+    - **下一波（未做）**：
+      - CI5b-2：SBOM、NetworkPolicy、PVC（审计归档目录）、Ingress/Helm/HPA、只读根、`promtool` 校验。
+      - FE1 服务端排序：先改 `interfaces.md §2`，后端加 `sort_by/order`，前端切换（当前仍是页内排序）。
+      - BE5 真实 `reencrypt` 端到端 + 池重建失败告警。
+      - 安全门禁收紧：`cargo audit` / trivy 从「仅报告」到 HIGH/CRITICAL 阻断 + allowlist。
+    - **M7 结论保留**：FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
 
 ---
 
