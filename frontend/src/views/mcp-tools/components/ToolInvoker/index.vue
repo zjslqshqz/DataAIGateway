@@ -125,7 +125,9 @@
         <div class="meta">
           <a-tag v-if="truncated" color="orange">{{ $t('mcp.truncated') }}</a-tag>
           <span v-if="rowCount != null">{{ $t('mcp.rows') }}: {{ rowCount }}</span>
-          <span v-if="durationMs != null">{{ $t('mcp.duration') }}: {{ durationMs }}ms</span>
+          <span v-if="durationMs != null">
+            {{ $t('mcp.duration') }}: {{ durationMs }} {{ $t('common.ms') }}
+          </span>
           <a-button size="small" @click="onCopy">{{ copied ? $t('mcp.copied') : $t('mcp.copy') }}</a-button>
           <a-button v-if="tableColumns.length" size="small" @click="onExportCsv">
             {{ $t('mcp.exportCsv') }}

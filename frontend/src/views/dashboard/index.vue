@@ -17,7 +17,7 @@
       </a-col>
       <a-col :xs="24" :sm="12" :md="6">
         <a-card>
-          <a-statistic :title="$t('dashboard.avgLatency')" :value="avgLatency" :suffix="$t('dashboard.ms')" />
+          <a-statistic :title="$t('dashboard.avgLatency')" :value="avgLatency" :suffix="$t('common.ms')" />
         </a-card>
       </a-col>
     </a-row>
@@ -71,7 +71,7 @@
             <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />
             <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" />
             <a-table-column key="duration_ms" :title="$t('audit.duration')">
-              <template #default="{ record }">{{ record.duration_ms }}ms</template>
+              <template #default="{ record }">{{ record.duration_ms }} {{ $t('common.ms') }}</template>
             </a-table-column>
             <a-table-column key="status" :title="$t('audit.status')">
               <template #default="{ record }">

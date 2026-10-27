@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref, watch } from 'vue'
+import i18n from '@/locales'
 import { DEFAULT_PRIMARY_COLOR } from '@/theme/tokens'
 
 export type ThemeMode = 'light' | 'dark'
@@ -13,7 +14,8 @@ const PRIMARY_KEY = 'app.primaryColor'
 /** 应用级状态：主题 / 语言 / 侧边栏。FE-03 继续在此扩展。 */
 export const useAppStore = defineStore('app', () => {
   const themeMode = ref<ThemeMode>((localStorage.getItem(THEME_KEY) as ThemeMode) || 'light')
-  const locale = ref<Locale>((localStorage.getItem(LOCALE_KEY) as Locale) || 'zh-CN')
+  const savedLocale = localStorage.getItem(LOCALE_KEY)
+  const locale = ref<Locale>(savedLocale === 'en-US' ? 'en-US' : 'zh-CN')
   const sidebarCollapsed = ref<boolean>(localStorage.getItem(SIDEBAR_KEY) === 'true')
   const primaryColor = ref<string>(localStorage.getItem(PRIMARY_KEY) || DEFAULT_PRIMARY_COLOR)
 
@@ -30,7 +32,15 @@ export const useAppStore = defineStore('app', () => {
     },
     { immediate: true },
   )
-  watch(locale, (v) => localStorage.setItem(LOCALE_KEY, v), { immediate: true })
+  // 语言是持久化状态 + i18n 运行时的单一来源：刷新后从 localStorage 恢复，切换时即时生效。
+  watch(
+    locale,
+    (v) => {
+      localStorage.setItem(LOCALE_KEY, v)
+      i18n.global.locale.value = v
+    },
+    { immediate: true },
+  )
   watch(sidebarCollapsed, (v) => localStorage.setItem(SIDEBAR_KEY, String(v)))
   watch(primaryColor, (v) => localStorage.setItem(PRIMARY_KEY, v))
 
