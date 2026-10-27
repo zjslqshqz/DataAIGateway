@@ -1,0 +1,49 @@
+# trivy 已知问题白名单（security-ci / 发布流水线共用）。
+#
+# 语义：**没写在这里的 HIGH/CRITICAL 一律阻断**。这里每一条都是「已复核、暂不修」
+# 的存量项，写明理由与到期日（expired_at），到期后 trivy 会重新开始报错，逼我们复核。
+# 依据：docs/progress.md §7 已知限制。
+#
+# 用法（CI 内）：
+#   trivy fs    --ignorefile .trivyignore.yaml ...
+#   trivy image --ignorefile .trivyignore.yaml ...
+vulnerabilities:
+  # rustls-webpki 0.101.7 由 reqwest 0.11 链引入（hashicorp_vault 2.1.1 固定 reqwest 0.11），
+  # 要换掉必须等上游升级到 reqwest 0.12；已在 backend/.cargo/audit.toml 同步登记
+  # （RUSTSEC-2026-0098/0099/0104/0382）。trivy 侧同一问题只报一条 GHSA。
+  - id: GHSA-82j2-j2ch-gfr8
+    paths:
+      - backend/Cargo.lock
+    statement: >-
+      rustls-webpki 0.101.7 来自 reqwest 0.11（hashicorp_vault 2.1.1 固定），
+      需上游换到 reqwest 0.12 才能消除；服务端仅用它做对外 HTTPS 的证书校验。
+    expired_at: 2027-01-31
+misconfigurations:
+  # DS002「Dockerfile 未指定非 root USER」。生产镜像 deploy/Dockerfile.allinone
+  # 自 CI5b-1a 起已是 UID 10001，下列都是「构建期工具镜像 / 本地开发镜像」，root 是有意为之。
+  - id: AVD-DS-0002
+    paths:
+      - deploy/Dockerfile.dev
+      - deploy/ci/backend-cache.Dockerfile
+      - deploy/ci/e2e-cache.Dockerfile
+    statement: >-
+      构建期（CI / dev）工具镜像，需要在容器内 apt-get 安装依赖并写工作卷，
+      root 为设计选择；生产镜像 deploy/Dockerfile.allinone 已 non-root。
+    expired_at: 2027-01-31
+  - id: AVD-DS-0002
+    paths:
+      - backend/Dockerfile
+      - frontend/Dockerfile
+    statement: >-
+      仅供 docker-compose.dev.yml 的本地源码编排使用；生产部署走
+      deploy/Dockerfile.allinone（已 non-root）。非 root 化需同步调整 compose
+      卷属主，另行排期。
+    expired_at: 2027-01-31
+  # KSV-0109「ConfigMap 里存了 secret」——误报：configmap.yaml 中 jwt_secret 的值只是
+  # 环境变量占位符（见该文件头注释与 secret.example.yaml），真实值由 Secret 注入。
+  - id: AVD-KSV-0109
+    paths:
+      - deploy/k8s/configmap.yaml
+    statement: >-
+      误报：值只是环境变量占位符，真实密钥走 Secret 注入，configmap 本身不含明文凭据。
+    expired_at: 2027-01-31

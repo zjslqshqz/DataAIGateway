@@ -1,0 +1,28 @@
+# cargo-audit 配置（CI `security-ci` 在 backend/ 目录下执行 `cargo audit`，
+# cargo-audit 会自动读取本项目的 `.cargo/audit.toml`）。
+#
+# 策略：**新出现的 advisory 一律阻断合并**；下列 ID 是「已识别、但本仓无法
+# 通过升级修复」的存量风险，逐条写明被谁锁死，供应链侧升级后应立即删除。
+# 复核方式：`cargo remove` 掉对应条目后重跑 `cargo audit`，若仍报错说明还没修完。
+#
+# 依赖链事实（cargo tree -i，2026-10-27）：
+#   reqwest 0.11.27 ← hashicorp_vault 2.1.1（platform-datasource）/ platform-gateway
+#     → hyper 0.14 / hyper-rustls 0.24 → rustls 0.21 / rustls-webpki 0.101 / webpki-roots 0.25
+#   jsonwebtoken 11.1.0（platform-auth）
+#     → rsa 0.9（无修复版本）/ p256 0.13 → elliptic-curve → crypto-bigint 0.5
+[advisories]
+ignore = [
+  # ── reqwest 0.11 链（上游 hashicorp_vault 2.1.1 固定 reqwest 0.11，
+  #    升到 reqwest 0.12 才能换掉 rustls 0.21 / webpki-roots 0.25）──
+  "RUSTSEC-2026-0346", # rustls 0.21.12: 需 rustls >=0.23.46
+  "RUSTSEC-2026-0349", # rustls 0.21.12: 同上
+  "RUSTSEC-2026-0098", # rustls-webpki 0.101.7: 需 >=0.103.12
+  "RUSTSEC-2026-0099", # rustls-webpki 0.101.7: 同上
+  "RUSTSEC-2026-0104", # rustls-webpki 0.101.7: 需 >=0.103.13
+  "RUSTSEC-2026-0382", # rustls-webpki 0.101.7: 需 >=0.103.16
+  "RUSTSEC-2026-0381", # webpki-roots 0.25.4: 需 >=1.0.10（跨大版本）
+  "RUSTSEC-2026-0258", # h2 0.3.27（hyper 0.14）: 需 h2 >=0.4.16
+  # ── jsonwebtoken 11 链 ──
+  "RUSTSEC-2023-0071", # rsa 0.9.10: Marvin 攻击，**上游无修复版本**
+  "RUSTSEC-2026-0387", # crypto-bigint 0.5.5（p256 0.13）: 需 >=0.7.6（跨大版本）
+]
