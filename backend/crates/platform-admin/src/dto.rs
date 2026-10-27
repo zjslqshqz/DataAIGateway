@@ -152,6 +152,21 @@ pub struct UpdateTenantRequest {
     pub name: String,
 }
 
+/// `DELETE /api/v1/tenants/{id}?cascade=&confirm=` query (BE4,
+/// `docs/interfaces.md` §5.4.1, frozen 2026-10-27).
+///
+/// Both fields are optional: omitting `cascade` keeps the original
+/// "empty tenant only" behaviour. `confirm` must repeat the tenant id exactly
+/// when `cascade=true` — it is the second confirmation for a destructive,
+/// irreversible operation.
+#[derive(Debug, Default, Deserialize)]
+pub struct DeleteTenantQuery {
+    #[serde(default)]
+    pub cascade: Option<bool>,
+    #[serde(default)]
+    pub confirm: Option<String>,
+}
+
 /// Tenant ids appear in URLs and are stored verbatim, so keep them to a
 /// conservative set that never needs escaping (`docs/interfaces.md` §5.4).
 pub fn is_valid_tenant_id(id: &str) -> bool {

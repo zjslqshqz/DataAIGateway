@@ -51,7 +51,7 @@ pub use settings::{
     is_managed_key, is_valid_tenant_id, retention_override_tenant, SettingsRepo, MANAGED_KEYS,
     RETENTION_OVERRIDE_PREFIX,
 };
-pub use tenant::{NewTenant, Tenant, TenantRepo};
+pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantRepo};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo};
 
