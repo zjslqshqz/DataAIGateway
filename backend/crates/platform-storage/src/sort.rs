@@ -41,13 +41,23 @@ impl<F> SortSpec<F> {
     }
 }
 
-/// `<column> <direction>, id <direction>` — the stable-pagination clause.
+/// `<column> <direction> NULLS LAST, id <direction>` — the stable-pagination
+/// clause.
 ///
 /// `column` must be a static name owned by a whitelist enum; `order_clause` is
 /// never called with request text.
+///
+/// `NULLS LAST` is explicit rather than inherited from PostgreSQL: the default
+/// is direction-dependent (`ASC` ⇒ NULLS LAST, `DESC` ⇒ NULLS FIRST), which
+/// would put "unknown" rows at the **top** when sorting descending — exactly
+/// where the biggest values are expected (`duration_ms DESC` is "slowest
+/// first", not "unknown first"). One rule for both directions keeps the UI
+/// predictable: **unknown always sinks to the bottom** (docs/interfaces.md
+/// §2.1). Non-nullable columns are unaffected; the `id` tie-breaker never
+/// needs it because `id` is a primary key.
 pub fn order_clause(column: &'static str, direction: SortDirection) -> String {
     let dir = direction.as_sql();
-    format!("{column} {dir}, id {dir}")
+    format!("{column} {dir} NULLS LAST, id {dir}")
 }
 
 #[cfg(test)]
@@ -58,12 +68,26 @@ mod tests {
     fn every_order_appends_id_tie_breaker_in_same_direction() {
         assert_eq!(
             order_clause("username", SortDirection::Asc),
-            "username ASC, id ASC"
+            "username ASC NULLS LAST, id ASC"
         );
         assert_eq!(
             order_clause("created_at", SortDirection::Desc),
-            "created_at DESC, id DESC"
+            "created_at DESC NULLS LAST, id DESC"
         );
+    }
+
+    /// NULL 恒最后，与方向无关 —— 见 `docs/interfaces.md` §2.1。
+    #[test]
+    fn nulls_sort_last_in_both_directions() {
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let clause = order_clause("duration_ms", direction);
+            assert!(
+                clause.contains("NULLS LAST"),
+                "missing NULLS LAST in {clause}"
+            );
+            // 不能写成 NULLS FIRST，也不能依赖 PostgreSQL 的方向相关默认值
+            assert!(!clause.contains("NULLS FIRST"), "unexpected NULLS FIRST");
+        }
     }
 
     #[test]

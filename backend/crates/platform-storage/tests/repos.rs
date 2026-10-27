@@ -840,13 +840,26 @@ async fn audit_repo_fetches_oldest_first_and_deletes_by_id() {
         .parse::<chrono::DateTime<chrono::Utc>>()
         .unwrap();
 
+    // Scope every read to **this** tenant: the test database is shared, and other
+    // retention tests deliberately leave expired rows behind for their own
+    // tenants (e.g. `retention_global_pass_excludes_overridden_tenants`). A global
+    // `fetch_older_than` would therefore race with them and could pick up a
+    // foreign "oldest" row — the per-tenant variant is exactly the contract this
+    // test is about (oldest-first + limit + delete by id).
+    //
     // `limit` caps the batch and rows come back oldest-first.
-    let batch = repo.fetch_older_than(cutoff, 1).await.expect("fetch one");
+    let batch = repo
+        .fetch_older_than_for_tenant(cutoff, 1, &tenant)
+        .await
+        .expect("fetch one");
     assert_eq!(batch.len(), 1);
     assert_eq!(batch[0].id, old1, "oldest row first");
 
     // Only rows strictly before the cutoff, never the recent one.
-    let all = repo.fetch_older_than(cutoff, 100).await.expect("fetch all");
+    let all = repo
+        .fetch_older_than_for_tenant(cutoff, 100, &tenant)
+        .await
+        .expect("fetch all");
     let ids: Vec<i64> = all.iter().map(|row| row.id).collect();
     assert_eq!(ids, vec![old1, old2]);
     assert!(!ids.contains(&recent));
@@ -856,7 +869,7 @@ async fn audit_repo_fetches_oldest_first_and_deletes_by_id() {
     assert_eq!(repo.delete_ids(&[old1, old2]).await.expect("delete"), 2);
     assert_eq!(repo.delete_ids(&[old1]).await.expect("re-delete"), 0);
     assert!(repo
-        .fetch_older_than(cutoff, 100)
+        .fetch_older_than_for_tenant(cutoff, 100, &tenant)
         .await
         .expect("fetch after delete")
         .is_empty());
@@ -1423,4 +1436,69 @@ async fn migrations_and_tenant_seeding_are_idempotent() {
         .await
         .unwrap();
     assert!(!created_again, "second call is a no-op");
+}
+
+/// `NULLS LAST`（docs/interfaces.md §2.1）：`audit_logs.result_rows` 是唯一可空的可排序列，
+/// 排序时「未知」必须沉底 —— 无论 asc 还是 desc。PostgreSQL 的默认行为是方向相关的
+/// （ASC ⇒ NULLS LAST / DESC ⇒ NULLS FIRST），所以这里必须显式钉住，否则 `result_rows DESC`
+/// 会把「没有行数」的记录顶到最前面。
+#[tokio::test]
+async fn audit_nulls_sort_last_in_both_directions() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let tenant = tenants
+        .create(NewTenant::new(uid(), "nulls-last"))
+        .await
+        .unwrap();
+
+    let audit = AuditRepo::new(pool.clone());
+    let tag = uid();
+    let tag = &tag[..8];
+    for (suffix, rows) in [
+        ("none", None),
+        ("small", Some(5_i32)),
+        ("big", Some(50_i32)),
+    ] {
+        let mut entry = NewAuditLog::new(&tenant.id, format!("{tag}-{suffix}"), "ok");
+        entry.result_rows = rows;
+        audit.record(&entry).await.unwrap();
+    }
+
+    let ordered = |direction: SortDirection| {
+        let mut query = AuditQuery::for_tenant(&tenant.id);
+        query.sort = Some(SortSpec::new(AuditSort::ResultRows, direction));
+        let audit = audit.clone();
+        async move {
+            audit
+                .query(&query)
+                .await
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|log| log.tool_name)
+                .collect::<Vec<_>>()
+        }
+    };
+
+    let asc = ordered(SortDirection::Asc).await;
+    assert_eq!(
+        asc,
+        vec![
+            format!("{tag}-small"),
+            format!("{tag}-big"),
+            format!("{tag}-none")
+        ],
+        "result_rows ASC：5 → 50 → NULL（NULL 必须沉底，而不是 PostgreSQL 默认的沉底碰巧一致）"
+    );
+
+    let desc = ordered(SortDirection::Desc).await;
+    assert_eq!(
+        desc,
+        vec![
+            format!("{tag}-big"),
+            format!("{tag}-small"),
+            format!("{tag}-none")
+        ],
+        "result_rows DESC：50 → 5 → NULL（关键用例：默认行为会把 NULL 顶到最前）"
+    );
 }

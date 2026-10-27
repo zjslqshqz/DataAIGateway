@@ -40,6 +40,7 @@
 - `sort_by`：必须命中该端点白名单；未知列 ⇒ **400**。服务端只把枚举映射为固定列名，**不使用请求字符串拼接 SQL**。
 - 只传 `order` 不传 `sort_by` ⇒ 视为未请求排序，按默认顺序返回（向后兼容）。
 - **稳定分页**：排序字段后追加 `id` 作为 tie-breaker，方向与 `order` 相同（如 `name ASC, id ASC`）。
+- **NULL 语义（2026-10-27 冻结）**：可空列的 `NULL` **恒排最后**（显式 `NULLS LAST`），与 `order` 无关，也**不依赖** PostgreSQL 的方向相关默认值（默认是 `ASC` ⇒ NULLS LAST、`DESC` ⇒ NULLS FIRST）。目前只有 `audit_logs.duration_ms` / `audit_logs.result_rows` 可为 NULL；`id` tie-breaker 是主键，不会为 NULL。理由：`duration_ms DESC` 的业务含义是「最慢优先」，耗时为「未知」的记录不应占据顶部；一条规则对两个方向也更好预期。实现见 `platform-storage` 的 `sort::order_clause`。
 - 响应仍是 §2 的 `{ items, total, page, page_size }`，不新增字段。
 
 | 端点 | `sort_by` 白名单 | 缺省顺序 |
@@ -48,6 +49,8 @@
 | `/api/v1/tenants` | `name`、`created_at` | `created_at DESC, id DESC` |
 | `/api/v1/datasources` | `name`、`db_type`、`status`、`created_at` | `created_at DESC, id DESC` |
 | `/api/v1/audit/logs` | `created_at`、`tool_name`、`status`、`duration_ms`、`result_rows` | `created_at DESC, id DESC` |
+
+> 表里的默认顺序是简化写法；实际 SQL 在**排序列**上总带 `NULLS LAST`（见上条），如 `created_at DESC NULLS LAST, id DESC`。
 
 前端：`useTableQuery` 把 antd `sorter` 解析为 `sort_by` / `order`，排序变化时重置到第 1 页；`users` / `tenants` / `datasources` / `audit` 四页改为服务端排序，其余页面保持客户端排序。
 
