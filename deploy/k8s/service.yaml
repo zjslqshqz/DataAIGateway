@@ -1,0 +1,25 @@
+# CI5a: ClusterIP 服务。
+#   app:80    → 容器内 nginx（SPA + /api + /mcp）；对外暴露交给 Ingress/LB（本批不写）
+#   app:15020 → Prometheus 抓取 /metrics（集群内直连 Pod，不经 nginx）
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: app
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: app
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP
+    - name: metrics
+      port: 15020
+      targetPort: 15020
+      protocol: TCP

@@ -178,6 +178,100 @@ docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
 - 挂载 `frontend/src` 后改前端代码即时热更新；**改后端源码需重建镜像**（镜像内预编译了 debug 二进制）。
 - 后端源码改动较频繁时，仍建议用下面的「本地源码运行」（原生 toolchain）。
 
+## k8s / Prometheus 部署
+
+> 最小清单在 `deploy/k8s/`，抓取与告警在 `deploy/prometheus/`。**单副本**，不含 Ingress / Helm / HPA / PostgreSQL（数据库请用托管实例或自建集群，通过 DSN 接入）。
+> 镜像当前仍以 root 运行，因此本批只做了最小 securityContext 硬化（见下）；**非 root 镜像与 SBOM 留到下一批（CI5b）**。
+
+### 1. 准备镜像与密钥
+
+```bash
+# 1) 构建并推送镜像（单镜像 = 前端静态资源 + 后端）
+docker build -f deploy/Dockerfile.allinone -t <registry>/<repo>/app:<tag> .
+docker push <registry>/<repo>/app:<tag>
+
+# 2) 创建命名空间与密钥（值不落盘；不要用 secret.example.yaml 的占位值直接上线）
+kubectl create namespace dataaigateway
+kubectl -n dataaigateway create secret generic dataaigateway-secrets \
+  --from-literal=jwt-secret="$(openssl rand -base64 48)" \
+  --from-literal=master-key="$(openssl rand -base64 32)" \
+  --from-literal=database-url="postgres://<user>:<password>@<db-host>:5432/platform"
+```
+
+`master-key` **必须是 base64 编码的 32 字节**，否则后端 fail-fast 拒绝启动；`jwt-secret` 任意足够长的随机串。
+
+### 2. 应用清单
+
+```bash
+kubectl apply -f deploy/k8s/namespace.yaml
+kubectl apply -f deploy/k8s/configmap.yaml
+kubectl apply -f deploy/k8s/deployment.yaml
+kubectl apply -f deploy/k8s/service.yaml
+
+# 首次部署：把 deployment.yaml 里的 image 占位换成实际镜像
+kubectl -n dataaigateway set image deploy/app app=<registry>/<repo>/app:<tag>
+
+kubectl -n dataaigateway rollout status deploy/app
+kubectl -n dataaigateway get pods,svc
+```
+
+- `configmap.yaml` 就是 `config/default.yaml`，挂在容器 `/etc/platform/default.yaml`；数据库地址与 JWT 密钥只从环境变量（Secret）注入，文件里只有 `${DATABASE_URL}` / `${PLATFORM_JWT_SECRET}` 占位。
+- 改 ConfigMap 后需重启才生效：`kubectl -n dataaigateway rollout restart deploy/app`。
+- 单副本 + `strategy: Recreate`：后端启动时会跑数据库迁移，避免两个 Pod 同时迁移。
+- 探针走容器内 `3000/api/v1/health`（不经 nginx），就绪 / 存活阈值保持简单。
+- securityContext 只做最小硬化：`allowPrivilegeEscalation: false` + `capabilities.drop: [ALL]` + `readOnlyRootFilesystem: false`；**不设** `runAsNonRoot`——镜像内 nginx 需绑定 80 并写缓存目录，非 root 会起不来。
+- 首次建管理员：把密码加进 Secret 的 `bootstrap-admin-password` 键（可选键，缺省跳过）。
+
+### 3. 访问与自检
+
+```bash
+# 管理界面（SPA + /api + /mcp 都在 80）
+kubectl -n dataaigateway port-forward svc/app 8080:80
+curl -s http://127.0.0.1:8080/api/v1/health
+
+# 指标
+kubectl -n dataaigateway port-forward svc/app 15020:15020
+curl -s http://127.0.0.1:15020/metrics | head
+```
+
+对外暴露需自行加 Ingress / LoadBalancer（本批不提供）。
+
+### 4. Prometheus 抓取与告警
+
+```bash
+# 在集群内运行（targets 为 Service app:15020）
+prometheus --config.file=deploy/prometheus/prometheus.yml
+
+# 或用容器（挂载配置目录；rule_files 相对配置文件目录解析）
+docker run --rm -p 9090:9090 \
+  -v "$PWD/deploy/prometheus:/etc/prometheus:ro" \
+  prom/prometheus:v2.54.1 --config.file=/etc/prometheus/prometheus.yml
+```
+
+- 抓取目标：`app:15020`；跨命名空间改为 `app.dataaigateway.svc.cluster.local:15020`。
+- 指标端口默认只绑 `127.0.0.1`，清单已用 `PLATFORM_STATS_ADDR=0.0.0.0:15020` 覆盖（compose 同理），否则 Prometheus 抓到 connection refused。
+- 告警规则见 `deploy/prometheus/alerts.yaml`，全部基于现有指标：
+
+| 告警 | 条件 | 级别 |
+|---|---|---|
+| `DataAIGatewayDown` | 抓取失败 5m | critical |
+| `DatasourceUnhealthy` | `platform_datasource_health == 0` 持续 5m | warning |
+| `McpErrorRateHigh` | `outcome="error"` 占比 > 5%（10m） | warning |
+| `McpP99LatencyHigh` | `platform_mcp_request_duration_seconds` P99 > 5s（10m） | warning |
+| `AuditPurgeStalled` | 曾清理过但 24h 无删除（1h） | warning |
+
+- `AuditPurgeStalled` 只在 `platform_audit_purged_total` **曾经增长过**时才会触发——默认 `retention_days: 0` 不清理，直接判 `rate()==0` 会永久误报。
+
+### 5. compose 侧的硬化（同批改动）
+
+`docker-compose.yml` / `docker-compose.dev.yml` 的每个服务都加了：
+
+- `restart: unless-stopped`、`stop_grace_period`（应用 30s、PostgreSQL 60s）；
+- `logging` 轮转（`json-file`，10MB × 3）；
+- `deploy.resources.limits`（非 swarm 模式下 compose 也会应用）。
+
+端口与环境变量语义未变，`docker compose config` 可静态校验。
+
 ## 构建制品镜像
 
 ```bash

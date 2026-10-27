@@ -1,0 +1,134 @@
+# CI5a: 单副本 app（单镜像：nginx + platform-server）。
+#
+# 镜像为**占位**，发布前替换成实际 registry/name:tag：
+#   docker build -f deploy/Dockerfile.allinone -t <registry>/<repo>/app:<tag> .
+#   kubectl -n dataaigateway set image deploy/app app=<registry>/<repo>/app:<tag>
+#
+# 前置（按顺序）：
+#   kubectl apply -f namespace.yaml
+#   kubectl apply -f configmap.yaml
+#   kubectl apply -f secret.example.yaml   # 仅演示；真实部署用 create secret 或 SealedSecret
+#   kubectl apply -f deployment.yaml -f service.yaml
+#
+# 说明：
+#   - replicas: 1 + Recreate：启动时会跑数据库迁移，避免新旧 Pod 同时迁移。
+#   - 探针走容器内 3000 的 /api/v1/health（不经 nginx），更贴近后端真实可用性；
+#     镜像内 curl 已具备（Dockerfile.allinone 安装），故也可改用 exec 探针。
+#   - securityContext 本批只做最小硬化：镜像当前仍以 root 运行（nginx 需绑定 80 并写
+#     /var/cache/nginx），因此**不设** runAsNonRoot，readOnlyRootFilesystem 也保持 false，
+#     否则容器起不来。非 root 镜像与 SBOM 留到 CI5b。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: app
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dataaigateway
+      app.kubernetes.io/component: app
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dataaigateway
+        app.kubernetes.io/component: app
+      annotations:
+        # configmap 内容变化不会自动触发滚动，需手动 rollout restart（见 configmap.yaml 注释）。
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "15020"
+        prometheus.io/path: "/metrics"
+    spec:
+      # 单实例共用一个 Secret/ConfigMap；不挂 PVC（审计归档目录默认留空）。
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: app
+          image: registry.example.com/dataaigateway/app:0.0.1  # 占位：替换为实际镜像
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80      # nginx：SPA + /api、/mcp
+            - name: api
+              containerPort: 3000    # 管理 API
+            - name: mcp
+              containerPort: 3001    # MCP Streamable HTTP
+            - name: metrics
+              containerPort: 15020   # Prometheus /metrics
+          env:
+            # 配置路径与镜像 ENTRYPOINT 的默认值一致，显式写出便于排查。
+            - name: PLATFORM_CONFIG
+              value: /etc/platform/default.yaml
+            # 地址类覆盖（docs/interfaces.md §7 白名单内）；DB 地址走 Secret。
+            - name: PLATFORM_STATS_ADDR
+              value: 0.0.0.0:15020
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: dataaigateway-secrets
+                  key: database-url
+            - name: PLATFORM_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dataaigateway-secrets
+                  key: jwt-secret
+            - name: PLATFORM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dataaigateway-secrets
+                  key: master-key
+            - name: RUST_LOG
+              value: info
+            # 首次启动自动建管理员：可选，Secret 里没有 bootstrap-admin-password 时跳过。
+            - name: PLATFORM_BOOTSTRAP_ADMIN_USERNAME
+              value: admin
+            - name: PLATFORM_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: dataaigateway-secrets
+                  key: bootstrap-admin-password
+                  optional: true
+          volumeMounts:
+            - name: config
+              mountPath: /etc/platform
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: config
+          configMap:
+            name: dataaigateway-config
+            items:
+              - key: default.yaml
+                path: default.yaml

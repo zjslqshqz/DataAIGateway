@@ -8,6 +8,20 @@
 services:
   app:
     image: ${APP_IMAGE:-docker.cnb.cool/scduan/dataaigateway/app}:${APP_TAG:-latest}
+    restart: unless-stopped
+    # 后端收到 TERM 后会优雅关闭三个监听器；nginx 亦需时间排空连接。
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"          # 单文件上限，防日志无限增长撑爆磁盘
+        max-file: "3"
+    # 非 swarm 模式下 docker compose 也接受并应用 deploy.resources.limits。
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
     ports:
       - "8080:80"                 # SPA + /api、/mcp（容器内 nginx 反代）
       - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
@@ -41,6 +55,18 @@ services:
 
   db:
     image: postgres:16
+    restart: unless-stopped
+    stop_grace_period: 60s     # 给 PostgreSQL 关库刷盘留时间
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
     environment:
       - POSTGRES_PASSWORD=postgres
       - POSTGRES_DB=platform

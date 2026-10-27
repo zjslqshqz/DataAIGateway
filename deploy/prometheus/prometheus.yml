@@ -1,0 +1,34 @@
+# CI5a: Prometheus 抓取配置（最小可用）。
+#
+# 目标地址：
+#   - k8s：Service `app` 的 15020 端口；跨命名空间请用 app.dataaigateway.svc.cluster.local:15020
+#   - compose：服务名同样是 app（docker-compose.yml 已有 127.0.0.1:15020 主机映射）
+#
+# 用法：
+#   prometheus --config.file=deploy/prometheus/prometheus.yml
+#   或容器：
+#   docker run --rm -p 9090:9090 \
+#     -v "$PWD/deploy/prometheus:/etc/prometheus:ro" \
+#     prom/prometheus:v2.54.1 --config.file=/etc/prometheus/prometheus.yml
+#
+# 注意：指标的 stats.addr 默认只绑 127.0.0.1:15020（见 config/default.yaml），
+#       容器/k8s 部署必须用 PLATFORM_STATS_ADDR=0.0.0.0:15020 覆盖，
+#       否则 Prometheus 抓到的是 connection refused。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    service: dataaigateway
+
+rule_files:
+  # 相对路径以本配置文件所在目录为基准（原生运行与容器挂载都适用）。
+  - alerts.yaml
+
+scrape_configs:
+  - job_name: dataaigateway
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - app:15020
+        labels:
+          component: app
