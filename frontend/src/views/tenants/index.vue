@@ -24,12 +24,12 @@
     </template>
 
     <a-table-column key="id" :title="$t('tenants.id')" data-index="id" />
-    <a-table-column key="name" :title="$t('tenants.name')" data-index="name" :sorter="byString('name')" />
+    <a-table-column key="name" :title="$t('tenants.name')" data-index="name" :sorter="true" />
     <a-table-column
       key="created_at"
       :title="$t('tenants.createdAt')"
       data-index="created_at"
-      :sorter="byDate('created_at')"
+      :sorter="true"
     />
     <a-table-column key="actions" :title="$t('common.actions')" :width="240">
       <template #default="{ record }">
@@ -124,16 +124,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
-import { byDate, byString } from '@/composables/useTableQuery'
+import { useTableQuery } from '@/composables/useTableQuery'
 import * as tenantsApi from '@/api/tenant'
-import { errorMessage } from '@/utils/errorMessage'
 import type { Tenant } from '@/types/tenant'
 
 /** 平台引导租户，禁删（契约 §5.4）。 */
@@ -143,13 +142,12 @@ const ID_PATTERN = /^[A-Za-z0-9_-]+$/
 
 const { t } = useI18n()
 
-const rows = ref<Tenant[]>([])
-const loading = ref(false)
-const error = ref('')
+/** 服务端分页 + 排序（契约 §2 / §2.1）：页序、total 与排序都由后端返回。 */
+const { rows, page, loading, error, pagination, load, onTableChange } = useTableQuery<Tenant>({
+  fetch: ({ page, page_size, sort_by, order }) => tenantsApi.list({ page, page_size, sort_by, order }),
+})
+
 const saving = ref(false)
-const page = ref(1)
-const pageSize = ref(20)
-const total = ref(0)
 const createOpen = ref(false)
 const renameOpen = ref(false)
 const cascadeOpen = ref(false)
@@ -183,45 +181,10 @@ function deleteBlockReason(record: Tenant): string {
 /** 级联删除需逐字符输入租户 id 才能确认（§5.4.1 的 `confirm` 同规则）。 */
 const cascadeMatches = computed(() => !!cascadeTarget.value && cascadeInput.value === cascadeTarget.value.id)
 
-/** 服务端分页（`docs/interfaces.md` §2）：`total` 来自响应，控件接管翻页与页大小。 */
-const pagination = computed(() => ({
-  current: page.value,
-  pageSize: pageSize.value,
-  total: total.value,
-  showSizeChanger: true,
-  showTotal: (totalCount: number) => `${totalCount}`,
-}))
-
-function onTableChange(p: any) {
-  // 仅翻页 / 改页大小时重新拉取；点列头排序由表格在内存中完成（后端列表接口暂无排序参数）
-  if (p.current === page.value && p.pageSize === pageSize.value) return
-  page.value = p.current
-  pageSize.value = p.pageSize
-  load()
-}
-
-async function load() {
-  loading.value = true
-  error.value = ''
-  try {
-    const res = await tenantsApi.list({ page: page.value, page_size: pageSize.value })
-    rows.value = res.items
-    total.value = res.total
-  } catch (e) {
-    error.value = errorMessage(e)
-  } finally {
-    loading.value = false
-  }
-}
-
-/** 列表按 `created_at` 升序（后端 `list_page`），新租户落在末页 ⇒ 跳到末页展示它。 */
-async function gotoLastPage() {
+/** 默认排序是 `created_at DESC`（§5.4 / §2.1），新租户在第 1 页。 */
+async function reloadFirstPage() {
+  page.value = 1
   await load()
-  const last = Math.max(1, Math.ceil(total.value / pageSize.value))
-  if (page.value !== last) {
-    page.value = last
-    await load()
-  }
 }
 
 function openCreate() {
@@ -241,7 +204,7 @@ async function onCreate() {
     await tenantsApi.create({ name: createForm.name, ...(createForm.id ? { id: createForm.id } : {}) })
     message.success(t('tenants.created'))
     createOpen.value = false
-    await gotoLastPage()
+    await reloadFirstPage()
   } catch {
     // 400（name 空 / id 非法）/ 409（id 重复）已由响应拦截器提示；保留弹窗让用户修改
   } finally {
@@ -312,8 +275,6 @@ async function onDelete(record: Tenant) {
   }
   await load()
 }
-
-onMounted(load)
 </script>
 
 <style scoped>

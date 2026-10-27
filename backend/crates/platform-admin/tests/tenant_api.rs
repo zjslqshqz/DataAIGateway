@@ -149,6 +149,42 @@ async fn tenant_crud_roundtrip() {
     assert_eq!(status.as_u16(), 404);
 }
 
+/// FE1 (§2.1): `sort_by` is whitelisted per endpoint, `order` accepts only
+/// `asc` / `desc`, and a valid sort keeps the §2 page envelope unchanged.
+#[tokio::test]
+async fn tenant_list_validates_sort_whitelist() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    for query in ["sort_by=id&order=asc", "sort_by=name&order=sideways"] {
+        let path = format!("/api/v1/tenants?{query}");
+        let (status, envelope) = call(&harness.app, "GET", &path, Some(&admin), None).await;
+        assert_eq!(
+            status.as_u16(),
+            400,
+            "{query} should be rejected: {envelope}"
+        );
+        assert_eq!(envelope["code"], 400);
+    }
+
+    // A whitelisted sort keeps `{items,total,page,page_size}` intact.
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/tenants?sort_by=name&order=asc&page=1&page_size=5",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "sorted envelope: {envelope}");
+    assert!(envelope["data"]["items"].is_array());
+    assert_eq!(envelope["data"]["page"], 1);
+    assert_eq!(envelope["data"]["page_size"], 5);
+}
+
 #[tokio::test]
 async fn default_tenant_cannot_be_deleted() {
     let Some(pool) = live_pool().await else {

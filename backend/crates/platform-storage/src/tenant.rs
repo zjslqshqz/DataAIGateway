@@ -3,7 +3,9 @@
 use chrono::{DateTime, Utc};
 use platform_core::PlatformError;
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
+
+use crate::sort::{order_clause, SortDirection, SortSpec};
 
 /// A tenant row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, sqlx::FromRow)]
@@ -47,6 +49,28 @@ pub struct TenantCascadeCounts {
     pub datasources: u64,
     pub users: u64,
     pub tenants: u64,
+}
+
+/// Whitelisted sort columns for `GET /api/v1/tenants` (`docs/interfaces.md` §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TenantSort {
+    Name,
+    CreatedAt,
+}
+
+impl TenantSort {
+    /// `sort_by` whitelist exposed to the admin layer; anything else is a 400.
+    pub const WHITELIST: &'static [(&'static str, TenantSort)] = &[
+        ("name", TenantSort::Name),
+        ("created_at", TenantSort::CreatedAt),
+    ];
+
+    fn column(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::CreatedAt => "created_at",
+        }
+    }
 }
 
 /// Repository over `tenants`. Cheap to clone (wraps a pooled handle).
@@ -102,17 +126,27 @@ impl TenantRepo {
         Ok(())
     }
 
-    /// One page of tenants, **newest first**. `id` breaks ties so paging is
-    /// stable (`docs/interfaces.md` §5.4).
-    pub async fn list_page(&self, limit: i64, offset: i64) -> Result<Vec<Tenant>, PlatformError> {
-        let tenants = sqlx::query_as::<_, Tenant>(
-            "SELECT id, name, created_at FROM tenants \
-             ORDER BY created_at DESC, id DESC LIMIT $1 OFFSET $2",
-        )
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
+    /// One page of tenants, **newest first** by default. `id` breaks ties so
+    /// paging is stable (`docs/interfaces.md` §5.4, §2.1).
+    ///
+    /// `sort` is produced by the handler from the §2.1 whitelist; `None` keeps
+    /// the original newest-first order.
+    pub async fn list_page(
+        &self,
+        sort: Option<SortSpec<TenantSort>>,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Vec<Tenant>, PlatformError> {
+        let order = match sort {
+            Some(spec) => order_clause(spec.field.column(), spec.direction),
+            None => order_clause("created_at", SortDirection::Desc),
+        };
+        let mut qb = QueryBuilder::<Postgres>::new("SELECT id, name, created_at FROM tenants");
+        qb.push(" ORDER BY ").push(order);
+        qb.push(" LIMIT ").push_bind(limit);
+        qb.push(" OFFSET ").push_bind(offset);
+
+        let tenants = qb.build_query_as::<Tenant>().fetch_all(&self.pool).await?;
         Ok(tenants)
     }
 

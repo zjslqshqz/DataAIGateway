@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
+use crate::sort::{order_clause, SortDirection, SortSpec};
+
 /// A row of `datasources`, with enums decoded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DataSourceRecord {
@@ -97,6 +99,35 @@ const COLUMNS: &str = "id, tenant_id, name, db_type, host, port, database, usern
      credential_ref, credential_enc, key_version, pool_config, readonly, allowed_schemas, \
      status, created_at, updated_at";
 
+/// Whitelisted sort columns for `GET /api/v1/datasources`
+/// (`docs/interfaces.md` §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataSourceSort {
+    Name,
+    DbType,
+    Status,
+    CreatedAt,
+}
+
+impl DataSourceSort {
+    /// `sort_by` whitelist exposed to the admin layer; anything else is a 400.
+    pub const WHITELIST: &'static [(&'static str, DataSourceSort)] = &[
+        ("name", DataSourceSort::Name),
+        ("db_type", DataSourceSort::DbType),
+        ("status", DataSourceSort::Status),
+        ("created_at", DataSourceSort::CreatedAt),
+    ];
+
+    fn column(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::DbType => "db_type",
+            Self::Status => "status",
+            Self::CreatedAt => "created_at",
+        }
+    }
+}
+
 /// Filter for [`DataSourceRepo::list_by_tenant`]. All fields optional.
 #[derive(Debug, Clone, Default)]
 pub struct DataSourceFilter {
@@ -104,6 +135,8 @@ pub struct DataSourceFilter {
     pub status: Option<DataSourceStatus>,
     /// Case-insensitive match against `name`, `host` or `database`.
     pub keyword: Option<String>,
+    /// Validated server-side sort (§2.1); `None` keeps `created_at DESC`.
+    pub sort: Option<SortSpec<DataSourceSort>>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
@@ -189,7 +222,11 @@ impl DataSourceRepo {
                 .push_bind(like)
                 .push(")");
         }
-        qb.push(" ORDER BY created_at DESC");
+        let order = match filter.sort {
+            Some(spec) => order_clause(spec.field.column(), spec.direction),
+            None => order_clause("created_at", SortDirection::Desc),
+        };
+        qb.push(" ORDER BY ").push(order);
         if let Some(limit) = filter.limit {
             qb.push(" LIMIT ").push_bind(limit);
         }

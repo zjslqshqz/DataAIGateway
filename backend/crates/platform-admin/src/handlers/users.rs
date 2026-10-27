@@ -11,10 +11,11 @@ use axum::Json;
 use platform_auth::hash_password;
 use platform_core::{Permission, PlatformError, TenantContext};
 use platform_storage::user::UserMutation;
-use platform_storage::NewUser;
+use platform_storage::{NewUser, UserSort};
 
 use crate::dto::{
-    normalize_paging, parse_role, CreateUserRequest, UpdateUserRoleRequest, UserDto, UserListQuery,
+    normalize_paging, parse_role, parse_sort, CreateUserRequest, UpdateUserRoleRequest, UserDto,
+    UserListQuery,
 };
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
@@ -51,10 +52,15 @@ pub async fn list(
 ) -> ApiResult<PageResult<UserDto>> {
     state.authorize(&ctx, Permission::SettingsManage)?;
     let (page, page_size, offset) = normalize_paging(params.page, params.page_size);
+    let sort = parse_sort(
+        params.sort_by.as_deref(),
+        params.order.as_deref(),
+        UserSort::WHITELIST,
+    )?;
 
     let items = state
         .users
-        .list_page(&ctx.tenant_id, i64::from(page_size), offset)
+        .list_page(&ctx.tenant_id, sort, i64::from(page_size), offset)
         .await?;
     let total = state.users.count_by_tenant(&ctx.tenant_id).await?;
 

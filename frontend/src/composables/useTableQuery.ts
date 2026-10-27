@@ -5,7 +5,8 @@ import { errorMessage } from '@/utils/errorMessage'
  * 列表页分页 / 加载 / 错误态 composable（`docs/dev-plan-v3.md` §2.2 FE1 沉淀）。
  *
  * 统一 `AppListPage` 列表页的分页协议（`docs/interfaces.md` §2）：
- * `page` / `page_size` 进、`{ items, total }` 出；翻页与改页大小自动重新拉取；
+ * `page` / `page_size` / `sort_by` / `order` 进、`{ items, total }` 出；翻页、改页大小
+ * 与排序变化自动重新拉取（排序变化回到第 1 页）；
  * 失败时 `error` 非空，页面绑 `:error` + `@retry` 即可获得可重试的错误态（FE2）。
  */
 
@@ -15,9 +16,51 @@ export interface TablePage<T> {
   total: number
 }
 
+/** 服务端排序方向（契约 §2.1：`asc` | `desc`，缺省 `desc`）。 */
+export type SortOrder = 'asc' | 'desc'
+
+/** 列表请求的排序参数；`sort_by` 缺省即后端默认顺序。 */
+export interface SortState {
+  sort_by?: string
+  order?: SortOrder
+}
+
+/** 解析 antd `sorter`（`{ field, columnKey, order }`）为契约参数（§2.1）。 */
+export function parseSorter(sorter: unknown): SortState {
+  const raw = Array.isArray(sorter) ? sorter[0] : sorter
+  const s = (raw ?? {}) as {
+    field?: string | string[]
+    columnKey?: string
+    order?: 'ascend' | 'descend' | null
+  }
+  if (!s.order) return {}
+  const field = Array.isArray(s.field) ? s.field[0] : s.field
+  const column = s.columnKey ?? field
+  if (!column) return {}
+  return { sort_by: column, order: s.order === 'ascend' ? 'asc' : 'desc' }
+}
+
+/** 非 `useTableQuery` 列表页（store 驱动）复用的排序状态。 */
+export function useServerSort() {
+  const sort = ref<SortState>({})
+  /** 更新排序；返回 true 表示排序键/方向变了，调用方应回到第 1 页并重拉。 */
+  function applySorter(sorter: unknown): boolean {
+    const next = parseSorter(sorter)
+    const changed = next.sort_by !== sort.value.sort_by || next.order !== sort.value.order
+    sort.value = next
+    return changed
+  }
+  return { sort, applySorter }
+}
+
 export interface UseTableQueryOptions<T> {
-  /** 按 `page` / `page_size` 拉取一页数据；失败时抛出，由 composable 收拢为 `error`。 */
-  fetch: (params: { page: number; page_size: number }) => Promise<TablePage<T>>
+  /** 按分页 + 排序参数拉取一页数据；失败时抛出，由 composable 收拢为 `error`。 */
+  fetch: (params: {
+    page: number
+    page_size: number
+    sort_by?: string
+    order?: SortOrder
+  }) => Promise<TablePage<T>>
   /** 初始页大小，默认 20（契约 §2 默认值）。 */
   pageSize?: number
   /** 是否挂载即拉取，默认 true。 */
@@ -28,6 +71,7 @@ export interface UseTableQueryOptions<T> {
 export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
   const page = ref(1)
   const pageSize = ref(options.pageSize ?? 20)
+  const sort = ref<SortState>({})
   const rows = ref<T[]>([])
   const total = ref(0)
   const loading = ref(false)
@@ -46,7 +90,17 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
     loading.value = true
     error.value = ''
     try {
-      const res = await options.fetch({ page: page.value, page_size: pageSize.value })
+      const params: {
+        page: number
+        page_size: number
+        sort_by?: string
+        order?: SortOrder
+      } = { page: page.value, page_size: pageSize.value }
+      if (sort.value.sort_by) {
+        params.sort_by = sort.value.sort_by
+        params.order = sort.value.order ?? 'desc'
+      }
+      const res = await options.fetch(params)
       rows.value = res.items
       total.value = res.total
     } catch (e) {
@@ -58,15 +112,18 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
   }
 
   /**
-   * `<a-table>` 的 change 回调：只有在页码 / 页大小变化时才重新拉取。
-   * 点列头排序时 antd 已在内存里排好当前页，不需要再打一次接口。
+   * `<a-table>` 的 change 回调：翻页 / 改页大小 / 排序变化都重新拉取。
+   * 排序变化时回到第 1 页，避免停在超出新结果集的页码。
    */
-  function onTableChange(pagination: unknown) {
+  function onTableChange(pagination: unknown, _filters?: unknown, sorter?: unknown) {
     const p = pagination as { current: number; pageSize: number }
-    const paging = p.current !== page.value || p.pageSize !== pageSize.value
-    page.value = p.current
+    const nextSort = parseSorter(sorter)
+    const sortChanged = nextSort.sort_by !== sort.value.sort_by || nextSort.order !== sort.value.order
+    const pagingChanged = p.current !== page.value || p.pageSize !== pageSize.value
+    sort.value = nextSort
+    page.value = sortChanged ? 1 : p.current
     pageSize.value = p.pageSize
-    if (paging) return load()
+    if (sortChanged || pagingChanged) return load()
   }
 
   if (options.immediate !== false) void load()
@@ -75,6 +132,7 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
     rows,
     page,
     pageSize,
+    sort,
     total,
     loading,
     error,
@@ -86,12 +144,9 @@ export function useTableQuery<T>(options: UseTableQueryOptions<T>) {
 }
 
 /**
- * 列排序比较器（FE1）。
- *
- * 后端列表接口目前只接受 `page` / `page_size`，没有排序参数，因此这里提供的是
- * **当前页内**的排序：交给 antd 表格在内存里比较，翻页后重新按后端默认顺序返回。
- * 待后端补 `sort_by` / `order` 后再切换为服务端排序（届时只需在本文件里换成
- * 解析 `sorter` 并塞进 fetch 参数）。
+ * 列排序比较器：仅用于**客户端排序**页面（roles / tool-policies / mcp-external
+ * 等一次性拉全的列表）。分页由后端驱动的页面（users / tenants / datasource /
+ * audit）一律用 `sorter: true` 走服务端排序（契约 §2.1），不要再用这些比较器。
  */
 /** 取某一行的字段值；行类型由各页面决定，这里只按 key 读。 */
 function field(row: unknown, key: string): unknown {

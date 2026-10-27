@@ -5,10 +5,10 @@ use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use platform_core::{Permission, TenantContext};
-use platform_storage::{AuditLog, AuditQuery};
+use platform_storage::{AuditLog, AuditQuery, AuditSort};
 
 use crate::csv::render_audit_csv;
-use crate::dto::{normalize_paging, AuditQueryParams};
+use crate::dto::{normalize_paging, parse_sort, AuditQueryParams};
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
 
@@ -24,7 +24,7 @@ pub async fn query(
     state.authorize(&ctx, Permission::AuditRead)?;
     let (page, page_size, offset) = normalize_paging(params.page, params.page_size);
 
-    let filter = build_filter(&ctx, &params, i64::from(page_size), offset);
+    let filter = build_filter(&ctx, &params, i64::from(page_size), offset)?;
     let result = state.audit.query(&filter).await?;
 
     Ok(Json(ApiResponse::ok(PageResult::new(
@@ -44,7 +44,7 @@ pub async fn export(
 ) -> Result<Response, ApiError> {
     state.authorize(&ctx, Permission::AuditRead)?;
 
-    let filter = build_filter(&ctx, &params, EXPORT_LIMIT, 0);
+    let filter = build_filter(&ctx, &params, EXPORT_LIMIT, 0)?;
     let result = state.audit.query(&filter).await?;
 
     let body = render_audit_csv(&result.items);
@@ -65,13 +65,18 @@ fn build_filter(
     params: &AuditQueryParams,
     limit: i64,
     offset: i64,
-) -> AuditQuery {
+) -> Result<AuditQuery, ApiError> {
     let mut filter = AuditQuery::for_tenant(&ctx.tenant_id);
     filter.from = params.from;
     filter.to = params.to;
     filter.tool_name = params.tool.clone();
     filter.status = params.status.clone();
+    filter.sort = parse_sort(
+        params.sort_by.as_deref(),
+        params.order.as_deref(),
+        AuditSort::WHITELIST,
+    )?;
     filter.limit = limit;
     filter.offset = offset;
-    filter
+    Ok(filter)
 }
