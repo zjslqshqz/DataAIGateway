@@ -1,7 +1,7 @@
 # DataAIGateway 开发计划 v3（拓展与优化方向）
 
 > 制定日期：2026-10-15 · 基线：`main @ 225f295`（已打 tag `v0.0.1`，单镜像多架构）
-> **状态更新：2026-10-27**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`；**M8（BE4 / BE5 / FE5 / CI5a）已并入 `main@cbe31d4`**；**M9 第一波（DB 门禁 / 租户级联 UI / 单镜像非 root）已并入 `main@a748644`**，逐条对账见 **§6**；CI5b-2、FE1 服务端排序、SBOM、BE5 真实轮换 E2E、安全门禁收紧未开始。
+> **状态更新：2026-10-27**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`；**M8（BE4 / BE5 / FE5 / CI5a）已并入 `main@cbe31d4`**；**M9 第一波（DB 门禁 / 租户级联 UI / 单镜像非 root）已并入 `main@a748644`；M9 第二波（FE1 服务端排序 / CI5b-2 k8s 生产化 / promtool）已并入 `main@ae20950`**，逐条对账见 **§6**；BE5 真实轮换 E2E、SBOM、Helm/HPA、安全门禁收紧未开始。
 > 前序计划：`docs/dev-plan-v2.md`（A–F 全部收口）、`docs/progress.md`（t1–t16 收官，16/16 done）
 > 选题来源：本轮「基于现有功能，讨论可拓展 / 可优化方向」小组选题（Agent Home 频道 `0d767bde`）——**后端工程 / 前端工程B / CI 工程 各 5 条**，主管逐条读码复核
 > 定位：**增量路线图**。只列「现有功能的上限 / 空白 / 易用性 / 可靠性 / 性能 / 安全」六个切面，不重复已交付叙事，不改动 v2 结论。
@@ -129,7 +129,7 @@
 - **M6（多租户闭环）**：BE2 → BE1 →（BE3），前后端一体的「多租户真正可用」叙事；BE1 含前端登录页租户输入。**状态：已交付（2026-10-17，`c115130`）**，串行顺序按 BE2→BE1 执行。
 - **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。**状态：已交付（2026-10-26，`ab169eb`）**；另并入原 FE1 遗留的排序（当前页内）。
 - **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。**状态：CI5a 已交付（2026-10-27，`cbe31d4`）；CI5b 未开始**。
-- **M9（生产就绪与体验闭环，2026-10-27 启动）**：第一波 = M8 DB 用例进 CI + BE4 控制台入口 + CI5b-1a 非 root；第二波 = CI5b-2（SBOM/NetworkPolicy/PVC/Ingress/Helm/HPA/只读根/promtool）+ FE1 服务端排序 + BE5 真实轮换 E2E + 安全门禁收紧。**状态：第一波已交付（`a748644`）；第二波未开始**。
+- **M9（生产就绪与体验闭环，2026-10-27 启动）**：第一波 = M8 DB 用例进 CI + BE4 控制台入口 + CI5b-1a 非 root；第二波 = FE1 服务端排序 + CI5b-2（NetworkPolicy/PVC/Ingress/只读根/promtool）+ 池重建告警。**状态：第一波已交付（`a748644`）；第二波已交付（`ae20950`）**；剩余 BE5 真实轮换 E2E、SBOM、Helm/HPA、安全门禁收紧。
 
 ---
 
@@ -150,7 +150,7 @@
 2. **BE1 登录契约**：`tenant` 放 body 还是 header？（影响前端与限速策略）——建议 body 可选字段，缺省 `default`。**已决：body 可选字段，见 `interfaces.md §4.1`（已冻结并交付）。**
 3. **BE5 细节**：`credential reencrypt` 轮换后「运行实例如何感知」——**已决（2026-10-27）**：每 30s 全租户对账 + 连接指纹重建，见 `interfaces.md §9.5.1`（PR #48）。
 4. **CI3 安全门禁上线姿态**：先「仅报告」一段时间再收紧阈值，是否认可。
-5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？——**已决（2026-10-27）**：先手写最小清单（CI5a，PR #50）；非 root 已在 CI5b-1a 交付（PR #54），SBOM / Helm / HPA / Ingress / NetworkPolicy / PVC 留 CI5b-2。
+5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？——**已决（2026-10-27）**：先手写最小清单（CI5a，PR #50）；非 root 已在 CI5b-1a 交付（PR #54）；CI5b-2 已交付 NetworkPolicy / PVC / Ingress / 只读根（PR #57）；SBOM / Helm / HPA 留后续。
 6. **FE3 交互变更**是否需产品确认（危险操作加确认会变重）。**已决：确认已加（`Popconfirm` / `Modal.confirm`），2026-10-17 交付。**
 
 ---
@@ -177,14 +177,19 @@
 | **BE4** 租户级联删除 | **已交付** | `1720123` / #47 | `DELETE /tenants/{id}?cascade=true&confirm=<id>`；先归档 `audit_logs` 再单事务删 9 张子表 + 租户；`archive_dir` 未配置 409；默认「仅空租户」不变；契约 §5.4.1；真实 PG 用例通过 |
 | **BE5** 轮换后池自愈 | **已交付** | `0244f90` / #48 | 30s 全租户 enabled 对账；指纹变化重建、删除/禁用移除；启动不再只加载 default；指标 `pool_reload_total` / `key_version`；契约 §9.5.1；真实 PG 用例通过 |
 | **FE5** i18n 收口 | **已交付** | `e7a1aba` / #49 | 角色/语言/单位统一 i18n；wire 值不译；`app.locale` 持久化并同步运行时 locale；契约 §16.3；`pnpm verify` 通过 |
-| **CI5** 交付运维 | **部分交付（CI5a + CI5b-1a）** | `425f9b3` / #50、`04d8f5c` / #54 | k8s 最小清单 + Prometheus 抓取/5 条告警 + compose 硬化；非 root 镜像已交付（UID 10001、nginx 8080、pid/temp `/tmp`）；**CI5b-2 未做**：SBOM、Ingress/Helm/HPA、NetworkPolicy、PVC、只读根 |
+| **CI5** 交付运维 | **部分交付（CI5a + CI5b-1a + CI5b-2）** | `425f9b3` / #50、`04d8f5c` / #54、`108cabe` / #57 | k8s 最小清单 + Prometheus 告警 + compose；非 root 镜像；NetworkPolicy/PVC/Ingress/只读根已交付；**未做**：SBOM、Helm/HPA（需先把启动迁移拆成 Job） |
 | **M9-DB 门禁** | **已交付** | `db9a03c` / #52 | backend-ci 新增 db-tests：PG16 + storage repos + admin tenant_api/audit_sink/sql_precheck，防假绿；首跑就绪判断已修（TCP + psql 重试） |
 | **M9-租户级联 UI** | **已交付** | `418dd61` / #53 | /tenants 危险弹窗 + 逐字符确认 + 归档结果 + e2e；default 双入口禁用；i18n 文案收口 |
 | **M9-非 root 镜像** | **已交付（CI5b-1a）** | `04d8f5c` / #54 | UID/GID 10001、nginx 8080、pid/temp /tmp、compose/k8s/README/端口契约同步；image-build 通过 |
+| **M9-FE1 服务端排序** | **已交付** | `0e27c8f` / #59 | 契约 §2.1；users/tenants/datasources/audit 四端点 + 四页面；白名单 + id tie-breaker；真实 PG repos 22 / tenant_api 11 |
+| **M9-CI5b-2 k8s** | **已交付（部分）** | `108cabe` / #57 | NetworkPolicy + 审计 PVC + Ingress（SSE）+ 只读根/fsGroup/seccomp；HPA/Helm 暂缓 |
+| **M9-promtool** | **已交付** | `bda8b92` / #58 | security-ci promtool 校验 config/rules；DatasourcePoolReloadFailing 告警（6 rules） |
 
 **验证状态（2026-10-27 收口）**：M7 五个 PR（#41–#45）的 `backend-ci` / `frontend-ci` / `e2e-ci` 均 success；M8 四个 PR（#47–#50）同样全绿，且 `coverage-ci` 在 #47/#48 首次实跑通过、`security-ci` 与 `image-build-ci` 在 #50 通过。M8 本地复跑：`cargo fmt/clippy/check`（四分支 + 集成分支）、storage 20 / admin 44 / datasource 22 / storage 19 单测、真实 PG 12 个用例（BE4 11 + BE5 1）、FE5 `pnpm verify`、CI5 两个 compose `config` + 9 个 YAML；未验证：真实 `reencrypt` 端到端、k8s server-side dry-run、PromQL `promtool`。
 
 **M9 第一波验证（2026-10-27）**：PR #52–#54 全绿；`db-tests` 在 PR #52 实跑 109.5s（storage 20 / tenant_api 10 / audit_sink 1 / sql_precheck 3），首跑因 pg_isready 走 Unix socket 撞初始化已修为 TCP + psql 重试；#53 `pnpm verify` + e2e 通过；#54 image-build 4m44s 通过（首跑 `/var/cache/nginx` 缺失已修），`nginx -t` 以非 root + pid `/tmp` 通过。
+
+**M9 第二波验证（2026-10-27）**：PR #57–#59 全绿；FE1 `cargo fmt/clippy` + 真实 PG repos 22 / tenant_api 11 + `pnpm verify`；CI5b-2 8 个 YAML 解析 + 30 项跨文件断言，image-build 5m1s；promtool 本地 config/rules 通过（6 rules），CNB security-ci 实跑通过。未验证：真集群 Pod Ready / NetworkPolicy 探针影响 / kubectl dry-run；FE1 的 NULL 排序语义。
 
 ---
 

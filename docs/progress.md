@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-27 · 对应 `main`（`a748644`：**M9 批次**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-27 · 对应 `main`（`ae20950`：**M9 第二波**「服务端排序 / k8s 生产化 / promtool」已并入；`a748644`：**M9 第一波**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -161,6 +161,8 @@ config/   默认配置 default.yaml
 | `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 普通删除 / **级联删除**（M9：危险弹窗 + 逐字符输入租户 id + 归档路径/行数提示；`default` 行两个删除入口禁用）—— 普通删除/租户 CRUD 为 B4（2026-10-15），级联入口为 M9（2026-10-27，PR #53） |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
+> **M9 起**：`users` / `tenants` / `datasource` / `audit` 四页的列排序走**服务端**（`interfaces.md §2.1` 的 `sort_by/order`，非法值 400）；`roles` / `tool-policies` / `mcp-external` 等一次性拉全的列表仍客户端排序。
+
 基础设施：axios 封装（统一响应解包、401 清 token 跳登录、403 提示）、路由守卫（白名单 + 角色校验 + 刷新时拉 `userinfo`）、Pinia stores（user/datasource/mcp/app/audit）、中英文 i18n（`zh-CN`/`en-US`，可见文本全部走 `$t`）。
 
 > **2.3 / 2.4 升级（2026-10-14）**：`ToolInvoker` 现按完整 JSON Schema 映射控件（enum→Select、number+min/max→Slider、array→多值、date→DatePicker、嵌套→分组），SQL 字段为等宽输入并**防抖调用 `/mcp/sql/precheck` 实时标红**（不做语法高亮——不引入代码编辑器依赖），结果按 `{columns,rows}` 表格化并支持复制/导出 CSV，错误按 HTTP 码分类给处置建议。
@@ -212,7 +214,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `docs-ci`（2026-10-27） | **`ifModify`**：`docs/**` / `README.md` / `**/*.md`；只做冲突标记 + 关键文档存在检查；纯文档 PR 唯一门禁（约秒级） |
 | PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`**：仅 `deploy/**`、`**/Dockerfile*`、`docker-compose*.yml`、`.dockerignore` 变化时触发，纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
-| PR | `security-ci`（CI3，2026-10-26） | `ifModify`：依赖清单 / 构建定义变化时触发；`cargo audit` + `trivy fs`（vuln/secret/misconfig），两个 stage 均 `allowFailure` + `--exit-code 0`，**仅报告、不拦合并** |
+| PR | `security-ci`（CI3，2026-10-26） | `ifModify`：依赖清单 / 构建定义变化时触发；`cargo audit` + `trivy fs`（vuln/secret/misconfig），两个 stage 均 `allowFailure` + `--exit-code 0`，**仅报告**；M9 起另加 `promtool`（2026-10-27）校验 `deploy/prometheus/prometheus.yml` + `alerts.yaml`，配置错误**阻断合并** |
 | PR | `coverage-ci`（CI4，2026-10-26） | `ifModify`：`backend/**` 变化时触发；`cargo llvm-cov --workspace` 输出 lcov + summary 并上传附件，**只看趋势、不设阈值**；M7 未触发，PR #47/#48 首次实跑通过 |
 | tag push | `release-amd64`（原生 amd64 节点） | 构建推送 `<tag>-amd64` → `cnb:resolve`（**2026-10-15 起不再重跑 fmt/clippy/test**：已由 PR `backend-ci` 合并前把关，且本仓禁止直推 `main`） |
 | tag push | `release-arm64`（原生 arm64 节点） | 构建推送 `<tag>-arm64` → `cnb:resolve` |
@@ -270,6 +272,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 本批文档同步的独立校验（2026-10-26，T5） | 🔶 **仅静态校验（已验证）**：`.cnb.yml` 可被 `npx js-yaml` 解析（顶层键 `main`/`$`）、`timeout:` **30 处**、`retry: 1` **3 处**、`frontend/src` 内 `sorter` **0 命中**、`frontend/e2e` 当时为 **13 个 spec**（M7 后 14）、上文引用的文件与契约小节（`interfaces.md §4.1 / §11.1 / §17.1–§17.5`）均存在。**未验证**：`cargo test`、`pnpm verify`、CNB 流水线实跑（本沙箱**无 cargo**、无 `node_modules`） |
 | **M8 批次代码级验证（2026-10-27，本地 Docker rust 1.94 + PostgreSQL 16）** | ✅ **本批复跑**：四分支 + 集成分支 `cargo fmt --check` / `clippy -D warnings` / `cargo check --workspace --all-targets` 全绿；单测 storage 20 / admin 44 / datasource 22 / storage 19；真实 PG：BE4 `tenant_cascade` 1 + `tenant_api` 10、BE5 `list_all_enabled` 1；FE5 `pnpm verify` 全绿；CI5 两个 compose `config` + 9 个 YAML 解析通过；PR #47–#50 的 `backend-ci` / `frontend-ci` / `e2e-ci`（按触发）均 success |
 | **M9 第一波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #52–#54 全绿：`db-tests` 109.5s（storage 20 / tenant_api 10 / audit_sink 1 / sql_precheck 3；首次就绪判断失败已修为 TCP+重试）；`/tenants` 级联入口 `pnpm verify` + e2e 通过；单镜像非 root `image-build` 4m44s（首跑 `/var/cache/nginx` 缺失已修），`nginx -t` 以非 root + pid `/tmp` 通过 |
+| **M9 第二波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #57–#59 全绿：FE1 排序 `cargo fmt/clippy` 通过，真实 PG repos 22 / tenant_api 11，`pnpm verify` 通过；CI5b-2 的 8 个 k8s YAML 解析 + 30 项跨文件断言通过，image-build 5m1s；promtool 本地 config/rules 通过（6 条），CNB security-ci 实跑通过 |
 
 ---
 
@@ -290,21 +293,19 @@ docker compose up -d          # 界面 http://<host>:8080
 9. **SQL 预检端点的 404/403 回归已补齐（C1，2026-10-15）**：新增 `platform-admin/tests/sql_precheck_http.rs` + `tests/support/`（HTTP 级脚手架，驱动真实 router，消除原「platform-admin 无 HTTP 测试脚手架」缺口）。**403**（调用者无 `tool:call`）在授权层即拒，无需 DB，`cargo test` 直接覆盖；**404**（数据源不存在 / 不属调用者租户）走真实 `DataSourceRepo::get`，需显式 `TEST_DATABASE_URL`（**无 `DATABASE_URL` 回退**），未设置时**跳过而非失败**（同 `tests/audit_sink.rs`）。`precheck_verdict` 的 4 个纯函数用例（allowed / DROP 拒 / 空串拒 / wire 形状）仍保留。**遗留**：404 用例依赖 DB 环境变量，默认 `cargo test` 不覆盖它。
 10. **PG/MySQL 自省已补容器化回归（C2/C3，2026-10-15）**：新增 `platform-datasource/tests/describe_table_containers.rs`，对**真实 PG 与 MySQL 容器**断言 `describe_table` 的 `comment`/`foreign_keys`/`estimated_rows`；Docker 必需、默认 `#[ignore]`，运行：`cargo test -p platform-datasource --test describe_table_containers -- --ignored`。SQLite 仍有单测覆盖。原「PG 仅手工验证、MySQL 仅经编译与 SQL 审阅、三方言均无容器化回归」的说法作废。**遗留**：默认 `cargo test` 不执行（需 `--ignored`）；**CI 已接入（见 §5.3），随 `container-tests` 在 PR #17 首跑——该 stage 因端口白名单报 `PoolTimedOut`，已修复，PR #18 首跑转绿**。
 
-11. **M8 主批 + M9 第一波已交付（2026-10-27，`a748644`）；下一波待办**：
-    - **M8 主批**：
-      - BE4 租户级联删除（`cascade=true&confirm=<id>`，先归档审计再删；`audit.archive_dir` 未配置 409），契约 §5.4.1，PR #47。
-      - BE5 连接池 30s 自愈（全租户 enabled 对账，轮换 ≤30s 生效），契约 §9.5.1，PR #48。
-      - FE5 i18n 收口（角色/语言/单位 + 运行时 locale 同步），契约 §16.3，PR #49。
-      - CI5a k8s 最小清单 + Prometheus 告警 + compose 硬化，PR #50。
-    - **M9 第一波**：
-      - **DB 门禁**：`backend-ci` 新增 `db-tests`（PG16 + storage/admin DB 用例 + 防假绿），PR #52。
-      - **租户级联 UI**：`/tenants` 危险弹窗 + 逐字符确认 + 归档结果 + e2e，PR #53。
-      - **CI5b-1a 非 root**：UID/GID 10001、nginx 8080、pid/temp 落 `/tmp`、compose/k8s/README/端口契约同步，PR #54。
-    - **下一波（未做）**：
-      - CI5b-2：SBOM、NetworkPolicy、PVC（审计归档目录）、Ingress/Helm/HPA、只读根、`promtool` 校验。
-      - FE1 服务端排序：先改 `interfaces.md §2`，后端加 `sort_by/order`，前端切换（当前仍是页内排序）。
-      - BE5 真实 `reencrypt` 端到端 + 池重建失败告警。
-      - 安全门禁收紧：`cargo audit` / trivy 从「仅报告」到 HIGH/CRITICAL 阻断 + allowlist。
+11. **M8 主批 + M9 第一/二波已交付（2026-10-27，`ae20950`）；后续待办**：
+    - **M8 主批**：BE4 级联删除（§5.4.1，PR #47）、BE5 30s 池自愈（§9.5.1，PR #48）、FE5 i18n（§16.3，PR #49）、CI5a k8s 最小清单 + 告警 + compose（PR #50）。
+    - **M9 第一波**：DB 门禁 `db-tests`（PR #52）、租户级联 UI（PR #53）、CI5b-1a 非 root（PR #54）。
+    - **M9 第二波**：
+      - **FE1 服务端排序**：契约 §2.1，users/tenants/datasources/audit 四端点 + 四页面；稳定 id tie-breaker；PR #59。
+      - **CI5b-2 k8s 生产化**：NetworkPolicy（ingress-nginx→8080、monitoring→15020）、审计 PVC、Ingress（SSE 超时注解）、只读根 + fsGroup/seccomp；PR #57。**HPA/Helm 暂缓**（启动即迁移，多副本会并发迁移）。
+      - **promtool + 池重建告警**：security-ci 校验 Prometheus 配置；`DatasourcePoolReloadFailing`；PR #58。
+    - **后续待办**：
+      - **BE5 真实 `reencrypt` 端到端**（服务 + CLI + 真实目标库）。
+      - **SBOM + 安全门禁收紧**：SBOM 产出；cargo audit / trivy 从仅报告到 HIGH/CRITICAL 阻断 + allowlist。
+      - **Helm/HPA**：需先把启动迁移拆成独立 Job，避免多副本并发迁移。
+      - **CI 触发优化**：`image-build-ci` 目前被 `deploy/**` 整体触发，k8s/prometheus 改动也会跑 5 分钟镜像构建；应精确到 Dockerfile/entrypoint/nginx/allinone 配置。
+      - **CI5b-2 真集群冒烟**：kubectl server-side dry-run / Pod Ready / NetworkPolicy 对探针影响；FE1 的 NULL 排序语义待定。
     - **M7 结论保留**：FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
 
 ---
