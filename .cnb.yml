@@ -348,15 +348,34 @@ main:
             # 兜底自检：白名单文件如果被写坏（缩进/字段名）trivy 会静默不忽略，
             # 表现为「一改白名单就红」；反过来若整份白名单被误删，上面的命令会
             # 因存量项报错而红——两种情况都能在 PR 里立刻看到，无需额外断言。
-        # ── CI5b-3（2026-10-27）：Kubernetes 清单/Chart 静态校验。
+        # ── CI5b-3（2026-10-27）：Kubernetes 清单 / Chart 静态校验。
         # 为什么放在 security-ci：它已由 `deploy/**` 触发，且有独立的镜像 stage，
-        # 不必再开一条作业。纯静态（helm lint + template），秒级、不连集群。
-        - name: helm lint/template (k8s)
+        # 不必再开一条作业。纯静态（helm lint + template + OpenAPI schema），秒级、不连集群。
+        # kubeconform 是「真集群 server-side dry-run」的静态替代：-strict 会把未知字段、
+        # 类型错误判红。真集群才能覆盖的只剩运行时行为（能否调度 / 探针是否被 NetworkPolicy
+        # 拒 / HPA 实际扩缩），见 docs/progress.md §7。
+        - name: helm lint/template + kubeconform (k8s)
           # alpine/helm 3.16.3，digest 与其它基础镜像同一策略（tag 会被上游重指）
           image: alpine/helm:3.16.3@sha256:ed9dfc49d43d034df3f9880eb777caf0183e5156508672478b80412c63f3db4f
-          timeout: 3m
+          timeout: 5m
           script: |
             set -eu
+
+            # kubeconform 没有官方带 shell 的镜像（distroless，CNB stage 跑不了），
+            # 这里按「版本 + sha256」装一次，只用于本 stage，不进任何制品。
+            # 架构固定 amd64：本作业没有 arch tag，跑在默认 x86_64 池上。
+            KC_VERSION=0.6.7
+            KC_SHA256=95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
+            [ "$(uname -m)" = "x86_64" ] || {
+              echo "kubeconform 只备了 amd64 二进制，当前是 $(uname -m)" >&2
+              exit 1
+            }
+            wget -qO /tmp/kubeconform.tgz \
+              "https://github.com/yannh/kubeconform/releases/download/v$KC_VERSION/kubeconform-linux-amd64.tar.gz"
+            echo "$KC_SHA256  /tmp/kubeconform.tgz" | sha256sum -c -
+            tar -xzf /tmp/kubeconform.tgz -C /usr/local/bin kubeconform
+            kubeconform -v
+
             helm lint deploy/helm/dataaigateway
 
             # 三种典型形态都要能渲染：默认单副本 / 开 HPA（RWX 卷）/ 精简（无迁移、无入口）
@@ -369,7 +388,7 @@ main:
               --set ingress.enabled=false \
               --set networkPolicy.enabled=false > /tmp/render-min.yaml
 
-            # 反向用例：HPA + ReadWriteOnce 必须被模板拒绝（否则上线就是 Multi-Attach 错误）
+            # 反向用例 1：HPA + ReadWriteOnce 必须被模板拒绝（否则上线就是 Multi-Attach）
             if helm template smoke deploy/helm/dataaigateway \
                  --set autoscaling.enabled=true > /tmp/render-bad.yaml 2>/dev/null; then
               echo "FAIL: autoscaling + ReadWriteOnce 应被模板 fail 拦住" >&2
@@ -382,10 +401,24 @@ main:
             grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-default.yaml
             ! grep -q "kind: Job" /tmp/render-min.yaml
             ! grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-min.yaml
-            # HPA 形态必须同时渲染 HPA 与迁移 Job
             grep -q "kind: HorizontalPodAutoscaler" /tmp/render-hpa.yaml
             grep -q "kind: Job" /tmp/render-hpa.yaml
-            echo "helm 校验通过（3 种形态 + 1 个反向用例）"
+
+            # 手写清单 + chart 三种形态，全部按 k8s 1.31 的 OpenAPI 严格校验
+            kubeconform -strict -summary -kubernetes-version 1.31.0 \
+              -ignore-missing-schemas \
+              deploy/k8s/*.yaml \
+              /tmp/render-default.yaml /tmp/render-hpa.yaml /tmp/render-min.yaml
+
+            # 反向用例 2：拼错字段必须被判红，证明 schema 校验不是恒真
+            printf "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: bad\nspec:\n  replicas: 1\n  selector:\n    matchLabels: {app: bad}\n  template:\n    metadata:\n      labels: {app: bad}\n    spec:\n      containers:\n        - name: c\n          image: nginx\n          imagePullPolicyy: Always\n" > /tmp/bad.yaml
+            if kubeconform -strict -summary -kubernetes-version 1.31.0 /tmp/bad.yaml >/dev/null 2>&1; then
+              echo "FAIL: 未知字段应当被 kubeconform -strict 拒绝" >&2
+              exit 1
+            fi
+
+            echo "k8s 校验通过（3 种渲染形态 + 9 个手写清单 + 2 个反向用例）"
+
         # ── CI5b-2：Prometheus 配置门禁（2026-10-27 新增）：
         # CI5a 交付的 prometheus.yml / alerts.yaml 从未被校验过——PromQL 写错或
         # YAML 缩进坏了，只会在部署后、告警该响时不响才暴露。这里用官方 promtool
