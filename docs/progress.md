@@ -37,7 +37,7 @@ config/   默认配置 default.yaml
 
 | 端口 | 用途 |
 |---|---|
-| 80 | 容器内 nginx：SPA + `/api`、`/mcp` 反向代理（部署映射为 8080） |
+| 8080 | 容器内 nginx：SPA + `/api`、`/mcp` 反向代理（CI5b-1a 起非 root 运行；宿主机同样映射 8080） |
 | 3000 | 管理 API `/api/v1/*` |
 | 3001 | MCP Streamable HTTP `/mcp` |
 | 15020 | Prometheus `/metrics`（默认仅回环） |

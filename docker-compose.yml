@@ -23,7 +23,7 @@ services:
           cpus: "1.0"
           memory: 512M
     ports:
-      - "8080:80"                 # SPA + /api、/mcp（容器内 nginx 反代）
+      - "8080:8080"               # SPA + /api、/mcp（容器内 nginx 反代，非 root 监听 8080）
       - "127.0.0.1:15020:15020"   # Prometheus 指标，仅本机
     # 把 .env 里的所有变量注入容器（可选文件）：
     # 这样「env」型凭证引用的变量（数据源密码等）只需写在 .env，无需改本文件。

@@ -14,9 +14,9 @@
 #   - replicas: 1 + Recreate：启动时会跑数据库迁移，避免新旧 Pod 同时迁移。
 #   - 探针走容器内 3000 的 /api/v1/health（不经 nginx），更贴近后端真实可用性；
 #     镜像内 curl 已具备（Dockerfile.allinone 安装），故也可改用 exec 探针。
-#   - securityContext 本批只做最小硬化：镜像当前仍以 root 运行（nginx 需绑定 80 并写
-#     /var/cache/nginx），因此**不设** runAsNonRoot，readOnlyRootFilesystem 也保持 false，
-#     否则容器起不来。非 root 镜像与 SBOM 留到 CI5b。
+#   - CI5b-1a：镜像本身已非 root（Dockerfile.allinone 的 USER platform，UID/GID 10001），
+#     nginx 监听 8080 非特权端口、pid 与临时目录都在 /tmp，故这里显式声明 runAsNonRoot。
+#     readOnlyRootFilesystem 仍为 false：nginx 日志与 /tmp 需要可写，只读根留到 CI5b-2。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -52,7 +52,7 @@ spec:
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
-              containerPort: 80      # nginx：SPA + /api、/mcp
+              containerPort: 8080    # nginx：SPA + /api、/mcp（非 root，未用特权端口）
             - name: api
               containerPort: 3000    # 管理 API
             - name: mcp
@@ -120,6 +120,10 @@ spec:
               cpu: "1"
               memory: 512Mi
           securityContext:
+            # 与镜像 USER 一致（Dockerfile.allinone 建 platform:10001）。
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: false
             capabilities:
