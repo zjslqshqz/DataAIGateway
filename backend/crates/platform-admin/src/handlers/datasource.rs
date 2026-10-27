@@ -13,13 +13,13 @@ use platform_datasource::{
     parse_credential_ref, CredentialCipher, CredentialRef, DataSourceRegistry, DataSourceSpec,
     PoolConfig,
 };
-use platform_storage::{DataSourceFilter, DataSourceRecord};
+use platform_storage::{DataSourceFilter, DataSourceRecord, DataSourceSort};
 use serde_json::json;
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::dto::{
-    normalize_paging, DataSourceDto, DataSourceListQuery, DataSourceTestRequest,
+    normalize_paging, parse_sort, DataSourceDto, DataSourceListQuery, DataSourceTestRequest,
     DataSourceUpsertRequest, StatusPatchRequest,
 };
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
@@ -35,10 +35,16 @@ pub async fn list(
 ) -> ApiResult<PageResult<DataSourceDto>> {
     state.authorize(&ctx, Permission::DatasourceRead)?;
 
+    let sort = parse_sort(
+        q.sort_by.as_deref(),
+        q.order.as_deref(),
+        DataSourceSort::WHITELIST,
+    )?;
     let filter = DataSourceFilter {
         db_type: q.db_type,
         status: q.status,
         keyword: q.keyword,
+        sort,
         limit: None,
         offset: None,
     };

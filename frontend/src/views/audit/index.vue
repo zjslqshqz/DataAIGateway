@@ -49,36 +49,16 @@
       </a-empty>
     </template>
 
-    <a-table-column
-      key="created_at"
-      :title="$t('audit.time')"
-      data-index="created_at"
-      :sorter="byDate('created_at')"
-    />
-    <a-table-column
-      key="tenant_id"
-      :title="$t('audit.tenant')"
-      data-index="tenant_id"
-      :sorter="byString('tenant_id')"
-    />
+    <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" :sorter="true" />
+    <a-table-column key="tenant_id" :title="$t('audit.tenant')" data-index="tenant_id" />
     <a-table-column key="user_id" :title="$t('audit.userId')" data-index="user_id" />
-    <a-table-column
-      key="tool_name"
-      :title="$t('audit.toolName')"
-      data-index="tool_name"
-      :sorter="byString('tool_name')"
-    />
+    <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" :sorter="true" />
     <a-table-column key="datasource_id" :title="$t('audit.datasource')" data-index="datasource_id" />
-    <a-table-column key="duration_ms" :title="$t('audit.duration')" :sorter="byNumber('duration_ms')">
+    <a-table-column key="duration_ms" :title="$t('audit.duration')" data-index="duration_ms" :sorter="true">
       <template #default="{ record }">{{ record.duration_ms }} {{ $t('common.ms') }}</template>
     </a-table-column>
-    <a-table-column
-      key="result_rows"
-      :title="$t('audit.rows')"
-      data-index="result_rows"
-      :sorter="byNumber('result_rows')"
-    />
-    <a-table-column key="status" :title="$t('audit.status')">
+    <a-table-column key="result_rows" :title="$t('audit.rows')" data-index="result_rows" :sorter="true" />
+    <a-table-column key="status" :title="$t('audit.status')" data-index="status" :sorter="true">
       <template #default="{ record }">
         <StatusTag :color="auditStatusColor(record.status)" :label="$t(auditStatusLabelKey(record.status))" />
       </template>
@@ -142,7 +122,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import AppListPage from '@/components/AppListPage.vue'
-import { byDate, byNumber, byString } from '@/composables/useTableQuery'
+import { useServerSort } from '@/composables/useTableQuery'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
 import { useAuditStore } from '@/stores/audit'
@@ -161,6 +141,8 @@ const presetFrom = ref<string>()
 const presetTo = ref<string>()
 const page = ref(1)
 const pageSize = ref(20)
+/** 服务端排序（§2.1）：只有白名单列加了 sorter: true。 */
+const { sort: sortState, applySorter } = useServerSort()
 const query = reactive<{ tool?: string; status?: string }>({})
 /** 详情抽屉当前记录；null 即关闭。 */
 const detail = ref<AuditLog | null>(null)
@@ -176,6 +158,7 @@ const pagination = computed(() => ({
 function buildParams(): auditApi.AuditQuery {
   const params: auditApi.AuditQuery = {
     ...query,
+    ...sortState.value,
     page: page.value,
     page_size: pageSize.value,
   }
@@ -203,12 +186,13 @@ function onReset() {
   page.value = 1
   load()
 }
-function onTableChange(p: any) {
-  // 仅翻页 / 改页大小时重新拉取；点列头排序由表格在内存中完成（后端列表接口暂无排序参数）
-  if (p.current === page.value && p.pageSize === pageSize.value) return
-  page.value = p.current
+function onTableChange(p: any, _filters: unknown, sorter: unknown) {
+  // 翻页 / 改页大小 / 排序变化都重新拉取；排序变化回到第 1 页（§2.1）
+  const sortChanged = applySorter(sorter)
+  const pagingChanged = p.current !== page.value || p.pageSize !== pageSize.value
+  page.value = sortChanged ? 1 : p.current
   pageSize.value = p.pageSize
-  load()
+  if (sortChanged || pagingChanged) load()
 }
 
 async function onExport() {

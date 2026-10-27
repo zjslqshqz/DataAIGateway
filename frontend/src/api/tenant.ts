@@ -9,8 +9,15 @@ import type { NewTenant, Tenant, TenantCascadeResult, TenantPage } from '@/types
  * 统一提示，页面只在需要保留弹窗时吞掉异常。
  */
 
-/** 列出全部租户；分页同 §2。 */
-export function list(params: { page?: number; page_size?: number } = {}) {
+/** 列出全部租户；分页 / 排序同 §2、§2.1。 */
+export function list(
+  params: {
+    page?: number
+    page_size?: number
+    sort_by?: string
+    order?: 'asc' | 'desc'
+  } = {},
+) {
   return request<TenantPage>({ url: '/tenants', method: 'get', params })
 }
 

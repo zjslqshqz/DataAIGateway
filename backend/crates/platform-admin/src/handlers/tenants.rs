@@ -18,14 +18,14 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use platform_core::{Permission, PlatformError, TenantContext};
 use platform_storage::{
-    ArchiveWriter, AuditRepo, DataSourceFilter, NewTenant, Tenant, TenantCascadeCounts,
+    ArchiveWriter, AuditRepo, DataSourceFilter, NewTenant, Tenant, TenantCascadeCounts, TenantSort,
 };
 use serde::Serialize;
 use tracing::warn;
 
 use crate::dto::{
-    is_valid_tenant_id, normalize_paging, CreateTenantRequest, DeleteTenantQuery, TenantListQuery,
-    UpdateTenantRequest,
+    is_valid_tenant_id, normalize_paging, parse_sort, CreateTenantRequest, DeleteTenantQuery,
+    TenantListQuery, UpdateTenantRequest,
 };
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
@@ -80,10 +80,15 @@ pub async fn list(
 ) -> ApiResult<PageResult<Tenant>> {
     authorize_operator(&state, &ctx)?;
     let (page, page_size, offset) = normalize_paging(params.page, params.page_size);
+    let sort = parse_sort(
+        params.sort_by.as_deref(),
+        params.order.as_deref(),
+        TenantSort::WHITELIST,
+    )?;
 
     let items = state
         .tenants
-        .list_page(i64::from(page_size), offset)
+        .list_page(sort, i64::from(page_size), offset)
         .await?;
     let total = state.tenants.count().await?;
 

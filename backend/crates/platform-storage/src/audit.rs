@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
 use crate::page::Page;
+use crate::sort::{order_clause, SortDirection, SortSpec};
 
 /// A recorded MCP tool call.
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
@@ -76,6 +77,38 @@ impl NewAuditLog {
     }
 }
 
+/// Whitelisted sort columns for `GET /api/v1/audit/logs`
+/// (`docs/interfaces.md` §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditSort {
+    CreatedAt,
+    ToolName,
+    Status,
+    DurationMs,
+    ResultRows,
+}
+
+impl AuditSort {
+    /// `sort_by` whitelist exposed to the admin layer; anything else is a 400.
+    pub const WHITELIST: &'static [(&'static str, AuditSort)] = &[
+        ("created_at", AuditSort::CreatedAt),
+        ("tool_name", AuditSort::ToolName),
+        ("status", AuditSort::Status),
+        ("duration_ms", AuditSort::DurationMs),
+        ("result_rows", AuditSort::ResultRows),
+    ];
+
+    fn column(self) -> &'static str {
+        match self {
+            Self::CreatedAt => "created_at",
+            Self::ToolName => "tool_name",
+            Self::Status => "status",
+            Self::DurationMs => "duration_ms",
+            Self::ResultRows => "result_rows",
+        }
+    }
+}
+
 /// Filter + pagination for [`AuditRepo::query`]. `tenant_id` is mandatory so a
 /// query can never leak another tenant's logs.
 #[derive(Debug, Clone)]
@@ -86,6 +119,8 @@ pub struct AuditQuery {
     pub tool_name: Option<String>,
     pub status: Option<String>,
     pub datasource_id: Option<String>,
+    /// Validated server-side sort (§2.1); `None` keeps `created_at DESC`.
+    pub sort: Option<SortSpec<AuditSort>>,
     pub limit: i64,
     pub offset: i64,
 }
@@ -99,6 +134,7 @@ impl AuditQuery {
             tool_name: None,
             status: None,
             datasource_id: None,
+            sort: None,
             limit: 50,
             offset: 0,
         }
@@ -150,7 +186,13 @@ impl AuditRepo {
         );
         qb.push_bind(&filter.tenant_id);
         push_filters(&mut qb, filter);
-        qb.push(" ORDER BY created_at DESC, id DESC LIMIT ")
+        let order = match filter.sort {
+            Some(spec) => order_clause(spec.field.column(), spec.direction),
+            None => order_clause("created_at", SortDirection::Desc),
+        };
+        qb.push(" ORDER BY ")
+            .push(order)
+            .push(" LIMIT ")
             .push_bind(filter.limit)
             .push(" OFFSET ")
             .push_bind(filter.offset);

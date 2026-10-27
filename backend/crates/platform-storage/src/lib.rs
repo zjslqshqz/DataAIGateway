@@ -26,6 +26,7 @@ pub mod quota;
 pub mod retention;
 pub mod role_grant;
 pub mod settings;
+pub mod sort;
 pub mod tenant;
 pub mod tool_policy;
 pub mod user;
@@ -35,8 +36,8 @@ use sqlx::PgPool;
 
 pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
 pub use archive::{ArchiveWriter, CSV_HEADER};
-pub use audit::{AuditLog, AuditQuery, AuditRepo, NewAuditLog};
-pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo};
+pub use audit::{AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
+pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo, DataSourceSort};
 pub use external_target::{
     ExternalTarget, ExternalTargetRepo, ExternalTransport, NewExternalTarget,
 };
@@ -51,9 +52,10 @@ pub use settings::{
     is_managed_key, is_valid_tenant_id, retention_override_tenant, SettingsRepo, MANAGED_KEYS,
     RETENTION_OVERRIDE_PREFIX,
 };
-pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantRepo};
+pub use sort::{SortDirection, SortSpec};
+pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantRepo, TenantSort};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
-pub use user::{NewUser, User, UserRepo};
+pub use user::{NewUser, User, UserRepo, UserSort};
 
 /// Embedded migrations (`migrations/001..008`). Run once at startup (BE-17) or
 /// from tests: `platform_storage::migrator().run(&pool).await?`.

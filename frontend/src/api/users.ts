@@ -8,8 +8,15 @@ import type { NewUser, Role, User, UserPage } from '@/types/user'
  * 409 分支（用户名重复 / 自删 / 最后一个 admin 降级或删除）由响应拦截器统一提示。
  */
 
-/** 列出租户内用户；分页同 §2。 */
-export function list(params: { page?: number; page_size?: number } = {}) {
+/** 列出租户内用户；分页 / 排序同 §2、§2.1。 */
+export function list(
+  params: {
+    page?: number
+    page_size?: number
+    sort_by?: string
+    order?: 'asc' | 'desc'
+  } = {},
+) {
   return request<UserPage>({ url: '/users', method: 'get', params })
 }
 

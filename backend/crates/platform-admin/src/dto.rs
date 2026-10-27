@@ -9,7 +9,7 @@ use platform_core::{
     DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, Role, ToolPolicy,
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
-use platform_storage::{DataSourceRecord, User};
+use platform_storage::{DataSourceRecord, SortDirection, SortSpec, User};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -40,6 +40,41 @@ pub fn normalize_paging(page: Option<u32>, page_size: Option<u32>) -> (u32, u32,
         .clamp(1, MAX_PAGE_SIZE);
     let offset = i64::from(page - 1) * i64::from(page_size);
     (page, page_size, offset)
+}
+
+/// Parse optional `sort_by` / `order` into a typed sort (`docs/interfaces.md`
+/// §2.1).
+///
+/// `whitelist` is the repository's own field enum list, so the accepted names
+/// and the SQL columns cannot drift apart. An unknown `sort_by` or `order` is a
+/// 400. Omitting `sort_by` returns `None` (the endpoint's default order) and
+/// ignores `order`, so old clients keep their exact behaviour.
+pub fn parse_sort<F: Copy>(
+    sort_by: Option<&str>,
+    order: Option<&str>,
+    whitelist: &[(&str, F)],
+) -> Result<Option<SortSpec<F>>, ApiError> {
+    let Some(raw) = sort_by.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let direction = parse_sort_direction(order)?;
+    let field = whitelist
+        .iter()
+        .find(|(name, _)| *name == raw)
+        .map(|(_, field)| *field)
+        .ok_or_else(|| ApiError::bad_request(format!("unsupported sort_by: `{raw}`")))?;
+    Ok(Some(SortSpec::new(field, direction)))
+}
+
+/// `asc` / `desc` (default `desc`); anything else is a 400.
+fn parse_sort_direction(order: Option<&str>) -> Result<SortDirection, ApiError> {
+    match order.map(str::trim) {
+        None | Some("") | Some("desc") => Ok(SortDirection::Desc),
+        Some("asc") => Ok(SortDirection::Asc),
+        Some(other) => Err(ApiError::bad_request(format!(
+            "unsupported order: `{other}` (expected `asc` or `desc`)"
+        ))),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -80,13 +115,19 @@ pub struct UserInfoResponse {
 // Users (interfaces v2 §5.3)
 // ---------------------------------------------------------------------------
 
-/// `GET /api/v1/users?page=&page_size=`.
+/// `GET /api/v1/users?page=&page_size=&sort_by=&order=`.
 #[derive(Debug, Deserialize)]
 pub struct UserListQuery {
     #[serde(default)]
     pub page: Option<u32>,
     #[serde(default)]
     pub page_size: Option<u32>,
+    /// Whitelisted column (§2.1); see [`platform_storage::UserSort`].
+    #[serde(default)]
+    pub sort_by: Option<String>,
+    /// `asc` / `desc` (default `desc`).
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 /// `POST /api/v1/users` body. `password` is inbound-only (hashed before storage).
@@ -128,13 +169,19 @@ impl UserDto {
 // Tenants (interfaces v2 §5.4)
 // ---------------------------------------------------------------------------
 
-/// `GET /api/v1/tenants?page=&page_size=`.
+/// `GET /api/v1/tenants?page=&page_size=&sort_by=&order=`.
 #[derive(Debug, Deserialize)]
 pub struct TenantListQuery {
     #[serde(default)]
     pub page: Option<u32>,
     #[serde(default)]
     pub page_size: Option<u32>,
+    /// Whitelisted column (§2.1); see [`platform_storage::TenantSort`].
+    #[serde(default)]
+    pub sort_by: Option<String>,
+    /// `asc` / `desc` (default `desc`).
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 /// `POST /api/v1/tenants` body. `id` is optional; a UUID is generated when
@@ -200,6 +247,12 @@ pub struct DataSourceListQuery {
     pub page: Option<u32>,
     #[serde(default)]
     pub page_size: Option<u32>,
+    /// Whitelisted column (§2.1); see [`platform_storage::DataSourceSort`].
+    #[serde(default)]
+    pub sort_by: Option<String>,
+    /// `asc` / `desc` (default `desc`).
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 /// Create / update body.
@@ -464,7 +517,7 @@ pub struct ExternalTargetRequest {
 // Audit
 // ---------------------------------------------------------------------------
 
-/// `GET /api/v1/audit/logs?page=&page_size=&from=&to=&tool=&status=`.
+/// `GET /api/v1/audit/logs?page=&page_size=&from=&to=&tool=&status=&sort_by=&order=`.
 #[derive(Debug, Deserialize)]
 pub struct AuditQueryParams {
     #[serde(default)]
@@ -479,6 +532,12 @@ pub struct AuditQueryParams {
     pub page: Option<u32>,
     #[serde(default)]
     pub page_size: Option<u32>,
+    /// Whitelisted column (§2.1); see [`platform_storage::AuditSort`].
+    #[serde(default)]
+    pub sort_by: Option<String>,
+    /// `asc` / `desc` (default `desc`).
+    #[serde(default)]
+    pub order: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -668,6 +727,76 @@ pub struct RoleGrantsDto {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use platform_storage::{AuditSort, DataSourceSort, TenantSort, UserSort};
+
+    /// §2.1: every endpoint exposes exactly this whitelist, and only it.
+    #[test]
+    fn sort_whitelists_match_the_frozen_contract() {
+        fn names<F: Copy>(list: &[(&str, F)]) -> Vec<String> {
+            list.iter().map(|(name, _)| (*name).to_string()).collect()
+        }
+        assert_eq!(
+            names(UserSort::WHITELIST),
+            vec!["username", "role", "created_at"]
+        );
+        assert_eq!(names(TenantSort::WHITELIST), vec!["name", "created_at"]);
+        assert_eq!(
+            names(DataSourceSort::WHITELIST),
+            vec!["name", "db_type", "status", "created_at"]
+        );
+        assert_eq!(
+            names(AuditSort::WHITELIST),
+            vec![
+                "created_at",
+                "tool_name",
+                "status",
+                "duration_ms",
+                "result_rows"
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_sort_defaults_to_desc_and_accepts_asc() {
+        let asc = parse_sort(Some("username"), Some("asc"), UserSort::WHITELIST)
+            .expect("whitelisted field")
+            .expect("some sort");
+        assert_eq!(asc.field, UserSort::Username);
+        assert_eq!(asc.direction, SortDirection::Asc);
+
+        // `order` omitted / empty ⇒ desc (the contract default).
+        for order in [None, Some(""), Some("desc")] {
+            let desc = parse_sort(Some("created_at"), order, UserSort::WHITELIST)
+                .expect("whitelisted field")
+                .expect("some sort");
+            assert_eq!(desc.direction, SortDirection::Desc);
+        }
+    }
+
+    #[test]
+    fn parse_sort_rejects_unknown_field_and_direction_with_400() {
+        let bad_field = parse_sort(Some("password_hash"), None, UserSort::WHITELIST)
+            .expect_err("not whitelisted");
+        assert_eq!((bad_field.status, bad_field.code), (400, 400));
+        assert!(bad_field.message.contains("sort_by"));
+
+        let bad_order = parse_sort(Some("username"), Some("sideways"), UserSort::WHITELIST)
+            .expect_err("not a direction");
+        assert_eq!((bad_order.status, bad_order.code), (400, 400));
+        assert!(bad_order.message.contains("order"));
+    }
+
+    /// No `sort_by` ⇒ the endpoint's existing default order; a stray `order`
+    /// alone must not become a sort (backwards compatibility).
+    #[test]
+    fn missing_sort_by_keeps_default_order() {
+        assert!(parse_sort(None, Some("asc"), UserSort::WHITELIST)
+            .expect("no sort requested")
+            .is_none());
+        assert!(parse_sort(Some("   "), Some("asc"), UserSort::WHITELIST)
+            .expect("blank sort_by is absent")
+            .is_none());
+    }
 
     fn grant(kind: &str, target: &str) -> GrantDto {
         GrantDto {

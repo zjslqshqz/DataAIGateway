@@ -23,13 +23,8 @@
       </a-alert>
     </template>
 
-    <a-table-column
-      key="username"
-      :title="$t('users.username')"
-      data-index="username"
-      :sorter="byString('username')"
-    />
-    <a-table-column key="role" :title="$t('users.role')" :width="160">
+    <a-table-column key="username" :title="$t('users.username')" data-index="username" :sorter="true" />
+    <a-table-column key="role" :title="$t('users.role')" data-index="role" :width="160" :sorter="true">
       <template #default="{ record }">
         <a-select
           :value="record.role"
@@ -41,12 +36,7 @@
         </a-select>
       </template>
     </a-table-column>
-    <a-table-column
-      key="created_at"
-      :title="$t('users.createdAt')"
-      data-index="created_at"
-      :sorter="byDate('created_at')"
-    />
+    <a-table-column key="created_at" :title="$t('users.createdAt')" data-index="created_at" :sorter="true" />
     <a-table-column key="actions" :title="$t('common.actions')" :width="100">
       <template #default="{ record }">
         <a-tooltip :title="deleteBlockReason(record)">
@@ -102,7 +92,7 @@ import { PlusOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
-import { byDate, byString, useTableQuery } from '@/composables/useTableQuery'
+import { useTableQuery } from '@/composables/useTableQuery'
 import * as usersApi from '@/api/users'
 import { ROLES, type Role, type User } from '@/types/user'
 import { useUserStore } from '@/stores/user'
@@ -110,9 +100,9 @@ import { useUserStore } from '@/stores/user'
 const { t } = useI18n()
 const userStore = useUserStore()
 
-// 服务端分页（契约 §2：GET /api/v1/users 支持 page/page_size）
+// 服务端分页 + 排序（契约 §2 / §2.1：page/page_size/sort_by/order）
 const { rows, page, loading, error, pagination, load, onTableChange } = useTableQuery<User>({
-  fetch: ({ page, page_size }) => usersApi.list({ page, page_size }),
+  fetch: ({ page, page_size, sort_by, order }) => usersApi.list({ page, page_size, sort_by, order }),
 })
 const saving = ref(false)
 const modalOpen = ref(false)

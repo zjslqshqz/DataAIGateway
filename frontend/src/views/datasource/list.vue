@@ -94,15 +94,15 @@
       </a-empty>
     </template>
 
-    <a-table-column key="name" :title="$t('datasource.name')" data-index="name" :sorter="byString('name')" />
-    <a-table-column key="type" :title="$t('datasource.type')">
+    <a-table-column key="name" :title="$t('datasource.name')" data-index="name" :sorter="true" />
+    <a-table-column key="db_type" :title="$t('datasource.type')" data-index="db_type" :sorter="true">
       <template #default="{ record }"
         ><a-tag color="blue">{{ record.db_type }}</a-tag></template
       >
     </a-table-column>
-    <a-table-column key="host" :title="$t('datasource.host')" data-index="host" :sorter="byString('host')" />
+    <a-table-column key="host" :title="$t('datasource.host')" data-index="host" />
     <a-table-column key="database" :title="$t('datasource.database')" data-index="database" />
-    <a-table-column key="status" :title="$t('datasource.status')">
+    <a-table-column key="status" :title="$t('datasource.status')" data-index="status" :sorter="true">
       <template #default="{ record }">
         <a-switch :checked="record.status === 'enabled'" @change="() => onToggle(record)" />
       </template>
@@ -155,7 +155,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import AppListPage from '@/components/AppListPage.vue'
-import { byString } from '@/composables/useTableQuery'
+import { useServerSort } from '@/composables/useTableQuery'
 import DataSourceForm from './components/DataSourceForm/index.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
@@ -172,6 +172,8 @@ const editing = ref<DataSource | null>(null)
 const healthMap = reactive<Record<string, DataSourceHealth>>({})
 const page = ref(1)
 const pageSize = ref(20)
+/** 服务端排序（§2.1）：只有白名单列加了 sorter: true。 */
+const { sort: sortState, applySorter } = useServerSort()
 const query = reactive<dsApi.DataSourceQuery>({ type: undefined, status: undefined, keyword: '' })
 /** 批量操作勾选的行 id。 */
 const selectedKeys = ref<string[]>([])
@@ -195,7 +197,9 @@ const pagination = computed(() => ({
 
 function load() {
   // store 记录 error 后重抛；这里吞掉避免未处理拒绝，UI 走 store.error + @retry
-  return store.fetchList({ ...query, page: page.value, page_size: pageSize.value }).catch(() => undefined)
+  return store
+    .fetchList({ ...query, ...sortState.value, page: page.value, page_size: pageSize.value })
+    .catch(() => undefined)
 }
 function onSearch() {
   page.value = 1
@@ -208,12 +212,13 @@ function onReset() {
   page.value = 1
   load()
 }
-function onTableChange(p: any) {
-  // 仅翻页 / 改页大小时重新拉取；点列头排序由表格在内存中完成（后端列表接口暂无排序参数）
-  if (p.current === page.value && p.pageSize === pageSize.value) return
-  page.value = p.current
+function onTableChange(p: any, _filters: unknown, sorter: unknown) {
+  // 翻页 / 改页大小 / 排序变化都重新拉取；排序变化回到第 1 页（§2.1）
+  const sortChanged = applySorter(sorter)
+  const pagingChanged = p.current !== page.value || p.pageSize !== pageSize.value
+  page.value = sortChanged ? 1 : p.current
   pageSize.value = p.pageSize
-  load()
+  if (sortChanged || pagingChanged) load()
 }
 function openCreate() {
   editing.value = null

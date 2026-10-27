@@ -8,13 +8,15 @@ import type {
   TestConnectionResult,
 } from '@/types/datasource'
 
-/** 见 docs/interfaces.md §2：datasources 为分页列表 */
+/** 见 docs/interfaces.md §2 / §2.1：datasources 为分页列表，支持白名单排序 */
 export interface DataSourceQuery {
   type?: DataSourceType
   status?: DataSourceStatus
   keyword?: string
   page?: number
   page_size?: number
+  sort_by?: string
+  order?: 'asc' | 'desc'
 }
 
 export function list(params?: DataSourceQuery) {

@@ -31,6 +31,26 @@
 - **HTTP 层（platform-admin）** 暴露 `page`/`page_size`，自行换算 `limit = page_size`、`offset = (page-1)*page_size`，并在响应里补 `page`/`page_size`。
 - 即：`DataSourceFilter`/`AuditQuery` 用 `limit/offset`；envelope 用 `{items,total,page,page_size}`。
 
+### 2.1 列表排序（M9 FE1，2026-10-27 冻结）
+
+四个列表端点新增**可选** `sort_by` / `order`，用于服务端排序；不传时行为与旧版完全一致（响应形状与默认顺序都不变）。
+
+- 端点：`GET /api/v1/users`、`GET /api/v1/tenants`、`GET /api/v1/datasources`、`GET /api/v1/audit/logs`（CSV 导出沿用同一组参数）。
+- `order`：`asc` | `desc`，缺省 `desc`；其他值 ⇒ **400**。
+- `sort_by`：必须命中该端点白名单；未知列 ⇒ **400**。服务端只把枚举映射为固定列名，**不使用请求字符串拼接 SQL**。
+- 只传 `order` 不传 `sort_by` ⇒ 视为未请求排序，按默认顺序返回（向后兼容）。
+- **稳定分页**：排序字段后追加 `id` 作为 tie-breaker，方向与 `order` 相同（如 `name ASC, id ASC`）。
+- 响应仍是 §2 的 `{ items, total, page, page_size }`，不新增字段。
+
+| 端点 | `sort_by` 白名单 | 缺省顺序 |
+|---|---|---|
+| `/api/v1/users` | `username`、`role`、`created_at` | `created_at ASC, id ASC` |
+| `/api/v1/tenants` | `name`、`created_at` | `created_at DESC, id DESC` |
+| `/api/v1/datasources` | `name`、`db_type`、`status`、`created_at` | `created_at DESC, id DESC` |
+| `/api/v1/audit/logs` | `created_at`、`tool_name`、`status`、`duration_ms`、`result_rows` | `created_at DESC, id DESC` |
+
+前端：`useTableQuery` 把 antd `sorter` 解析为 `sort_by` / `order`，排序变化时重置到第 1 页；`users` / `tenants` / `datasources` / `audit` 四页改为服务端排序，其余页面保持客户端排序。
+
 ## 3. 导出
 
 - `GET /api/v1/audit/logs/export`：返回 `Content-Type: text/csv`，`Content-Disposition: attachment`，**不是** envelope；前端用 `responseType:'blob'` 下载。

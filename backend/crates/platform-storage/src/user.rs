@@ -6,7 +6,9 @@
 use chrono::{DateTime, Utc};
 use platform_core::{PlatformError, Role};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, Postgres};
+use sqlx::{PgPool, Postgres, QueryBuilder};
+
+use crate::sort::{order_clause, SortDirection, SortSpec};
 
 /// A user row. `role` is decoded into the shared [`Role`] enum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +69,31 @@ impl NewUser {
             username: username.into(),
             password_hash: password_hash.into(),
             role,
+        }
+    }
+}
+
+/// Whitelisted sort columns for `GET /api/v1/users` (`docs/interfaces.md` §2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserSort {
+    Username,
+    Role,
+    CreatedAt,
+}
+
+impl UserSort {
+    /// `sort_by` whitelist exposed to the admin layer; anything else is a 400.
+    pub const WHITELIST: &'static [(&'static str, UserSort)] = &[
+        ("username", UserSort::Username),
+        ("role", UserSort::Role),
+        ("created_at", UserSort::CreatedAt),
+    ];
+
+    fn column(self) -> &'static str {
+        match self {
+            Self::Username => "username",
+            Self::Role => "role",
+            Self::CreatedAt => "created_at",
         }
     }
 }
@@ -160,22 +187,31 @@ impl UserRepo {
         rows.into_iter().map(UserRow::into_user).collect()
     }
 
-    /// One page of a tenant's users (§2 pagination), oldest first.
+    /// One page of a tenant's users (§2 pagination), oldest first by default.
+    ///
+    /// `sort` is produced by the handler from the §2.1 whitelist; `None` keeps
+    /// the original order and only appends `id` as a stable tie-breaker.
     pub async fn list_page(
         &self,
         tenant_id: &str,
+        sort: Option<SortSpec<UserSort>>,
         limit: i64,
         offset: i64,
     ) -> Result<Vec<User>, PlatformError> {
-        let rows = sqlx::query_as::<_, UserRow>(
+        let order = match sort {
+            Some(spec) => order_clause(spec.field.column(), spec.direction),
+            None => order_clause("created_at", SortDirection::Asc),
+        };
+        let mut qb = QueryBuilder::<Postgres>::new(
             "SELECT id, tenant_id, username, password_hash, role, created_at \
-             FROM users WHERE tenant_id = $1 ORDER BY created_at ASC LIMIT $2 OFFSET $3",
-        )
-        .bind(tenant_id)
-        .bind(limit)
-        .bind(offset)
-        .fetch_all(&self.pool)
-        .await?;
+             FROM users WHERE tenant_id = ",
+        );
+        qb.push_bind(tenant_id);
+        qb.push(" ORDER BY ").push(order);
+        qb.push(" LIMIT ").push_bind(limit);
+        qb.push(" OFFSET ").push_bind(offset);
+
+        let rows = qb.build_query_as::<UserRow>().fetch_all(&self.pool).await?;
         rows.into_iter().map(UserRow::into_user).collect()
     }
 

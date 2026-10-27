@@ -18,10 +18,11 @@ use platform_core::{
 };
 use platform_storage::{
     count_expired, count_expired_for_tenant, migrator, purge_once, purge_tenant_once, ApiKeyRepo,
-    AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord, DataSourceRepo, ExternalTargetRepo,
-    ExternalTransport, NewApiKey, NewAuditLog, NewExternalTarget, NewTenant, NewToolPolicy,
-    NewUser, RoleGrantRepo, SettingsRepo, TenantCascadeCounts, TenantRepo, ToolPolicyRepo,
-    UserRepo, CSV_HEADER,
+    AuditQuery, AuditRepo, AuditSort, DataSourceFilter, DataSourceRecord, DataSourceRepo,
+    DataSourceSort, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
+    NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo,
+    SortDirection, SortSpec, TenantCascadeCounts, TenantRepo, TenantSort, ToolPolicyRepo, UserRepo,
+    UserSort, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -1197,4 +1198,205 @@ async fn tenant_cascade_delete_clears_children_and_spares_others() {
         .await
         .expect("cleanup cascade")
         .expect("bystander exists");
+}
+
+/// FE1 (§2.1): users and tenants honour the whitelisted sort, and equal keys
+/// fall back to id in the same direction so paging stays stable.
+#[tokio::test]
+async fn user_and_tenant_list_page_apply_whitelisted_sort() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let users = UserRepo::new(pool);
+
+    let tag = uid();
+    let tag = &tag[..8];
+    // Two equal names prove the id tie-breaker; the third is a distinct name.
+    let low = tenants
+        .create(NewTenant::new(format!("{tag}-a"), format!("{tag}-same")))
+        .await
+        .unwrap();
+    let high = tenants
+        .create(NewTenant::new(format!("{tag}-b"), format!("{tag}-same")))
+        .await
+        .unwrap();
+    let zzz = tenants
+        .create(NewTenant::new(format!("{tag}-c"), format!("{tag}-zzz")))
+        .await
+        .unwrap();
+
+    let ascending = tenants
+        .list_page(
+            Some(SortSpec::new(TenantSort::Name, SortDirection::Asc)),
+            100,
+            0,
+        )
+        .await
+        .unwrap();
+    let ids: Vec<&str> = ascending
+        .iter()
+        .map(|tenant| tenant.id.as_str())
+        .filter(|id| id.starts_with(tag))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![low.id.as_str(), high.id.as_str(), zzz.id.as_str()],
+        "name ASC, id ASC"
+    );
+
+    let descending = tenants
+        .list_page(
+            Some(SortSpec::new(TenantSort::Name, SortDirection::Desc)),
+            100,
+            0,
+        )
+        .await
+        .unwrap();
+    let ids: Vec<&str> = descending
+        .iter()
+        .map(|tenant| tenant.id.as_str())
+        .filter(|id| id.starts_with(tag))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![zzz.id.as_str(), high.id.as_str(), low.id.as_str()],
+        "name DESC, id DESC"
+    );
+
+    for (username, role) in [
+        (format!("{tag}-u-b"), Role::Viewer),
+        (format!("{tag}-u-a"), Role::Admin),
+        (format!("{tag}-u-c"), Role::Operator),
+    ] {
+        users
+            .create(NewUser::new(uid(), &low.id, username, "hash", role))
+            .await
+            .unwrap();
+    }
+
+    let sorted = users
+        .list_page(
+            &low.id,
+            Some(SortSpec::new(UserSort::Username, SortDirection::Asc)),
+            100,
+            0,
+        )
+        .await
+        .unwrap();
+    let usernames: Vec<String> = sorted.into_iter().map(|user| user.username).collect();
+    assert_eq!(
+        usernames,
+        vec![
+            format!("{tag}-u-a"),
+            format!("{tag}-u-b"),
+            format!("{tag}-u-c")
+        ],
+        "username ASC"
+    );
+
+    // No sort keeps the original created-at order (and still pages).
+    let default_page = users.list_page(&low.id, None, 2, 1).await.unwrap();
+    assert_eq!(default_page.len(), 2, "default order still paginates");
+}
+
+/// FE1 (§2.1): datasources and audit logs honour the whitelisted sort too.
+#[tokio::test]
+async fn datasource_and_audit_list_apply_whitelisted_sort() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let tenant = tenants
+        .create(NewTenant::new(uid(), "sort-tenant"))
+        .await
+        .unwrap();
+
+    let repo = DataSourceRepo::new(pool.clone());
+    let tag = uid();
+    let tag = &tag[..8];
+    for (suffix, status) in [
+        ("b", DataSourceStatus::Enabled),
+        ("a", DataSourceStatus::Disabled),
+        ("c", DataSourceStatus::Enabled),
+    ] {
+        repo.save(&DataSourceRecord {
+            id: uid(),
+            tenant_id: tenant.id.clone(),
+            name: format!("{tag}-{suffix}"),
+            db_type: DatabaseType::Postgres,
+            host: Some("pg.internal".into()),
+            port: Some(5432),
+            database: Some("app".into()),
+            username: Some("reader".into()),
+            credential_ref: serde_json::json!({ "type": "env", "var": "PG_PASSWORD" }),
+            credential_enc: None,
+            key_version: None,
+            pool_config: serde_json::json!({}),
+            readonly: true,
+            allowed_schemas: vec![],
+            status,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    }
+
+    let by_name = DataSourceFilter {
+        sort: Some(SortSpec::new(DataSourceSort::Name, SortDirection::Asc)),
+        ..Default::default()
+    };
+    let names: Vec<String> = repo
+        .list_by_tenant(&tenant.id, &by_name)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|record| record.name)
+        .collect();
+    assert_eq!(
+        names,
+        vec![format!("{tag}-a"), format!("{tag}-b"), format!("{tag}-c")],
+        "name ASC"
+    );
+
+    let by_status = DataSourceFilter {
+        sort: Some(SortSpec::new(DataSourceSort::Status, SortDirection::Asc)),
+        ..Default::default()
+    };
+    let statuses: Vec<DataSourceStatus> = repo
+        .list_by_tenant(&tenant.id, &by_status)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|record| record.status)
+        .collect();
+    assert_eq!(
+        statuses.first(),
+        Some(&DataSourceStatus::Disabled),
+        "status ASC puts disabled before enabled"
+    );
+
+    let audit = AuditRepo::new(pool);
+    for suffix in ["b", "a", "c"] {
+        audit
+            .record(&NewAuditLog::new(
+                &tenant.id,
+                format!("{tag}-{suffix}"),
+                "ok",
+            ))
+            .await
+            .unwrap();
+    }
+    let mut query = AuditQuery::for_tenant(&tenant.id);
+    query.sort = Some(SortSpec::new(AuditSort::ToolName, SortDirection::Asc));
+    let tools: Vec<String> = audit
+        .query(&query)
+        .await
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|log| log.tool_name)
+        .collect();
+    assert_eq!(
+        tools,
+        vec![format!("{tag}-a"), format!("{tag}-b"), format!("{tag}-c")],
+        "tool_name ASC"
+    );
 }
