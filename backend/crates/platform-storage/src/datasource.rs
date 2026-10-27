@@ -204,6 +204,20 @@ impl DataSourceRepo {
         rows.into_iter().map(DataSourceRow::into_record).collect()
     }
 
+    /// Every **enabled** data source across all tenants (M8 / `interfaces.md`
+    /// §9.5.1). The connection-pool reconcile loop uses this instead of a
+    /// per-tenant query so non-default tenants are covered at startup too.
+    pub async fn list_all_enabled(&self) -> Result<Vec<DataSourceRecord>, PlatformError> {
+        let sql = format!(
+            "SELECT {COLUMNS} FROM datasources WHERE status = $1 ORDER BY tenant_id, created_at DESC"
+        );
+        let rows = sqlx::query_as::<_, DataSourceRow>(sqlx::AssertSqlSafe(sql))
+            .bind(DataSourceStatus::Enabled.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.into_iter().map(DataSourceRow::into_record).collect()
+    }
+
     /// Full update by `id`. Returns `false` when no row matched.
     pub async fn update(&self, ds: &DataSourceRecord) -> Result<bool, PlatformError> {
         let res = sqlx::query(

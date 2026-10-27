@@ -10,6 +10,7 @@ mod cli;
 mod config;
 mod logging;
 mod metrics;
+mod reconcile;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -21,7 +22,7 @@ use axum::{Json, Router};
 use clap::Parser;
 use platform_admin::{build_router, AdminState, ApiResponse, StorageAuditSink};
 use platform_auth::{hash_password, AuthService};
-use platform_core::{DataSourceStatus, GrantStore, HotReloadConfig, PolicyStore, Role};
+use platform_core::{GrantStore, HotReloadConfig, PolicyStore, Role};
 use platform_datasource::{
     CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
     EnvResolver,
@@ -31,7 +32,7 @@ use platform_gateway::{
     JwtSdkAuthProvider, McpRouter, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
-use platform_storage::{run_retention_loop, DataSourceFilter, NewTenant, NewUser, Storage};
+use platform_storage::{run_retention_loop, NewTenant, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -83,22 +84,31 @@ async fn main() -> anyhow::Result<()> {
 
     let auth = AuthService::from_config(&cfg)?;
 
-    // --- data-source pools (BE-02) --------------------------------------
-    // Pools are opened once at startup, never per request. Credentials resolve
-    // from the environment by default; Vault / K8s resolvers are attached here
-    // once configured.
+    // --- data-source pools (BE-02 / M8-BE5) ------------------------------
+    // Pools are opened once and then reconciled every 30s (interfaces §9.5.1):
+    // newly enabled sources, credential/key-version changes and config edits
+    // rebuild the pool without a restart; deleted or disabled sources are
+    // dropped. The startup pass covers **all tenants**, not just `default`.
     let registry = Arc::new(DataSourceRegistry::new());
     let resolver: Arc<dyn CredentialResolver> = Arc::new(
         CompositeResolver::new(EnvResolver, None, None, cfg.mcp.allow_inline_credentials)
             .with_encrypted(EncryptedResolver::new((*cipher).clone())),
     );
-    register_stored_datasources(
+    let startup_report = reconcile::reconcile_datasources(
         &storage,
         &registry,
         resolver.as_ref(),
         cfg.mcp.query_timeout_secs,
+        reconcile::POOL_OPEN_TIMEOUT,
     )
     .await;
+    info!(?startup_report, "data source pools reconciled at startup");
+    tokio::spawn(reconcile::run_reconcile_loop(
+        storage.clone(),
+        registry.clone(),
+        resolver.clone(),
+        cfg.mcp.query_timeout_secs,
+    ));
 
     // Publish `platform_datasource_health` for every registered data source.
     tokio::spawn(metrics::run_datasource_health_reporter(registry.clone()));
@@ -302,45 +312,6 @@ async fn shutdown_signal() {
         _ = terminate => {}
     }
     info!("shutdown signal received");
-}
-
-/// Open pools for every enabled data source so the registry (and the MCP
-/// router's target list) is populated at startup. Failures are logged, not
-/// fatal: an unreachable source still exists and simply reports unhealthy.
-async fn register_stored_datasources(
-    storage: &Storage,
-    registry: &DataSourceRegistry,
-    resolver: &dyn CredentialResolver,
-    statement_timeout_secs: u64,
-) {
-    let filter = DataSourceFilter {
-        status: Some(DataSourceStatus::Enabled),
-        ..Default::default()
-    };
-    let records = match storage
-        .datasources()
-        .list_by_tenant(DEFAULT_TENANT, &filter)
-        .await
-    {
-        Ok(records) => records,
-        Err(e) => {
-            warn!(error = %e, "could not load data sources at startup");
-            return;
-        }
-    };
-
-    for record in records {
-        match platform_admin::spec::spec_from_record(&record, statement_timeout_secs) {
-            Ok(spec) => {
-                if let Err(e) = registry.register_from_spec(&spec, resolver).await {
-                    warn!(id = %record.id, error = %e, "data source pool could not be opened at startup");
-                }
-            }
-            Err(e) => {
-                warn!(id = %record.id, error = %e, "invalid credential reference; skipping data source")
-            }
-        }
-    }
 }
 
 /// Make sure the default tenant exists so the admin login path has a home.

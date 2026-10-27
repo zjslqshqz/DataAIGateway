@@ -38,6 +38,14 @@ pub fn install() -> PrometheusHandle {
         "platform_audit_purged_total",
         "Audit rows deleted by the retention task or `platform-cli audit purge`."
     );
+    metrics::describe_counter!(
+        "platform_datasource_pool_reload_total",
+        "Data-source pools rebuilt or removed by the 30s reconcile loop, labelled by datasource and outcome (reloaded|failed|removed)."
+    );
+    metrics::describe_gauge!(
+        "platform_datasource_key_version",
+        "Master-key version of an encrypted credential (0 = unencrypted, -1 = pool removed)."
+    );
     metrics::describe_gauge!(
         "platform_build_info",
         "Constant 1; carries the build version label."

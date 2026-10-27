@@ -262,6 +262,68 @@ async fn datasource_crud_filter_and_status() {
 }
 
 #[tokio::test]
+async fn list_all_enabled_spans_tenants_and_skips_disabled() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let repo = DataSourceRepo::new(pool);
+
+    let t1 = tenants
+        .create(NewTenant::new(uid(), "all-enabled-1"))
+        .await
+        .unwrap();
+    let t2 = tenants
+        .create(NewTenant::new(uid(), "all-enabled-2"))
+        .await
+        .unwrap();
+
+    fn record(tenant_id: &str, id: &str, status: DataSourceStatus) -> DataSourceRecord {
+        DataSourceRecord {
+            id: id.into(),
+            tenant_id: tenant_id.into(),
+            name: "reconcile".into(),
+            db_type: DatabaseType::Postgres,
+            host: Some("pg.internal".into()),
+            port: Some(5432),
+            database: Some("app".into()),
+            username: Some("reader".into()),
+            credential_ref: serde_json::json!({ "type": "env", "var": "PG_PASSWORD" }),
+            credential_enc: None,
+            key_version: None,
+            pool_config: serde_json::json!({ "max_connections": 5 }),
+            readonly: true,
+            allowed_schemas: vec!["public".into()],
+            status,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    let enabled_t1 = uid();
+    let enabled_t2 = uid();
+    let disabled_t1 = uid();
+    repo.save(&record(&t1.id, &enabled_t1, DataSourceStatus::Enabled))
+        .await
+        .unwrap();
+    repo.save(&record(&t2.id, &enabled_t2, DataSourceStatus::Enabled))
+        .await
+        .unwrap();
+    repo.save(&record(&t1.id, &disabled_t1, DataSourceStatus::Disabled))
+        .await
+        .unwrap();
+
+    let ids: Vec<String> = repo
+        .list_all_enabled()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|record| record.id)
+        .collect();
+    assert!(ids.contains(&enabled_t1), "non-default tenant is listed");
+    assert!(ids.contains(&enabled_t2), "second tenant is listed");
+    assert!(!ids.contains(&disabled_t1), "disabled sources are excluded");
+}
+
+#[tokio::test]
 async fn audit_record_and_paginated_query() {
     let Some(pool) = setup().await else { return };
     let tenant = TenantRepo::new(pool.clone())

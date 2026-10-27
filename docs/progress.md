@@ -51,7 +51,7 @@ config/   默认配置 default.yaml
 - 支持 **PostgreSQL / MySQL / SQLite**；连接信息、连接池参数、只读开关、允许 schema 列表。
 - **凭证模型（默认「账号 + 密码」）**：前端默认 **`password` 模式**——管理员填数据库账号密码，明文仅入站、由服务端 **AES-256-GCM 加密后落库**（`CredentialRef::Encrypted`，写入迁移 `005_encrypted_credentials.sql` 的 `credential_enc` / `key_version` 列）。GCM 的 AAD 绑定数据源 id，故密文不可跨源重放；每次加密用全新随机 nonce，同一口令在不同数据源下密文不同。
 - **`env` / `vault` / `k8s` 三种外部引用已降为「高级」可选**（收进表单的「高级」折叠区，用于不落平台密文的场景）：`env`（环境变量）、`vault`（HashiCorp Vault，自动识别 KV v1/v2 并按 key 取值）、`k8s`（Kubernetes Secret）。`inline` 明文默认被拒，可通过 `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` 开启测试模式（默认关闭，生产环境必须关闭）。以上形态均**禁止明文落库**。
-- 连接池**启动时创建一次**（非按请求），注册表为内存 `DashMap`，支持健康检查（不可达返回 unhealthy 而非 panic）。
+- 连接池**启动时创建、每 30s 对账**（非按请求）：所有租户的 enabled 数据源统一加载；指纹（`key_version` + `credential_ref` + 连接参数 + `pool_config` + `readonly` + `allowed_schemas`）变化、新启用或启动注册失败时重建并替换 handle，删除/禁用时移除（`interfaces.md §9.5.1`）。注册表为内存 `DashMap`，支持健康检查（不可达返回 unhealthy 而非 panic）。
 - 每次查询设语句级超时（PG `SET LOCAL statement_timeout` / MySQL 只读事务 + `MAX_EXECUTION_TIME` / SQLite tokio 超时）。
 
 ### 3.2 MCP 能力（platform-mcp-server / platform-gateway）
