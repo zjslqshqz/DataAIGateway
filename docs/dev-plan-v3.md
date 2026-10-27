@@ -1,7 +1,7 @@
 # DataAIGateway 开发计划 v3（拓展与优化方向）
 
 > 制定日期：2026-10-15 · 基线：`main @ 225f295`（已打 tag `v0.0.1`，单镜像多架构）
-> **状态更新：2026-10-26**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；**M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`**，逐条对账见 **§6**；M8 未开始。
+> **状态更新：2026-10-27**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`；**M8（BE4 / BE5 / FE5 / CI5a）已并入 `main@cbe31d4`**，逐条对账见 **§6**；CI5b（非 root / SBOM / Ingress / Helm / HPA）未开始。
 > 前序计划：`docs/dev-plan-v2.md`（A–F 全部收口）、`docs/progress.md`（t1–t16 收官，16/16 done）
 > 选题来源：本轮「基于现有功能，讨论可拓展 / 可优化方向」小组选题（Agent Home 频道 `0d767bde`）——**后端工程 / 前端工程B / CI 工程 各 5 条**，主管逐条读码复核
 > 定位：**增量路线图**。只列「现有功能的上限 / 空白 / 易用性 / 可靠性 / 性能 / 安全」六个切面，不重复已交付叙事，不改动 v2 结论。
@@ -128,7 +128,7 @@
 - **M5（前端护栏 + CI 韧性，低风险快赢）**：FE1/FE2/FE3 + CI1/CI2。纯前端 + `.cnb.yml`，互不阻塞，先摘 P0。**状态：已交付（2026-10-17，`c115130`）**，FE1 的排序部分未做、转 M7。
 - **M6（多租户闭环）**：BE2 → BE1 →（BE3），前后端一体的「多租户真正可用」叙事；BE1 含前端登录页租户输入。**状态：已交付（2026-10-17，`c115130`）**，串行顺序按 BE2→BE1 执行。
 - **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。**状态：已交付（2026-10-26，`ab169eb`）**；另并入原 FE1 遗留的排序（当前页内）。
-- **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。**状态：未开始**。
+- **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。**状态：CI5a 已交付（2026-10-27，`cbe31d4`）；CI5b 未开始**。
 
 ---
 
@@ -147,17 +147,17 @@
 
 1. **M5 是否先做**（纯前端 + CI 快赢，零后端依赖）——建议是。**已决（2026-10-17）：先做，且已交付（§6）。**
 2. **BE1 登录契约**：`tenant` 放 body 还是 header？（影响前端与限速策略）——建议 body 可选字段，缺省 `default`。**已决：body 可选字段，见 `interfaces.md §4.1`（已冻结并交付）。**
-3. **BE5 细节**：`credential reencrypt` 轮换后「运行实例如何感知」需后端工程出正式方案（当前仅方向）。
+3. **BE5 细节**：`credential reencrypt` 轮换后「运行实例如何感知」——**已决（2026-10-27）**：每 30s 全租户对账 + 连接指纹重建，见 `interfaces.md §9.5.1`（PR #48）。
 4. **CI3 安全门禁上线姿态**：先「仅报告」一段时间再收紧阈值，是否认可。
-5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？范围较大，建议拆单。
+5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？——**已决（2026-10-27）**：先手写最小清单（CI5a，PR #50）；非 root / SBOM / Helm / HPA / Ingress 留 CI5b。
 6. **FE3 交互变更**是否需产品确认（危险操作加确认会变重）。**已决：确认已加（`Popconfirm` / `Modal.confirm`），2026-10-17 交付。**
 
 ---
 
-## 6. 交付状态对账（2026-10-26 更新）
+## 6. 交付状态对账（2026-10-27 更新）
 
-> 口径与 `docs/progress.md` 一致，事实来源 = `main@c115130` 的提交，命令：`git log --oneline --no-merges` / `git show --stat <sha>`。
-> 验证分级：**已验证** = 本批有可复现命令与输出；**未验证** = 提交自述绿但本批未复跑（沙箱无 `cargo`、无 `node_modules`）。
+> 口径与 `docs/progress.md` 一致，事实来源 = `main@cbe31d4` 的提交，命令：`git log --oneline --no-merges` / `git show --stat <sha>`。
+> 验证分级：**已验证** = 本批有可复现命令与输出（M8 已用 Docker rust 1.94 + PostgreSQL 16 复跑）；**未验证** = 仅有提交自述或需外部环境。
 
 | 条目 | 状态 | 落地提交 | 事实 / 缺口 |
 |---|---|---|---|
@@ -173,9 +173,12 @@
 | **FE4 / FE1 排序**（M7） | **已交付** | `55b678f` / `657efcd` | FE4 入口 1315.92→38.78 kB；FE1 sorter 接 7 页（当前页内，后端无 sort 参数） |
 | **CI3 / CI4**（M7） | **已交付** | `f7b8605` | security-ci 仅报告；5 镜像 `@sha256`；coverage-ci 只报趋势 |
 | **租户登录 e2e**（M7） | **已交付** | `ab169eb` | `14-tenant-login.spec.ts` 8 例；PR #45 e2e-ci 通过 |
-| **BE4 / BE5 / FE5 / CI5**（M8） | 截至 `c115130` 未交付 | — | 低优先，未排期 |
+| **BE4** 租户级联删除 | **已交付** | `1720123` / #47 | `DELETE /tenants/{id}?cascade=true&confirm=<id>`；先归档 `audit_logs` 再单事务删 9 张子表 + 租户；`archive_dir` 未配置 409；默认「仅空租户」不变；契约 §5.4.1；真实 PG 用例通过 |
+| **BE5** 轮换后池自愈 | **已交付** | `0244f90` / #48 | 30s 全租户 enabled 对账；指纹变化重建、删除/禁用移除；启动不再只加载 default；指标 `pool_reload_total` / `key_version`；契约 §9.5.1；真实 PG 用例通过 |
+| **FE5** i18n 收口 | **已交付** | `e7a1aba` / #49 | 角色/语言/单位统一 i18n；wire 值不译；`app.locale` 持久化并同步运行时 locale；契约 §16.3；`pnpm verify` 通过 |
+| **CI5** 交付运维 | **部分交付（CI5a）** | `425f9b3` / #50 | k8s 最小清单 + Prometheus 抓取/5 条告警 + compose 硬化；**CI5b 未做**：非 root、SBOM、Ingress/Helm/HPA、NetworkPolicy、PVC |
 
-**验证状态（2026-10-26 收口）**：M7 五个 PR（#41–#45）的 `backend-ci` / `frontend-ci` / `e2e-ci` 均 success；`security-ci` 与 `image-build-ci` 仅在 #43 实跑通过（其余 PR 被 `ifModify` 跳过）；`coverage-ci` 只在 `backend/**` 变更时触发，M7 期间未实跑，尚未验证。
+**验证状态（2026-10-27 收口）**：M7 五个 PR（#41–#45）的 `backend-ci` / `frontend-ci` / `e2e-ci` 均 success；M8 四个 PR（#47–#50）同样全绿，且 `coverage-ci` 在 #47/#48 首次实跑通过、`security-ci` 与 `image-build-ci` 在 #50 通过。M8 本地复跑：`cargo fmt/clippy/check`（四分支 + 集成分支）、storage 20 / admin 44 / datasource 22 / storage 19 单测、真实 PG 12 个用例（BE4 11 + BE5 1）、FE5 `pnpm verify`、CI5 两个 compose `config` + 9 个 YAML；未验证：真实 `reencrypt` 端到端、k8s server-side dry-run、PromQL `promtool`。
 
 ---
 
