@@ -1400,3 +1400,27 @@ async fn datasource_and_audit_list_apply_whitelisted_sort() {
         "tool_name ASC"
     );
 }
+
+/// Contract behind `platform-cli db migrate` + `PLATFORM_SKIP_MIGRATE`: after
+/// `setup()` nothing is pending, and tenant seeding is idempotent (the Job and
+/// the server may both run it).
+#[tokio::test]
+async fn migrations_and_tenant_seeding_are_idempotent() {
+    let Some(pool) = setup().await else { return };
+    let storage = platform_storage::Storage::new(pool);
+    assert!(
+        storage.pending_migrations().await.unwrap().is_empty(),
+        "setup() ran the embedded migrations, so none may be pending"
+    );
+
+    let tenant = format!("seed-{}", uid());
+    let created = platform_storage::bootstrap::ensure_tenant(&storage, &tenant, &tenant)
+        .await
+        .unwrap();
+    assert!(created, "first call creates the tenant");
+
+    let created_again = platform_storage::bootstrap::ensure_tenant(&storage, &tenant, &tenant)
+        .await
+        .unwrap();
+    assert!(!created_again, "second call is a no-op");
+}

@@ -1,7 +1,7 @@
 # DataAIGateway 开发计划 v3（拓展与优化方向）
 
 > 制定日期：2026-10-15 · 基线：`main @ 225f295`（已打 tag `v0.0.1`，单镜像多架构）
-> **状态更新：2026-10-27**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`；**M8（BE4 / BE5 / FE5 / CI5a）已并入 `main@cbe31d4`**；**M9 第一波（DB 门禁 / 租户级联 UI / 单镜像非 root）已并入 `main@a748644`；M9 第二波（FE1 服务端排序 / CI5b-2 k8s 生产化 / promtool）已并入 `main@ae20950`**，逐条对账见 **§6**；**BE5 真实轮换 E2E 已交付（2026-10-27，实测 29.94s 自愈）**；**SBOM + 安全门禁收紧已交付（2026-10-27，见 §6）**；Helm/HPA、真集群冒烟未开始。
+> **状态更新：2026-10-27**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`；**M8（BE4 / BE5 / FE5 / CI5a）已并入 `main@cbe31d4`**；**M9 第一波（DB 门禁 / 租户级联 UI / 单镜像非 root）已并入 `main@a748644`；M9 第二波（FE1 服务端排序 / CI5b-2 k8s 生产化 / promtool）已并入 `main@ae20950`**，逐条对账见 **§6**；**BE5 真实轮换 E2E 已交付（2026-10-27，实测 29.94s 自愈）**；**SBOM + 安全门禁收紧已交付（2026-10-27，见 §6）**；**Helm/HPA 已交付（2026-10-27，CI5b-3，见 §6）**；剩余真集群冒烟。
 > 前序计划：`docs/dev-plan-v2.md`（A–F 全部收口）、`docs/progress.md`（t1–t16 收官，16/16 done）
 > 选题来源：本轮「基于现有功能，讨论可拓展 / 可优化方向」小组选题（Agent Home 频道 `0d767bde`）——**后端工程 / 前端工程B / CI 工程 各 5 条**，主管逐条读码复核
 > 定位：**增量路线图**。只列「现有功能的上限 / 空白 / 易用性 / 可靠性 / 性能 / 安全」六个切面，不重复已交付叙事，不改动 v2 结论。
@@ -129,7 +129,7 @@
 - **M6（多租户闭环）**：BE2 → BE1 →（BE3），前后端一体的「多租户真正可用」叙事；BE1 含前端登录页租户输入。**状态：已交付（2026-10-17，`c115130`）**，串行顺序按 BE2→BE1 执行。
 - **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。**状态：已交付（2026-10-26，`ab169eb`）**；另并入原 FE1 遗留的排序（当前页内）。
 - **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。**状态：CI5a 已交付（2026-10-27，`cbe31d4`）；CI5b 未开始**。
-- **M9（生产就绪与体验闭环，2026-10-27 启动）**：第一波 = M8 DB 用例进 CI + BE4 控制台入口 + CI5b-1a 非 root；第二波 = FE1 服务端排序 + CI5b-2（NetworkPolicy/PVC/Ingress/只读根/promtool）+ 池重建告警。**状态：第一波已交付（`a748644`）；第二波已交付（`ae20950`）；BE5 真实轮换 E2E 已交付（2026-10-27）；SBOM + 安全门禁收紧已交付（2026-10-27）**；剩余 Helm/HPA、真集群冒烟。
+- **M9（生产就绪与体验闭环，2026-10-27 启动）**：第一波 = M8 DB 用例进 CI + BE4 控制台入口 + CI5b-1a 非 root；第二波 = FE1 服务端排序 + CI5b-2（NetworkPolicy/PVC/Ingress/只读根/promtool）+ 池重建告警。**状态：第一波已交付（`a748644`）；第二波已交付（`ae20950`）；BE5 真实轮换 E2E 已交付（2026-10-27）；SBOM + 安全门禁收紧已交付（2026-10-27）；**Helm/HPA（CI5b-3）已交付（2026-10-27）**；剩余真集群冒烟。
 
 ---
 
@@ -150,7 +150,7 @@
 2. **BE1 登录契约**：`tenant` 放 body 还是 header？（影响前端与限速策略）——建议 body 可选字段，缺省 `default`。**已决：body 可选字段，见 `interfaces.md §4.1`（已冻结并交付）。**
 3. **BE5 细节**：`credential reencrypt` 轮换后「运行实例如何感知」——**已决（2026-10-27）**：每 30s 全租户对账 + 连接指纹重建，见 `interfaces.md §9.5.1`（PR #48）。
 4. **CI3 安全门禁上线姿态**：先「仅报告」一段时间再收紧阈值，是否认可。——**已决（2026-10-27）：已收紧为阻断**（`cargo audit` / `trivy fs` / `trivy image` 三处；存量项白名单带 `expired_at`，漏洞类用 `--ignore-unfixed` 只拦「有修复却没升」）。
-5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？——**已决（2026-10-27）**：先手写最小清单（CI5a，PR #50）；非 root 已在 CI5b-1a 交付（PR #54）；CI5b-2 已交付 NetworkPolicy / PVC / Ingress / 只读根（PR #57）；SBOM / Helm / HPA 留后续。
+5. **CI5 交付形态**：k8s 清单先手写还是引 Helm？——**已决（2026-10-27）**：先手写最小清单（CI5a，PR #50）；非 root 已在 CI5b-1a 交付（PR #54）；CI5b-2 已交付 NetworkPolicy / PVC / Ingress / 只读根（PR #57）；**Helm/HPA 已于 2026-10-27 交付（CI5b-3）**：迁移拆成 `platform-cli db migrate` + Helm hook Job，应用侧新增 `PLATFORM_SKIP_MIGRATE`（跳过但校验），chart 里对「HPA + RWO」做 fail 守卫。
 6. **FE3 交互变更**是否需产品确认（危险操作加确认会变重）。**已决：确认已加（`Popconfirm` / `Modal.confirm`），2026-10-17 交付。**
 
 ---
@@ -173,6 +173,7 @@
 | **M6 契约冻结** | **已交付** | `7b83abc` | `interfaces.md §4.1`（登录）/ §11.1（`tenant:manage`）/ §17.1–§17.5（按租户保留） |
 | **FE4 / FE1 排序**（M7） | **已交付** | `55b678f` / `657efcd` | FE4 入口 1315.92→38.78 kB；FE1 sorter 接 7 页（当前页内，后端无 sort 参数） |
 | **CI3 / CI4**（M7） | **已交付** | `f7b8605` | 5 镜像 `@sha256`；coverage-ci 只报趋势。CI3 当时**仅报告**，2026-10-27 已收紧（见下一行） |
+| **Helm/HPA（CI5b-3）**（2026-10-27） | **已交付** | 本批 | 启动迁移拆成 `platform-cli db migrate` + Helm `pre-install/pre-upgrade` Job；应用新增 `PLATFORM_SKIP_MIGRATE`（跳过迁移、仍校验 schema，落后即拒启）；`deploy/helm/dataaigateway` 含 Deployment/Service/ConfigMap/Secret/PVC/Ingress/NetworkPolicy/Job/HPA，`HPA + RWO` 由模板 `fail` 守卫；CI 加 `helm lint/template`（3 形态 + 1 反向用例）。真 PG16 端到端四步验证 + 幂等重跑通过 |
 | **CI3 收紧 + SBOM**（2026-10-27） | **已交付** | 本批 | `cargo audit` / `trivy fs` / `trivy image` 三处转**阻断**（`--ignore-unfixed` 只拦有修复的）；存量 10 条 advisory 登记 `backend/.cargo/audit.toml`、6 条 misconfig + 1 条漏洞登记 `.trivyignore.yaml`（`statement` + `expired_at: 2027-01-31`）；顺带精确升级 ctutils/rustls/rustls-webpki/webpki-roots/webpki-root-certs/body-parser（audit 18→10 条）；tag 发布对双架构各出一份 CycloneDX SBOM 并附件留档 |
 | **租户登录 e2e**（M7） | **已交付** | `ab169eb` | `14-tenant-login.spec.ts` 8 例；PR #45 e2e-ci 通过 |
 | **BE4** 租户级联删除 | **已交付** | `1720123` / #47 | `DELETE /tenants/{id}?cascade=true&confirm=<id>`；先归档 `audit_logs` 再单事务删 9 张子表 + 租户；`archive_dir` 未配置 409；默认「仅空租户」不变；契约 §5.4.1；真实 PG 用例通过 |

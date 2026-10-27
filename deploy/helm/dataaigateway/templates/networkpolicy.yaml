@@ -1,0 +1,42 @@
+{{- if .Values.networkPolicy.enabled }}
+# 默认拒绝 + 白名单：只放行入口控制器 → 8080 与监控 → 15020。
+# 只限制入站（policyTypes: Ingress）：出站要访问集群外 PostgreSQL / DNS / 外部联邦，
+# 收口 egress 需要同步维护白名单，误配会直接连不上库，留待后续单独评估。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}
+  labels:
+    {{- include "dataaigateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "dataaigateway.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}
+      ports:
+        - protocol: TCP
+          port: 15020
+    {{- if .Values.networkPolicy.allowKubeletProbes }}
+    # Cilium 等按策略执行探针的 CNI 会拒掉 kubelet → 3000 的健康检查，
+    # 打开这项并按集群实际节点网段填 kubeletCidr。
+    - from:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.kubeletCidr }}
+      ports:
+        - protocol: TCP
+          port: 3000
+    {{- end }}
+{{- end }}

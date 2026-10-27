@@ -204,6 +204,7 @@ docker compose up -d          # 界面 http://<host>:8080
 ```
 - `docker-compose.dev.yml`：从源码构建（需要完整仓库）。
 - `.env` 中所有变量都会注入容器（数据源「env」型凭证变量也写这里）。
+- **Kubernetes**：手写清单 `deploy/k8s/`（单副本）或 **Helm chart `deploy/helm/dataaigateway/`**（CI5b-3，2026-10-27 起，支持 HPA）。两者二选一，迁移在独立 Job 里完成（`platform-cli db migrate`），应用带 `PLATFORM_SKIP_MIGRATE=1` 启动。详见 `README.md` §k8s 部署与 §2.4。
 
 ### 5.3 流水线（`.cnb.yml`）
 
@@ -214,7 +215,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `docs-ci`（2026-10-27） | **`ifModify`**：`docs/**` / `README.md` / `**/*.md`；只做冲突标记 + 关键文档存在检查；纯文档 PR 唯一门禁（约秒级） |
 | PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`（2026-10-27 精确化）**：仅 `deploy/Dockerfile.allinone`、`deploy/entrypoint.sh`、`deploy/nginx.allinone.conf`、`config/**`、`.dockerignore` —— 即 Dockerfile 真正 COPY/依赖的输入；`deploy/k8s/**`、`deploy/prometheus/**`、`deploy/ci/**`、`Dockerfile.dev`、`docker-compose*.yml` 不再触发（它们不是该镜像的构建输入）。纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
-| PR | `security-ci`（CI3，2026-10-26；**2026-10-27 起全部阻断**） | `ifModify`：依赖清单 / 构建定义 / 白名单文件变化时触发；**三个 stage 均阻断合并**：① `cargo audit`（未登记的 RUSTSEC advisory 即红，存量项在 `backend/.cargo/audit.toml`）；② `trivy fs`（vuln/secret/misconfig 的 HIGH·CRITICAL，`--ignore-unfixed` 只拦「有修复版本却没升」的，存量项在 `.trivyignore.yaml` 且带 `expired_at`）；③ `promtool`（M9，2026-10-27）校验 `deploy/prometheus/prometheus.yml` + `alerts.yaml` |
+| PR | `security-ci`（CI3，2026-10-26；**2026-10-27 起全部阻断**） | `ifModify`：依赖清单 / 构建定义 / 白名单文件变化时触发；**三个 stage 均阻断合并**：① `cargo audit`（未登记的 RUSTSEC advisory 即红，存量项在 `backend/.cargo/audit.toml`）；② `trivy fs`（vuln/secret/misconfig 的 HIGH·CRITICAL，`--ignore-unfixed` 只拦「有修复版本却没升」的，存量项在 `.trivyignore.yaml` 且带 `expired_at`）；③ `promtool`（M9，2026-10-27）校验 `deploy/prometheus/prometheus.yml` + `alerts.yaml`；④ `helm lint/template`（CI5b-3，2026-10-27）校验 `deploy/helm/dataaigateway` 的三种形态 + 「HPA + RWO 必须失败」反向用例 |
 | PR | `coverage-ci`（CI4，2026-10-26） | `ifModify`：`backend/**` 变化时触发；`cargo llvm-cov --workspace` 输出 lcov + summary 并上传附件，**只看趋势、不设阈值**；M7 未触发，PR #47/#48 首次实跑通过 |
 | tag push | `release-amd64`（原生 amd64 节点） | 构建推送 `<tag>-amd64` → **`trivy image` 阻断式扫描**（2026-10-27 起；`--ignore-unfixed` + `.trivyignore.yaml`，HIGH/CRITICAL 有修复版本即拦发布）→ `cnb:resolve`（**2026-10-15 起不再重跑 fmt/clippy/test**：已由 PR `backend-ci` 合并前把关，且本仓禁止直推 `main`） |
 | tag push | `release-arm64`（原生 arm64 节点） | 构建推送 `<tag>-arm64` → `cnb:resolve` |
@@ -282,6 +283,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 本批文档同步的独立校验（2026-10-26，T5） | 🔶 **仅静态校验（已验证）**：`.cnb.yml` 可被 `npx js-yaml` 解析（顶层键 `main`/`$`）、`timeout:` **30 处**、`retry: 1` **3 处**、`frontend/src` 内 `sorter` **0 命中**、`frontend/e2e` 当时为 **13 个 spec**（M7 后 14）、上文引用的文件与契约小节（`interfaces.md §4.1 / §11.1 / §17.1–§17.5`）均存在。**未验证**：`cargo test`、`pnpm verify`、CNB 流水线实跑（本沙箱**无 cargo**、无 `node_modules`） |
 | **M8 批次代码级验证（2026-10-27，本地 Docker rust 1.94 + PostgreSQL 16）** | ✅ **本批复跑**：四分支 + 集成分支 `cargo fmt --check` / `clippy -D warnings` / `cargo check --workspace --all-targets` 全绿；单测 storage 20 / admin 44 / datasource 22 / storage 19；真实 PG：BE4 `tenant_cascade` 1 + `tenant_api` 10、BE5 `list_all_enabled` 1；FE5 `pnpm verify` 全绿；CI5 两个 compose `config` + 9 个 YAML 解析通过；PR #47–#50 的 `backend-ci` / `frontend-ci` / `e2e-ci`（按触发）均 success |
 | **M9 第一波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #52–#54 全绿：`db-tests` 109.5s（storage 20 / tenant_api 10 / audit_sink 1 / sql_precheck 3；首次就绪判断失败已修为 TCP+重试）；`/tenants` 级联入口 `pnpm verify` + e2e 通过；单镜像非 root `image-build` 4m44s（首跑 `/var/cache/nginx` 缺失已修），`nginx -t` 以非 root + pid `/tmp` 通过 |
+| **Helm/HPA + 迁移 Job 验证（2026-10-27，Docker + PG16）** | ✅ `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 全绿；真 PG16 端到端四步：① 未迁移 + `PLATFORM_SKIP_MIGRATE=1` **拒绝启动**并打印 pending 版本；② `platform-cli db migrate` 成功且**重复执行幂等**；③ 已迁移 + skip ⇒ 正常起服务、`/api/v1/health` 200、日志确认跳过迁移；④ 不带 skip（默认行为）同样正常。`helm lint` + `helm template` 三种形态（默认 / HPA+RWX / 精简）与 1 个反向用例（HPA+RWO 必须渲染失败）通过。**未验证**：真集群 `kubectl --dry-run=server` / Pod Ready / HPA 实际扩缩 |
 | **供应链门禁 + SBOM 代码级验证（2026-10-27，Docker 29.6 + 真镜像）** | ✅ 依赖升级后 `cargo check --workspace --all-targets` 全绿；`pnpm install --frozen-lockfile` + `pnpm build` 通过；`cargo audit` 由 18 条降至 **0 条未登记**（10 条已登记 ignore，2 条 unmaintained 仅告警）；`trivy fs` 有白名单 **exit 0**、去掉白名单 **exit 1**；本地构建 allinone 镜像 `trivy image --ignore-unfixed` **0 个可修 HIGH/CRITICAL**；CycloneDX SBOM 实测 1.6 / 115 components。**未验证**：CNB 实跑、arm64 构建 |
 | **M9 第二波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #57–#59 全绿：FE1 排序 `cargo fmt/clippy` 通过，真实 PG repos 22 / tenant_api 11，`pnpm verify` 通过；CI5b-2 的 8 个 k8s YAML 解析 + 30 项跨文件断言通过，image-build 5m1s；promtool 本地 config/rules 通过（6 条），CNB security-ci 实跑通过 |
 
@@ -314,7 +316,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **BE5 真实 `reencrypt` 端到端**（服务 + CLI + 真实目标库）：**已交付**（2026-10-27）。新增 `platform-server/tests/reencrypt_reconcile.rs`：真 PG（元数据库 + 被治理目标库）+ 真 `platform-server`（新钥 v2）+ 真 `platform-cli credential reencrypt`，从 CLI 退出计时**实测 29.94s 自愈**（契约 ≤30s），并经管理 API `POST /api/v1/mcp/tools/{id}_list_tables/call` 真实查到目标表 `seeded_be5`。**实测发现并修复一个真 bug**：`CredentialCipher::from_env` 恒取 `DEFAULT_KEY_VERSION=1`，轮换到 v2 后运行实例永远按 v1 校验 → 自愈永不生效（服务日志 `credential not found: credential key version 2 is not available (have 1)`）；修复 = 新增可选 `PLATFORM_MASTER_KEY_VERSION`（缺省 1）声明进程持有的密钥代次，见 `interfaces.md §9.1`。同测试还覆盖反向用例（轮换前该源 `outcome=failed`、工具调用 404），避免恒真。
     - **后续待办**：
       - ~~**SBOM + 安全门禁收紧**~~：✅ 已交付（2026-10-27）。SBOM 随 tag 发布产出（双架构 CycloneDX + 附件留档）；`cargo audit` / `trivy fs` / `trivy image` 全部转为阻断，存量项登记在 `backend/.cargo/audit.toml` 与 `.trivyignore.yaml`（带 `expired_at`）；顺带精确升级 6 个依赖。
-      - **Helm/HPA**：需先把启动迁移拆成独立 Job，避免多副本并发迁移。
+      - ~~**Helm/HPA**~~：✅ 已交付（2026-10-27，CI5b-3）。启动迁移拆成 `platform-cli db migrate` + Helm `pre-install/pre-upgrade` Job（`app-migrate`），应用侧新增 `PLATFORM_SKIP_MIGRATE=1`（跳过迁移但仍校验 schema，落后即启动失败）；新增 `deploy/helm/dataaigateway` chart（Deployment/Service/ConfigMap/Secret/PVC/Ingress/NetworkPolicy/迁移 Job/HPA），HPA 与 RWO 卷的冲突用模板 `fail` 守卫挡住；CI 增加 `helm lint/template` 校验（3 种形态 + 1 个反向用例）。
       - ~~**CI 触发优化**~~：✅ 已完成（2026-10-27）。`image-build-ci` 的 `ifModify` 由 `deploy/**` + `**/Dockerfile*` + `docker-compose*.yml` 收窄为 `deploy/Dockerfile.allinone` / `deploy/entrypoint.sh` / `deploy/nginx.allinone.conf` / `config/**` / `.dockerignore`；k8s、prometheus、`deploy/ci/**`、`Dockerfile.dev` 改动不再白跑 ~5min 镜像构建，且补上原先漏掉的 `config/**`（Dockerfile 会 `COPY config/`）。
       - **CI5b-2 真集群冒烟**：kubectl server-side dry-run / Pod Ready / NetworkPolicy 对探针影响；FE1 的 NULL 排序语义待定。
     - **M7 结论保留**：FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
@@ -332,6 +334,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `PLATFORM_MASTER_KEY` | **数据源凭证加密主密钥，必填**：base64 编码的 32 字节（AES-256-GCM）。缺失 / base64 非法 / 解码后 ≠ 32B 时**拒绝启动**（`CredentialCipher::from_env`，见 `platform-server/src/main.rs`）。生成：`openssl rand -base64 32`。**一旦更换，已入库密文将无法解密**（轮换见 interfaces §9.5）。 |
 | `PLATFORM_MASTER_KEY_FILE` | 主密钥的备选**文件**来源（编排系统挂载 secret 文件）。**已支持**（A1，2026-10-15）：文件内容 `trim` 后按 base64 解码须恰好 32B；来源优先级 `KEY`（非空）→ `FILE`（见 interfaces §9.1）。 |
 | `PLATFORM_MASTER_KEY_OLD` / `PLATFORM_MASTER_KEY_OLD_FILE` | 轮换 CLI 的**旧钥**来源（仅 `credential reencrypt` 使用；服务运行不需要）。 |
+| `PLATFORM_SKIP_MIGRATE` | **跳过启动迁移（可选，缺省关闭）**：`1` / `true` 时不再在启动时跑迁移与默认租户种子，改由 `platform-cli db migrate`（Helm pre-install/pre-upgrade Job）前置完成；启动时仍校验 `_sqlx_migrations`，落后即拒绝启动（CI5b-3，2026-10-27）。契约见 `interfaces.md §7`。 |
 | `PLATFORM_MASTER_KEY_VERSION` | **密钥代次（可选，缺省 1）**：声明 `PLATFORM_MASTER_KEY(_FILE)` 对应的 `key_version`，写入新密文并参与解密校验（BE5，2026-10-27）。轮换到 v2 后运行实例必须设为 `2`，否则永远解不出 v2 密文（§9.5.1 自愈失效）。非正整数 ⇒ 启动失败。 |
 | `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |
 | `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |

@@ -19,6 +19,7 @@
 pub mod api_key;
 pub mod archive;
 pub mod audit;
+pub mod bootstrap;
 pub mod datasource;
 pub mod external_target;
 pub mod page;
@@ -135,5 +136,78 @@ impl Storage {
             .run(&self.pool)
             .await
             .map_err(|e| PlatformError::Internal(format!("migration failed: {e}")))
+    }
+
+    /// Versions embedded in **this build** that the database has not applied.
+    ///
+    /// Used by `PLATFORM_SKIP_MIGRATE` to fail fast when a pod is started against
+    /// a schema that the migration Job has not touched yet: silently serving a
+    /// stale schema is far worse than refusing to start. A missing
+    /// `_sqlx_migrations` table means "nothing applied yet", i.e. everything is
+    /// pending.
+    ///
+    /// The list is sorted so callers (and logs) see it in migration order.
+    pub async fn pending_migrations(&self) -> Result<Vec<i64>, PlatformError> {
+        let applied: Vec<i64> =
+            match sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+                .fetch_all(&self.pool)
+                .await
+            {
+                Ok(rows) => rows,
+                // 42P01 = undefined_table: fresh database, no migrations ran yet.
+                Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("42P01") => {
+                    Vec::new()
+                }
+                Err(e) => {
+                    return Err(PlatformError::Internal(format!(
+                        "could not read migration history: {e}"
+                    )))
+                }
+            };
+
+        let applied: std::collections::HashSet<i64> = applied.into_iter().collect();
+        Ok(pending_versions(&applied))
+    }
+}
+
+/// Versions embedded in this build that are absent from `applied`, ascending.
+///
+/// Split out from [`Storage::pending_migrations`] so the set arithmetic can be
+/// unit-tested without a database.
+fn pending_versions(applied: &std::collections::HashSet<i64>) -> Vec<i64> {
+    let mut pending: Vec<i64> = migrator()
+        .iter()
+        .map(|migration| migration.version)
+        .filter(|version| !applied.contains(version))
+        .collect();
+    pending.sort_unstable();
+    pending
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn everything_is_pending_on_a_fresh_database() {
+        let pending = pending_versions(&HashSet::new());
+        let embedded: Vec<i64> = migrator().iter().map(|m| m.version).collect();
+        assert_eq!(pending.len(), embedded.len());
+        assert!(pending.windows(2).all(|w| w[0] < w[1]), "ascending order");
+    }
+
+    #[test]
+    fn applied_versions_are_subtracted() {
+        let embedded: Vec<i64> = migrator().iter().map(|m| m.version).collect();
+        let last = *embedded.last().expect("at least one migration");
+        let applied: HashSet<i64> = embedded.iter().copied().filter(|v| *v != last).collect();
+        assert_eq!(pending_versions(&applied), vec![last]);
+    }
+
+    #[test]
+    fn fully_migrated_database_has_nothing_pending() {
+        let applied: HashSet<i64> = migrator().iter().map(|m| m.version).collect();
+        assert!(pending_versions(&applied).is_empty());
     }
 }

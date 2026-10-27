@@ -11,6 +11,7 @@
 //! platform-cli credential reencrypt --from-version 1 --old-key-file old.key
 //! platform-cli config validate --file config.yaml
 //! platform-cli audit purge --older-than-days 90 [--archive-dir DIR] [--dry-run] [--tenant ID]
+//! platform-cli db migrate      # 迁移 + 默认租户种子（k8s 迁移 Job 用）
 //! ```
 //!
 //! The platform metadata database URL comes from `--database-url` or the
@@ -73,6 +74,11 @@ enum Command {
     Audit {
         #[command(subcommand)]
         cmd: AuditCmd,
+    },
+    /// Database schema maintenance.
+    Db {
+        #[command(subcommand)]
+        cmd: DbCmd,
     },
 }
 
@@ -212,6 +218,16 @@ enum AuditCmd {
 }
 
 #[derive(Subcommand)]
+enum DbCmd {
+    /// Apply pending migrations and seed the default tenant.
+    ///
+    /// Idempotent: safe to run from a Kubernetes pre-upgrade Job. The server
+    /// pairs with it via `PLATFORM_SKIP_MIGRATE=1`, which makes every replica
+    /// skip migrations (and refuse to start if the schema still lags).
+    Migrate,
+}
+
+#[derive(Subcommand)]
 enum CredentialCmd {
     /// Re-encrypt stored credentials onto a newer master-key version.
     Reencrypt(Box<ReencryptArgs>),
@@ -290,8 +306,31 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 AuditCmd::Purge(args) => audit::purge(&storage, args).await,
             }
         }
+        Command::Db { cmd } => match cmd {
+            // `connect` already applied every pending migration; seeding is the
+            // remaining half of "prepare the schema" (see `PLATFORM_SKIP_MIGRATE`).
+            DbCmd::Migrate => {
+                let storage = connect(&require_db_url(cli.database_url)?).await?;
+                let created = platform_storage::bootstrap::ensure_tenant(
+                    &storage,
+                    DEFAULT_TENANT,
+                    DEFAULT_TENANT,
+                )
+                .await
+                .context("failed to seed the default tenant")?;
+                if created {
+                    println!("migrations applied · created tenant '{DEFAULT_TENANT}'");
+                } else {
+                    println!("migrations applied · tenant '{DEFAULT_TENANT}' already present");
+                }
+                Ok(ExitCode::SUCCESS)
+            }
+        },
     }
 }
+
+/// Tenant the login endpoint resolves usernames against (`docs/interfaces.md` §4).
+const DEFAULT_TENANT: &str = "default";
 
 fn require_db_url(url: Option<String>) -> anyhow::Result<String> {
     url.context("--database-url or the DATABASE_URL environment variable is required")
@@ -366,6 +405,17 @@ mod tests {
             } => assert_eq!(args.tenant, None, "omitted --tenant means the global batch"),
             _ => panic!("expected `audit purge`"),
         }
+    }
+
+    #[test]
+    fn db_migrate_parses() {
+        let cli = Cli::try_parse_from(["platform-cli", "db", "migrate"]).expect("valid db migrate");
+        assert!(matches!(
+            cli.command,
+            Command::Db {
+                cmd: DbCmd::Migrate
+            }
+        ));
     }
 
     #[test]

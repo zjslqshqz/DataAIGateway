@@ -1,0 +1,173 @@
+# DataAIGateway Helm values（默认值与 deploy/k8s/*.yaml 保持一致，便于从手写清单平滑迁移）。
+
+# 资源名：默认沿用既有清单的名字（Deployment/Service/HPA 都叫 app），
+# 这样 `kubectl -n dataaigateway get deploy app` 这类既有运维习惯与文档不用改。
+nameOverride: ""
+fullnameOverride: app
+
+image:
+  repository: registry.example.com/dataaigateway/app
+  # 空 = 用 Chart.appVersion；发布时按 tag 覆盖：--set image.tag=v1.2.3
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# 副本数。autoscaling.enabled=true 时**忽略**本值（由 HPA 接管）。
+replicaCount: 1
+
+# ── HPA ────────────────────────────────────────────────────────────────
+# 打开前请确认两件事（模板里有硬校验，配置不满足会直接渲染失败）：
+#   1) persistence.audit.accessMode 必须是 ReadWriteMany。审计归档目录要能被**所有**
+#      副本挂载；RWO 卷在副本落到不同节点时会 Multi-Attach 失败。没有 RWX 存储类时
+#      只能保持 replicaCount=1 + 单副本。
+#   2) 常驻后台循环（审计保留清理 / 数据源池对账）会随副本数各跑一份：池对账是幂等的，
+#      审计清理按租户分段且删除本身幂等，但归档 CSV 可能重复导出（见 docs/progress.md 已知限制）。
+autoscaling:
+  enabled: false
+  minReplicas: 1
+  maxReplicas: 4
+  targetCPUUtilizationPercentage: 70
+  # 缩容慢一点，避免刚起来的副本立刻被回收
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+
+# ── 迁移 Job ───────────────────────────────────────────────────────────
+# 以 pre-install/pre-upgrade hook 运行 `platform-cli db migrate`（同一镜像），
+# 完成后 Deployment 才滚动；因此多副本启动时不会并发迁移。
+# 配合的开关：Deployment 自动注入 PLATFORM_SKIP_MIGRATE=1 —— 服务启动时**不再**迁移，
+# 但会检查 schema 是否落后，落后就直接失败（宁可 CrashLoop 也不静默跑在旧表结构上）。
+migrate:
+  enabled: true
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+service:
+  type: ClusterIP
+  port: 80          # → 容器 nginx 8080（SPA + /api + /mcp）
+  metricsPort: 15020
+
+ingress:
+  enabled: true
+  className: nginx
+  host: dataaigateway.example.com
+  path: /
+  pathType: Prefix
+  # /mcp 是 SSE 长连接：关闭缓冲、放宽读写超时（与 deploy/nginx.allinone.conf 一致）
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+  tls:
+    enabled: true
+    secretName: dataaigateway-tls
+
+networkPolicy:
+  enabled: true
+  # 按集群实际命名空间改；规则命中容器端口（ingress-nginx 直连 Pod IP，不经 Service）
+  ingressNamespace: ingress-nginx
+  monitoringNamespace: monitoring
+  # Cilium 等按策略执行探针的 CNI 需要放开 kubelet → 3000；默认关闭。
+  allowKubeletProbes: false
+  kubeletCidr: 10.0.0.0/8
+
+persistence:
+  audit:
+    enabled: true
+    # 已存在则复用之（例如用 CSI 快照恢复）；留空则新建
+    existingClaim: ""
+    # 多副本/HPA 必须 ReadWriteMany（模板会校验）；单副本用 RWO 即可
+    accessMode: ReadWriteOnce
+    size: 5Gi
+    storageClassName: ""
+
+secrets:
+  # 引用现成 Secret（推荐：kubectl create secret / SealedSecret / External Secrets）
+  existingSecret: dataaigateway-secrets
+  # 仅本地/演示用：由 chart 生成 Secret（值会进 Helm release 的 values，慎用）
+  create: false
+  databaseUrl: ""
+  jwtSecret: ""
+  masterKey: ""
+  bootstrapAdminUsername: admin
+  bootstrapAdminPassword: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+podAnnotations:
+  prometheus.io/scrape: "true"
+  prometheus.io/port: "15020"
+  prometheus.io/path: "/metrics"
+
+podSecurityContext:
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# 配置文件内容，**原样**渲染进 ConfigMap 的 default.yaml（与 config/default.yaml 同构）。
+# ${...} 由 platform-core 在启动时按环境变量展开；密钥一律走 Secret 注入。
+config: |
+  server:
+    addr: "0.0.0.0:3000"        # 管理 API（/api/v1/*）
+    request_timeout_secs: 30
+
+  stats:
+    addr: "0.0.0.0:15020"       # Prometheus 指标，容器外抓取必须绑 0.0.0.0
+
+  database:
+    url: "${DATABASE_URL}"       # 仅经环境变量注入（Secret），禁止明文
+    max_connections: 10
+    acquire_timeout_secs: 5
+
+  auth:
+    jwt_secret: "${PLATFORM_JWT_SECRET}"   # 仅允许环境变量注入，禁止明文
+    jwt_ttl_secs: 3600
+    oauth2:
+      enabled: false
+      issuer: ""
+      audience: ""
+
+  mcp:
+    http_addr: "0.0.0.0:3001"   # MCP Streamable HTTP 独立监听
+    max_result_rows: 1000
+    max_result_bytes: 5242880   # 5MB
+    query_timeout_secs: 15
+    allow_inline_credentials: false  # 生产环境必须 false
+
+  rate_limit:
+    global_qps: 100
+    per_datasource_qps: 20
+
+  audit:
+    enabled: true
+    retention_days: 0           # 0 = 永久保留；>0 时删除更早的记录
+    cleanup_interval_secs: 3600 # 定时清理周期（秒）；0 = 关闭清理任务
+    # 非空 = 删除前导出 CSV 到该目录（BE4 租户级联删除的前置条件：为空则 409）
+    archive_dir: "/var/lib/dataaigateway/audit"
+
+  logging:
+    level: "info"
+    format: "json"

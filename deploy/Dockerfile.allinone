@@ -32,14 +32,14 @@ RUN find crates -type f ! -name Cargo.toml -delete \
          : > "$d/src/lib.rs"; \
          if grep -q '^\[\[bin\]\]' "$d/Cargo.toml"; then printf 'fn main() {}\n' > "$d/src/main.rs"; fi; \
        done
-RUN cargo build --release --bin platform-server
+RUN cargo build --release --bin platform-server --bin platform-cli
 
 # 真实源码（覆盖占位文件）。依赖层已缓存，这里只重编工作区成员。
 # 注意：Docker COPY 会保留源文件 mtime，可能比上面的占位产物更旧，
 # 使 cargo 误判为「已是最新」而复用占位产物 —— 因此先 touch 强制重编。
 COPY backend/ .
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release --bin platform-server
+    && cargo build --release --bin platform-server --bin platform-cli
 
 ########## 2) 前端静态资源 ##########
 FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS frontend
@@ -62,7 +62,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /etc/nginx/sites-enabled/default
 
+# 运维 CLI 一并入库（2026-10-27）：k8s 迁移 Job 直接复用本镜像执行
+# `platform-cli db migrate`，无需另建一个只跑迁移的镜像；也方便
+# `kubectl exec` 进 Pod 做 user / credential / audit 维护。
 COPY --from=backend  /app/target/release/platform-server /usr/local/bin/platform-server
+COPY --from=backend  /app/target/release/platform-cli   /usr/local/bin/platform-cli
 COPY --from=frontend /app/dist                          /usr/share/nginx/html
 # 内置一份默认配置（可通过挂载 /etc/platform 覆盖；数据库地址等由环境变量覆盖）
 COPY config/ /etc/platform/

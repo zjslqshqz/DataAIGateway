@@ -1,0 +1,55 @@
+{{- if .Values.migrate.enabled }}
+# 迁移 Job：Helm hook，在 install/upgrade 的应用资源生效**之前**跑完。
+#   - 复用同一个镜像，只把 command 覆盖为 platform-cli db migrate
+#     （镜像 ENTRYPOINT 是 nginx + server 的入口脚本，不能直接用）；
+#   - 幂等：migrate 走 sqlx 的 _sqlx_migrations 表，种子只有「不存在才插」；
+#   - 只需要 DATABASE_URL，不挂 ConfigMap / PVC —— 迁移不读平台配置、不写归档目录。
+# 与之配套：Deployment 注入 PLATFORM_SKIP_MIGRATE=1，所有副本都不再自行迁移。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}-migrate
+  labels:
+    {{- include "dataaigateway.labels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    # 上一轮的 Job 先删再建：Job 的 spec 基本不可变，复用会导致 upgrade 失败。
+    "helm.sh/hook-delete-policy": before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "dataaigateway.selectorLabels" . | nindent 8 }}
+      annotations:
+        # 迁移是一次性任务，不让 Prometheus 抓（15020 根本没起）
+        prometheus.io/scrape: "false"
+    spec:
+      restartPolicy: Never
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ include "dataaigateway.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/platform-cli"]
+          args: ["db", "migrate"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: database-url
+            - name: RUST_LOG
+              value: info
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+{{- end }}

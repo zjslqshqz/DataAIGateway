@@ -348,6 +348,44 @@ main:
             # 兜底自检：白名单文件如果被写坏（缩进/字段名）trivy 会静默不忽略，
             # 表现为「一改白名单就红」；反过来若整份白名单被误删，上面的命令会
             # 因存量项报错而红——两种情况都能在 PR 里立刻看到，无需额外断言。
+        # ── CI5b-3（2026-10-27）：Kubernetes 清单/Chart 静态校验。
+        # 为什么放在 security-ci：它已由 `deploy/**` 触发，且有独立的镜像 stage，
+        # 不必再开一条作业。纯静态（helm lint + template），秒级、不连集群。
+        - name: helm lint/template (k8s)
+          # alpine/helm 3.16.3，digest 与其它基础镜像同一策略（tag 会被上游重指）
+          image: alpine/helm:3.16.3@sha256:ed9dfc49d43d034df3f9880eb777caf0183e5156508672478b80412c63f3db4f
+          timeout: 3m
+          script: |
+            set -eu
+            helm lint deploy/helm/dataaigateway
+
+            # 三种典型形态都要能渲染：默认单副本 / 开 HPA（RWX 卷）/ 精简（无迁移、无入口）
+            helm template smoke deploy/helm/dataaigateway > /tmp/render-default.yaml
+            helm template smoke deploy/helm/dataaigateway \
+              --set autoscaling.enabled=true \
+              --set persistence.audit.accessMode=ReadWriteMany > /tmp/render-hpa.yaml
+            helm template smoke deploy/helm/dataaigateway \
+              --set migrate.enabled=false \
+              --set ingress.enabled=false \
+              --set networkPolicy.enabled=false > /tmp/render-min.yaml
+
+            # 反向用例：HPA + ReadWriteOnce 必须被模板拒绝（否则上线就是 Multi-Attach 错误）
+            if helm template smoke deploy/helm/dataaigateway \
+                 --set autoscaling.enabled=true > /tmp/render-bad.yaml 2>/dev/null; then
+              echo "FAIL: autoscaling + ReadWriteOnce 应被模板 fail 拦住" >&2
+              exit 1
+            fi
+
+            # 跨文件断言：迁移 Job 存在且用对命令；默认注入 PLATFORM_SKIP_MIGRATE；精简形态不注入
+            grep -q "kind: Job" /tmp/render-default.yaml
+            grep -q "/usr/local/bin/platform-cli" /tmp/render-default.yaml
+            grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-default.yaml
+            ! grep -q "kind: Job" /tmp/render-min.yaml
+            ! grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-min.yaml
+            # HPA 形态必须同时渲染 HPA 与迁移 Job
+            grep -q "kind: HorizontalPodAutoscaler" /tmp/render-hpa.yaml
+            grep -q "kind: Job" /tmp/render-hpa.yaml
+            echo "helm 校验通过（3 种形态 + 1 个反向用例）"
         # ── CI5b-2：Prometheus 配置门禁（2026-10-27 新增）：
         # CI5a 交付的 prometheus.yml / alerts.yaml 从未被校验过——PromQL 写错或
         # YAML 缩进坏了，只会在部署后、告警该响时不响才暴露。这里用官方 promtool

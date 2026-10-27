@@ -1,0 +1,19 @@
+{{- if and .Values.persistence.audit.enabled (not .Values.persistence.audit.existingClaim) }}
+# 审计归档卷：租户级联删除（BE4）与保留清理（B3/BE3）都要求 audit.archive_dir 可写；
+# 容器是只读根，这块盘是唯一的持久写入点。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}-audit
+  labels:
+    {{- include "dataaigateway.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - {{ .Values.persistence.audit.accessMode }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.audit.size }}
+  {{- with .Values.persistence.audit.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+{{- end }}

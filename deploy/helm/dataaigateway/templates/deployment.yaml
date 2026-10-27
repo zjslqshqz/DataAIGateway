@@ -1,0 +1,154 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}
+  labels:
+    {{- include "dataaigateway.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicaCount }}
+  {{- end }}
+  {{- if .Values.autoscaling.enabled }}
+  # HPA 已经打开：迁移由 hook Job 完成，副本可以滚动而不必整体重建。
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  {{- else }}
+  # 单副本：重建式更新（换镜像/配置时旧 Pod 先停，避免新旧版本同时跑后台循环）。
+  strategy:
+    type: Recreate
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "dataaigateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dataaigateway.selectorLabels" . | nindent 8 }}
+      annotations:
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        # 配置或 Secret 模板内容变化时自动滚动（手写清单做不到这点，需手动 rollout）。
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if .Values.secrets.create }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: app
+          image: {{ include "dataaigateway.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080    # nginx：SPA + /api、/mcp（非 root，未用特权端口）
+            - name: api
+              containerPort: 3000    # 管理 API
+            - name: mcp
+              containerPort: 3001    # MCP Streamable HTTP
+            - name: metrics
+              containerPort: 15020   # Prometheus /metrics
+          env:
+            - name: PLATFORM_CONFIG
+              value: /etc/platform/default.yaml
+            {{- if .Values.migrate.enabled }}
+            # 迁移由 hook Job 负责；副本只校验 schema 是否已就绪（落后即启动失败）。
+            - name: PLATFORM_SKIP_MIGRATE
+              value: "1"
+            {{- end }}
+            - name: PLATFORM_STATS_ADDR
+              value: "0.0.0.0:15020"
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: database-url
+            - name: PLATFORM_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: jwt-secret
+            - name: PLATFORM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: master-key
+            - name: RUST_LOG
+              value: info
+            # 首次部署时自动建管理员；Secret 里没有该 key 时跳过。
+            - name: PLATFORM_BOOTSTRAP_ADMIN_USERNAME
+              value: {{ .Values.secrets.bootstrapAdminUsername | quote }}
+            - name: PLATFORM_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: bootstrap-admin-password
+                  optional: true
+          volumeMounts:
+            - name: config
+              mountPath: /etc/platform
+              readOnly: true
+            - name: audit
+              mountPath: /var/lib/dataaigateway/audit
+            # 只读根下的可写出口：nginx 的 pid 与 *_temp_path 都在 /tmp。
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-log
+              mountPath: /var/log/nginx
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-lib
+              mountPath: /var/lib/nginx
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "dataaigateway.fullname" . }}-config
+            items:
+              - key: default.yaml
+                path: default.yaml
+        # 审计归档 CSV（级联删除的存档证据）。没有 PVC 时退化成 emptyDir：功能可用，
+        # 但 Pod 重建即丢，仅建议在演示环境这么用。
+        - name: audit
+          {{- if .Values.persistence.audit.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "dataaigateway.auditClaimName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        - name: nginx-log
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-lib
+          emptyDir: {}

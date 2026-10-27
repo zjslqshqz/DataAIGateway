@@ -32,7 +32,7 @@ use platform_gateway::{
     JwtSdkAuthProvider, McpRouter, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
-use platform_storage::{run_retention_loop, NewTenant, NewUser, Storage};
+use platform_storage::{run_retention_loop, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{info, warn};
@@ -75,11 +75,37 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to connect to the platform database")?;
     let storage = Storage::new(pool);
-    storage
-        .migrate()
-        .await
-        .context("failed to run migrations")?;
-    ensure_default_tenant(&storage).await;
+    // PLATFORM_SKIP_MIGRATE=1 → the schema is prepared out-of-band by the
+    // migration Job (`platform-cli db migrate`), which is what lets several
+    // replicas start concurrently (docs/interfaces.md §7, deploy/helm).
+    // If the schema still lags we refuse to start: silently serving a stale
+    // schema is worse than a CrashLoopBackOff with an explicit message.
+    if skip_migrate() {
+        let pending = storage
+            .pending_migrations()
+            .await
+            .context("could not check for pending migrations")?;
+        if !pending.is_empty() {
+            anyhow::bail!(
+                "PLATFORM_SKIP_MIGRATE is set but {} migration(s) are still pending: {:?}; \
+                 run `platform-cli db migrate` before starting the server",
+                pending.len(),
+                pending
+            );
+        }
+        info!("PLATFORM_SKIP_MIGRATE is set → migrations and seeding are skipped");
+    } else {
+        storage
+            .migrate()
+            .await
+            .context("failed to run migrations")?;
+        platform_storage::bootstrap::ensure_tenant(&storage, DEFAULT_TENANT, DEFAULT_TENANT)
+            .await
+            .context("failed to ensure the default tenant")?;
+    }
+    // The bootstrap admin stays here rather than in the Job: it needs
+    // `platform-auth`'s hashing, and it is idempotent (one SELECT when the env
+    // var is unset), so running it on every replica is harmless.
     ensure_bootstrap_admin(&storage).await;
 
     let auth = AuthService::from_config(&cfg)?;
@@ -315,19 +341,13 @@ async fn shutdown_signal() {
 }
 
 /// Make sure the default tenant exists so the admin login path has a home.
-async fn ensure_default_tenant(storage: &Storage) {
-    let tenants = storage.tenants();
-    match tenants.get(DEFAULT_TENANT).await {
-        Ok(Some(_)) => {}
-        Ok(None) => match tenants
-            .create(NewTenant::new(DEFAULT_TENANT, DEFAULT_TENANT))
-            .await
-        {
-            Ok(_) => info!(tenant = DEFAULT_TENANT, "created default tenant"),
-            Err(e) => warn!(error = %e, "could not create default tenant"),
-        },
-        Err(e) => warn!(error = %e, "could not check default tenant"),
-    }
+/// `PLATFORM_SKIP_MIGRATE` — truthy values are `1` and `true` (matching
+/// `PLATFORM_ALLOW_INLINE_CREDENTIALS`); anything else keeps the default.
+fn skip_migrate() -> bool {
+    matches!(
+        std::env::var("PLATFORM_SKIP_MIGRATE").as_deref(),
+        Ok("1") | Ok("true")
+    )
 }
 
 /// 首次启动时按环境变量创建一个管理员，便于容器开箱即有账号可登录。
