@@ -304,6 +304,12 @@ helm upgrade --install dataaigateway deploy/helm/dataaigateway \
 
 `autoscaling.enabled=false`（默认）时 chart 与手写清单行为一致：`replicas: 1` + `strategy: Recreate`。
 
+#### 2.5 真集群冒烟（执行前提清单）
+
+静态校验（`helm lint/template` + `kubeconform -strict` 按 k8s 1.31 schema + `promtool`）已在 CI 覆盖，**只剩运行时行为**必须在真集群验证：Pod 能否调度、只读根下卷是否够用、NetworkPolicy 会不会把 kubelet 探针拒掉、HPA 实际扩缩。
+
+跑之前请按 **`deploy/k8s/SMOKE-TEST.md`** 对一遍前提（集群版本 / StorageClass / metrics-server / RWX / 镜像需含 `platform-cli` / Secret 三个必需 key / CNI 探针白名单），里面按「前提 → 步骤 → 判定标准 → 已知坑 → 结果记录表」组织，命令可直接复制。
+
 ### 3. 访问与自检
 
 ```bash

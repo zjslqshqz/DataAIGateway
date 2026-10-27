@@ -9,6 +9,10 @@ image:
   repository: registry.example.com/dataaigateway/app
   # 空 = 用 Chart.appVersion；发布时按 tag 覆盖：--set image.tag=v1.2.3
   tag: ""
+  # 推荐生产用法：固定 digest（tag 会被重指，digest 不会）。
+  # 设置后**忽略 tag**，引用变成 <repository>@sha256:...
+  # 取法：docker buildx imagetools inspect <image>:<tag> --format '{{.Manifest.Digest}}'
+  digest: ""
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
