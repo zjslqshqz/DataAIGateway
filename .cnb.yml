@@ -404,6 +404,11 @@ main:
             grep -q "kind: HorizontalPodAutoscaler" /tmp/render-hpa.yaml
             grep -q "kind: Job" /tmp/render-hpa.yaml
 
+            # digest 固定（生产推荐）：设置 image.digest 后必须渲染成 repo@sha256:...，而不是 repo:tag
+            helm template smoke deploy/helm/dataaigateway \
+              --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+              | grep -q "@sha256:0"
+
             # 手写清单 + chart 三种形态，全部按 k8s 1.31 的 OpenAPI 严格校验
             kubeconform -strict -summary -kubernetes-version 1.31.0 \
               -ignore-missing-schemas \

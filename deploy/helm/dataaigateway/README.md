@@ -56,6 +56,7 @@ helm upgrade dataaigateway deploy/helm/dataaigateway -n dataaigateway \
 | 值 | 默认 | 说明 |
 |---|---|---|
 | `image.repository` / `image.tag` | 占位 / `appVersion` | 制品镜像 |
+| `image.digest` | `""` | 设置后忽略 tag，渲染成 `repo@sha256:…`（生产推荐） |
 | `fullnameOverride` | `app` | 资源名前缀，与手写清单一致 |
 | `secrets.existingSecret` | `dataaigateway-secrets` | 引用现成 Secret（推荐） |
 | `secrets.create` | `false` | 由 chart 生成 Secret，仅本地演示 |

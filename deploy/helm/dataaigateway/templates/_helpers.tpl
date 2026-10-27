@@ -38,7 +38,11 @@ app.kubernetes.io/component: app
 {{- end -}}
 
 {{- define "dataaigateway.image" -}}
+{{- if .Values.image.digest -}}
+{{- printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- else -}}
 {{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Audit archive claim: either the pre-created one or ours. */}}
