@@ -1,0 +1,56 @@
+# CI5b-2: 入站网络策略（默认拒绝 + 白名单）。
+#
+# 语义：
+#   - 选中 app Pod 后，**只**允许下面两条入站规则；其它来源一律拒绝（同命名空间的其他 Pod 也不通）。
+#   - policyTypes 只写 Ingress：**不限制出站**。出站要访问集群外 PostgreSQL、集群 DNS、
+#     外部联邦等，本批不锁 egress（否则需同步维护 DB/DNS 白名单，误配会让后端直接连不上库）。
+#     出站收口留待后续批次单独评估。
+#
+# 前提（重要）：
+#   - 规则用 namespaceSelector 匹配 kubernetes.io/metadata.name，该标签由 Kubernetes 1.21+
+#     自动打在**每个** Namespace 上，无需手工添加。若集群 < 1.21 或改过标签，需自行给
+#     对应命名空间打标签。
+#   - ingress-nginx / monitoring 是**示例命名空间名**，请按集群实际改名；改名后本文件需同步。
+#   - ingress-nginx 控制器是**直连 Pod IP**（不经过 Service 转发），因此规则针对容器端口
+#     8080（nginx），而不是 Service 的 80。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: app
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dataaigateway
+      app.kubernetes.io/component: app
+  policyTypes:
+    - Ingress
+  ingress:
+    # 1) 入口控制器 → nginx（SPA + /api + /mcp）
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+    # 2) 监控命名空间 → Prometheus /metrics
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - protocol: TCP
+          port: 15020
+    # 3) 可选：kubelet 探针（/api/v1/health，容器端口 3000）。
+    #    多数 CNI 不把 kubelet→Pod 的健康检查计入 NetworkPolicy；但 Cilium 等按策略执行时，
+    #    探针会被拒 → Pod 反复重启。若命中，取消下面注释并填入节点/Pod 网段（按集群实际值）。
+    # - from:
+    #     - ipBlock:
+    #         cidr: 10.0.0.0/8
+    #   ports:
+    #     - protocol: TCP
+    #       port: 3000

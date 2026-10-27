@@ -1,0 +1,40 @@
+# CI5b-2: 单条 Ingress（外部入口）。
+#
+# 占位值（发布前必须替换）：
+#   - host: dataaigateway.example.com
+#   - spec.tls[0].secretName: dataaigateway-tls（cert-manager / 自签 / 云 LB 证书均可）
+#   - ingressClassName: nginx（按集群实际 IngressClass 改，kubectl get ingressclass）
+#
+# 链路：Ingress → Service app:80 → 容器 nginx:8080。
+# 只暴露 80/443 这条路；/metrics(15020) 不经 Ingress，由 Prometheus 在集群内直连 Pod。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: app
+  annotations:
+    # /mcp 是 SSE 长连接：关闭缓冲、放宽读写超时（与 deploy/nginx.allinone.conf 的内层配置一致）。
+    # ingress-nginx 默认 proxy-read-timeout 为 60s，不放开会让长连接在 60s 被掐断。
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - dataaigateway.example.com
+      secretName: dataaigateway-tls
+  rules:
+    - host: dataaigateway.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: app
+                port:
+                  number: 80
