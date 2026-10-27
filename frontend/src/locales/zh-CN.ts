@@ -301,9 +301,17 @@ export default {
     nameRequired: '请填写租户名称',
     idInvalid: '租户 ID 只能包含字母、数字、下划线和短横线',
     defaultLocked: '默认租户不可删除',
+    cascadeDelete: '级联删除',
+    cascadeTitle: '级联删除租户 {name}',
+    cascadeWarn: '该操作不可恢复：会先归档该租户的全部审计日志，再删除租户及其全部数据。',
+    cascadeArchiveHint: '归档目录取自审计设置 audit.archive_dir；未配置时服务端返回 409，请先配置后重试。',
+    cascadeInputLabel: '请输入租户 ID「{id}」以确认',
+    cascadeInputPlaceholder: '逐字符输入租户 ID',
+    cascadeDone: '租户已级联删除：归档 {rows} 行审计日志 → {path}',
     empty: '暂无租户',
     hint: '租户是平台级资源，仅默认租户的管理员可管理。',
-    rules: '删除仅限空租户（租户下仍有用户/数据源/审计等数据时会被拒绝）；默认租户不可删除。',
+    rules:
+      '普通删除仅限空租户；非空租户可用级联删除（会先归档审计日志，需配置 audit.archive_dir）；默认租户不可删除。',
   },
   audit: {
     title: '审计日志',

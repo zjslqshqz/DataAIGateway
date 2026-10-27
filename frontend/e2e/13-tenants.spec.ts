@@ -61,8 +61,9 @@ test('租户管理：列表渲染，含 default 行且默认租户不可删', as
   const defaultRow = page.getByRole('row', { name: /default/ }).first()
   await expect(defaultRow).toBeVisible()
 
-  // 默认租户的删除入口被置灰（`is-disabled`），不应可点
-  await expect(defaultRow.locator('a.is-disabled')).toContainText('删除')
+  // 默认租户的两个删除入口（普通 / 级联）都被置灰（`is-disabled`），不应可点
+  await expect(defaultRow.locator('a.is-disabled').nth(0)).toContainText('删除')
+  await expect(defaultRow.getByTestId('tenant-cascade')).toHaveClass(/is-disabled/)
 })
 
 test('租户管理：新建 → 重命名 → 删除 全链路', async ({ page, request }) => {
@@ -98,14 +99,72 @@ test('租户管理：新建 → 重命名 → 删除 全链路', async ({ page, 
     await expect(await locateTenantCell(page, renamed)).toBeVisible({ timeout: 10_000 })
 
     // 删除（popconfirm 二次确认）；新建的空租户可删
+    // 精确匹配：同一行还有「级联删除」，子串匹配会同时命中两个入口
     await page
       .getByRole('row', { name: new RegExp(id) })
-      .getByText('删除')
+      .getByText('删除', { exact: true })
       .click()
     await page.locator('.ant-popover:not(.ant-popover-hidden) button.ant-btn-primary').click()
     await expect(page.getByRole('cell', { name: id, exact: true })).toHaveCount(0, { timeout: 10_000 })
   } finally {
     // 兜底清理：用例中途失败时也删掉自建租户，避免在 dev 库单调累积（见 t11）
+    if (token) {
+      await request.delete(`/api/v1/tenants/${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        failOnStatusCode: false,
+      })
+    }
+  }
+})
+
+/**
+ * 级联删除控制台入口（BE4，契约 §5.4.1）。
+ *
+ * 只验证 UI 门槛，不依赖真实级联成功：e2e 栈通常未配置 `audit.archive_dir`，
+ * 提交会 409，故用例在「确认按钮启用」后取消，不发出删除请求。
+ */
+test('租户管理：级联删除入口 → 弹窗 → 逐字符确认 → 取消', async ({ page, request }) => {
+  const token = await apiLogin(request)
+  const id = uniqueId('e2e-cascade')
+  const name = `e2e 级联 ${id}`
+  if (token) {
+    await request.post('/api/v1/tenants', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { id, name },
+      failOnStatusCode: false,
+    })
+  }
+
+  try {
+    await uiLogin(page)
+    await page.goto('/tenants')
+    await expect(page.getByRole('button', { name: '新建租户' })).toBeVisible({ timeout: 15_000 })
+
+    // 非 default 租户行可见「级联删除」入口
+    await expect(await locateTenantCell(page, id)).toBeVisible({ timeout: 10_000 })
+    const row = page.getByRole('row', { name: new RegExp(id) })
+    await expect(row.getByTestId('tenant-cascade')).toContainText('级联删除')
+
+    // 打开弹窗
+    await row.getByTestId('tenant-cascade').click()
+    const modal = page.locator('.ant-modal', { has: page.getByTestId('tenant-cascade-confirm') })
+    await expect(modal).toBeVisible()
+    await expect(modal).toContainText('不可恢复')
+
+    // 未输入 / 输入错误 id ⇒ 确认禁用；逐字符输入正确 id ⇒ 启用
+    const input = page.getByTestId('tenant-cascade-confirm')
+    const ok = modal.locator('.ant-modal-footer button.ant-btn-primary')
+    await expect(ok).toBeDisabled()
+    await input.fill(`${id}-wrong`)
+    await expect(ok).toBeDisabled()
+    await input.fill(id)
+    await expect(ok).toBeEnabled()
+
+    // 取消：不发出删除请求，租户仍在
+    await modal.locator('.ant-modal-footer button:not(.ant-btn-primary)').click()
+    await expect(modal).toBeHidden()
+    await expect(page.getByRole('cell', { name: id, exact: true })).toBeVisible()
+  } finally {
     if (token) {
       await request.delete(`/api/v1/tenants/${encodeURIComponent(id)}`, {
         headers: { Authorization: `Bearer ${token}` },

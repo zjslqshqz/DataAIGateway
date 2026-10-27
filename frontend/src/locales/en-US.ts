@@ -327,10 +327,19 @@ export default {
     nameRequired: 'Name is required',
     idInvalid: 'Tenant ID may only contain letters, digits, underscores and hyphens',
     defaultLocked: 'The default tenant cannot be deleted',
+    cascadeDelete: 'Cascade delete',
+    cascadeTitle: 'Cascade delete tenant {name}',
+    cascadeWarn:
+      'This cannot be undone: the tenant audit logs are archived first, then the tenant and all its data are removed.',
+    cascadeArchiveHint:
+      'The archive directory comes from the audit setting audit.archive_dir; the server returns 409 until it is configured.',
+    cascadeInputLabel: 'Type the tenant ID "{id}" to confirm',
+    cascadeInputPlaceholder: 'Type the tenant ID character by character',
+    cascadeDone: 'Tenant cascade-deleted: archived {rows} audit rows to {path}',
     empty: 'No tenants',
     hint: 'Tenants are a platform-level resource; only the default tenant administrator can manage them.',
     rules:
-      'Only empty tenants can be deleted (tenants still holding users, data sources, audit records, etc. are rejected); the default tenant can never be deleted.',
+      'Regular deletion is limited to empty tenants; non-empty tenants can use cascade delete (audit logs are archived first and audit.archive_dir must be configured); the default tenant can never be deleted.',
   },
   audit: {
     title: 'Audit Logs',

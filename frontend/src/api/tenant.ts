@@ -1,5 +1,5 @@
 import { request } from './request'
-import type { NewTenant, Tenant, TenantPage } from '@/types/tenant'
+import type { NewTenant, Tenant, TenantCascadeResult, TenantPage } from '@/types/tenant'
 
 /**
  * 租户管理（`docs/interfaces.md` §5.4）。
@@ -36,4 +36,18 @@ export function rename(id: string, name: string) {
 /** 删除租户（仅空租户）。 */
 export function remove(id: string) {
   return request<void>({ url: `/tenants/${encodeURIComponent(id)}`, method: 'delete' })
+}
+
+/**
+ * 级联删除租户（§5.4.1）：先归档该租户全部 `audit_logs`，再在单事务内删除依赖行。
+ *
+ * `confirm` 必须与 `id` 逐字符一致（服务端校验）；`cascade=true` 且未配置
+ * `audit.archive_dir` 时服务端返回 409，错误文案由响应拦截器统一提示。
+ */
+export function removeCascade(id: string) {
+  return request<TenantCascadeResult>({
+    url: `/tenants/${encodeURIComponent(id)}`,
+    method: 'delete',
+    params: { cascade: true, confirm: id },
+  })
 }
