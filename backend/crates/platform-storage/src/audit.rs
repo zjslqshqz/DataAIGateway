@@ -269,6 +269,32 @@ impl AuditRepo {
         Ok(count as u64)
     }
 
+    /// Oldest-first batch of **every** row of one tenant, independent of the
+    /// retention window (BE4, `docs/interfaces.md` §5.4.1).
+    ///
+    /// Paginated by id cursor (`id > after_id`, `after_id = 0` starts at the
+    /// beginning) so a full export / archive never loads the whole history into
+    /// memory. Callers loop until a batch comes back short or empty and use the
+    /// last row's `id` as the next cursor.
+    pub async fn fetch_all_for_tenant(
+        &self,
+        tenant_id: &str,
+        limit: i64,
+        after_id: i64,
+    ) -> Result<Vec<AuditLog>, PlatformError> {
+        let rows = sqlx::query_as::<_, AuditLog>(
+            "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
+             duration_ms, status, created_at FROM audit_logs \
+             WHERE tenant_id = $1 AND id > $2 ORDER BY id ASC LIMIT $3",
+        )
+        .bind(tenant_id)
+        .bind(after_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     /// Delete the given rows by id in a single transaction. Returns the number
     /// of rows actually removed; an empty `ids` is a no-op returning `0`.
     pub async fn delete_ids(&self, ids: &[i64]) -> Result<u64, PlatformError> {

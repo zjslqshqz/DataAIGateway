@@ -6,16 +6,26 @@
 //! tenant's admin cannot enumerate or mutate every other tenant. The `403`
 //! branch is **reachable since BE1** — multi-tenant login lets a non-default
 //! tenant's admin in, but the platform-operator guard still keeps them out of
-//! tenant management. Deletion never cascades: a tenant that still owns rows is
-//! reported as `409`.
+//! tenant management.
+//!
+//! Deletion has two channels (§5.4 / §5.4.1). Without `cascade` a tenant that
+//! still owns rows is `409` (unchanged). With `cascade=true&confirm=<id>` an
+//! operator may delete a non-empty tenant: its audit history is archived to CSV
+//! **first**, then every dependent table is cleared in one transaction, and the
+//! tenant's data-source handles are dropped from the live registry.
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use platform_core::{Permission, PlatformError, TenantContext};
-use platform_storage::{NewTenant, Tenant};
+use platform_storage::{
+    ArchiveWriter, AuditRepo, DataSourceFilter, NewTenant, Tenant, TenantCascadeCounts,
+};
+use serde::Serialize;
+use tracing::warn;
 
 use crate::dto::{
-    is_valid_tenant_id, normalize_paging, CreateTenantRequest, TenantListQuery, UpdateTenantRequest,
+    is_valid_tenant_id, normalize_paging, CreateTenantRequest, DeleteTenantQuery, TenantListQuery,
+    UpdateTenantRequest,
 };
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
@@ -167,25 +177,172 @@ pub async fn update(
     Ok(Json(ApiResponse::ok(tenant)))
 }
 
-/// `DELETE /api/v1/tenants/{id}` — delete an **empty** tenant (§5.4).
+/// Rows per archive batch (§5.4.1): a tenant with a long audit history is
+/// streamed to CSV instead of being materialised in memory all at once.
+const ARCHIVE_BATCH: i64 = 500;
+
+/// `data` of a successful cascade delete (§5.4.1, frozen 2026-10-27).
+#[derive(Debug, Serialize)]
+pub struct CascadeDeleteResult {
+    pub tenant_id: String,
+    /// Where the tenant's audit history was written before deletion.
+    pub archive: CascadeArchive,
+    /// Per-table delete counts, keyed by table name.
+    pub deleted: TenantCascadeCounts,
+}
+
+/// The archived audit file: `rows` equals `deleted.audit_logs`.
+#[derive(Debug, Serialize)]
+pub struct CascadeArchive {
+    pub path: String,
+    pub rows: u64,
+}
+
+/// The second confirmation for a destructive delete: `confirm` must repeat the
+/// tenant id **exactly** (§5.4.1). Missing or different ⇒ `400`.
+fn confirm_matches(id: &str, confirm: Option<&str>) -> bool {
+    confirm == Some(id)
+}
+
+/// Stream **all** audit rows of `tenant_id` into one CSV, oldest first, and
+/// return its path plus the number of archived rows.
+///
+/// Reuses [`ArchiveWriter`], so the column order is the frozen §17.2 header. A
+/// per-tenant subdirectory is used so a cascade never overwrites the retention
+/// task's `audit-archive-*.csv` file in the same directory. Failure to create or
+/// write the file aborts the whole cascade — the caller deletes nothing.
+async fn archive_tenant_audit(
+    repo: &AuditRepo,
+    archive_dir: &str,
+    tenant_id: &str,
+) -> Result<(String, u64), ApiError> {
+    // Tenant ids come from the DB (older CLI-created ids need not match the
+    // §5.4 charset), so sanitise before using one as a directory name.
+    let safe: String = tenant_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = std::path::Path::new(archive_dir).join(format!("tenant-{safe}"));
+
+    // The file is created even when the tenant has no audit rows: the header is
+    // then the evidence that nothing was lost.
+    let mut writer = ArchiveWriter::create(&dir)?;
+    let mut after_id = 0_i64;
+    let mut rows = 0_u64;
+    loop {
+        let batch = repo
+            .fetch_all_for_tenant(tenant_id, ARCHIVE_BATCH, after_id)
+            .await?;
+        if batch.is_empty() {
+            break;
+        }
+        after_id = batch[batch.len() - 1].id;
+        writer.append(&batch)?;
+        rows += batch.len() as u64;
+        if (batch.len() as i64) < ARCHIVE_BATCH {
+            break;
+        }
+    }
+    Ok((writer.path().to_string_lossy().into_owned(), rows))
+}
+
+/// `DELETE /api/v1/tenants/{id}` — delete a tenant (§5.4 / §5.4.1).
+///
+/// Without `cascade` the original rule stands: only an **empty** tenant can be
+/// deleted, otherwise `409`. With `cascade=true&confirm=<id>` the tenant and all
+/// of its rows are deleted; the audit history is archived first.
 pub async fn delete(
     State(state): State<AdminState>,
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
-) -> ApiResult<()> {
+    Query(params): Query<DeleteTenantQuery>,
+) -> ApiResult<Option<CascadeDeleteResult>> {
     authorize_operator(&state, &ctx)?;
 
     if id == state.default_tenant {
         return Err(conflict("the default tenant cannot be deleted"));
     }
 
-    // `delete_if_empty` yields `Err(Conflict)` → 409 when the tenant still owns
-    // rows, and `false` when it does not exist.
-    if state.tenants.delete_if_empty(&id).await? {
-        Ok(Json(ApiResponse::ok(())))
-    } else {
-        Err(not_found(format!("tenant `{id}` not found")))
+    if !params.cascade.unwrap_or(false) {
+        // `delete_if_empty` yields `Err(Conflict)` → 409 when the tenant still
+        // owns rows, and `false` when it does not exist.
+        if state.tenants.delete_if_empty(&id).await? {
+            return Ok(Json(ApiResponse::ok(None)));
+        }
+        return Err(not_found(format!("tenant `{id}` not found")));
     }
+
+    if !confirm_matches(&id, params.confirm.as_deref()) {
+        return Err(ApiError::bad_request(
+            "cascade delete requires `confirm` to repeat the tenant id exactly",
+        ));
+    }
+
+    // Hot config, not the startup snapshot: an operator can set the archive
+    // directory without restarting the process (§5.4.1).
+    let archive_dir = state.hot.current().audit.archive_dir.trim().to_string();
+    if archive_dir.is_empty() {
+        return Err(conflict(
+            "audit.archive_dir is empty; configure it before cascading a tenant delete",
+        ));
+    }
+
+    // Resolve the tenant before touching the filesystem, so an unknown id never
+    // leaves an empty archive behind.
+    if state.tenants.get(&id).await?.is_none() {
+        return Err(not_found(format!("tenant `{id}` not found")));
+    }
+
+    // Snapshot the tenant's data-source ids *before* the delete: the registry is
+    // keyed by id across all tenants, so only these handles may be removed.
+    let datasource_ids: Vec<String> = state
+        .datasources
+        .list_by_tenant(&id, &DataSourceFilter::default())
+        .await?
+        .into_iter()
+        .map(|ds| ds.id)
+        .collect();
+
+    // Archive first: a failed write returns here and nothing is deleted.
+    let (archive_path, archived_rows) =
+        archive_tenant_audit(&state.audit, &archive_dir, &id).await?;
+
+    let counts = state
+        .tenants
+        .delete_cascade(&id)
+        .await?
+        .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
+
+    // The rows are gone, so the live pools would only serve a phantom tenant.
+    for datasource_id in &datasource_ids {
+        state.registry.remove(datasource_id);
+    }
+
+    // Audit trail by design: no new table (§5.4.1). Warn-level so it survives
+    // normal log filtering.
+    warn!(
+        tenant = %id,
+        caller = ctx.user_id.as_deref().unwrap_or("-"),
+        archived_rows,
+        archive = %archive_path,
+        deleted = ?counts,
+        "tenant cascade delete"
+    );
+
+    Ok(Json(ApiResponse::ok(Some(CascadeDeleteResult {
+        tenant_id: id,
+        archive: CascadeArchive {
+            path: archive_path,
+            rows: archived_rows,
+        },
+        deleted: counts,
+    }))))
 }
 
 #[cfg(test)]
@@ -208,5 +365,45 @@ mod tests {
         // be constructed here (mirrors `handlers::users`).
         assert!(!is_duplicate(&PlatformError::Internal("nope".into())));
         assert!(!is_duplicate(&PlatformError::BadRequest("nope".into())));
+    }
+
+    /// §5.4.1: `confirm` must repeat the id exactly — no trimming, no case
+    /// folding, and a missing value is a `400`, never an implicit approval.
+    #[test]
+    fn cascade_confirm_must_repeat_id_exactly() {
+        assert!(confirm_matches("acme", Some("acme")));
+        assert!(!confirm_matches("acme", None));
+        assert!(!confirm_matches("acme", Some("")));
+        assert!(!confirm_matches("acme", Some("Acme")));
+        assert!(!confirm_matches("acme", Some(" acme")));
+        assert!(!confirm_matches("acme", Some("acme-2")));
+    }
+
+    /// The cascade payload is frozen by §5.4.1: `tenant_id`, `archive.path`,
+    /// `archive.rows`, and one count per table under `deleted`.
+    #[test]
+    fn cascade_result_serializes_frozen_shape() {
+        let result = CascadeDeleteResult {
+            tenant_id: "acme".into(),
+            archive: CascadeArchive {
+                path: "/var/archive/tenant-acme/audit-archive-20261027T000000Z.csv".into(),
+                rows: 2,
+            },
+            deleted: TenantCascadeCounts {
+                audit_logs: 2,
+                datasources: 1,
+                users: 3,
+                tenants: 1,
+                ..TenantCascadeCounts::default()
+            },
+        };
+        let json = serde_json::to_value(&result).expect("result should serialize");
+        assert_eq!(json["tenant_id"], "acme");
+        assert_eq!(json["archive"]["rows"], 2);
+        assert!(json["archive"]["path"]
+            .as_str()
+            .is_some_and(|p| p.ends_with(".csv")));
+        assert_eq!(json["deleted"]["audit_logs"], 2);
+        assert_eq!(json["deleted"]["tool_policies"], 0);
     }
 }

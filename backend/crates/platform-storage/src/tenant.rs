@@ -29,6 +29,26 @@ impl NewTenant {
     }
 }
 
+/// Row counts removed by [`TenantRepo::delete_cascade`] (BE4,
+/// `docs/interfaces.md` §5.4.1, frozen 2026-10-27).
+///
+/// One field per table, named after the table, so the admin API can expose this
+/// struct verbatim as `data.deleted`. Every field is a `DELETE` row count; a
+/// missing row is `0`, never omitted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantCascadeCounts {
+    pub tool_usage_daily: u64,
+    pub role_grants: u64,
+    pub tool_policies: u64,
+    pub settings: u64,
+    pub audit_logs: u64,
+    pub api_keys: u64,
+    pub external_mcp_targets: u64,
+    pub datasources: u64,
+    pub users: u64,
+    pub tenants: u64,
+}
+
 /// Repository over `tenants`. Cheap to clone (wraps a pooled handle).
 #[derive(Clone)]
 pub struct TenantRepo {
@@ -155,6 +175,111 @@ impl TenantRepo {
         tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
+
+    /// Delete `id` **and every row it owns** in one transaction (BE4,
+    /// `docs/interfaces.md` §5.4.1, frozen 2026-10-27).
+    ///
+    /// Callers must have archived `audit_logs` first: this is the storage half
+    /// of the explicit cascade, and it does not write archives itself.
+    ///
+    /// Rows are removed in dependency order — child tables before the parent
+    /// `tenants` row — so the FK-backed tables (`users`, `datasources`,
+    /// `api_keys`, `external_mcp_targets`) never trip `23503`:
+    ///
+    /// `tool_usage_daily → role_grants → tool_policies → settings → audit_logs
+    /// → api_keys → external_mcp_targets → datasources → users → tenants`.
+    ///
+    /// Any failing statement aborts the transaction, so either every table is
+    /// cleared or nothing changes. The tenant row is locked (`FOR UPDATE`) for
+    /// the duration, which also blocks concurrent FK-checking inserts into its
+    /// child tables.
+    ///
+    /// Returns `None` (having deleted nothing) when `id` does not exist, so the
+    /// caller can surface a `404`; otherwise the per-table delete counts.
+    pub async fn delete_cascade(
+        &self,
+        id: &str,
+    ) -> Result<Option<TenantCascadeCounts>, PlatformError> {
+        let mut tx = self.pool.begin().await?;
+
+        // Lock + existence check in one statement: a missing tenant rolls back
+        // without touching a single table.
+        let existing: Option<String> =
+            sqlx::query_scalar("SELECT id FROM tenants WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if existing.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+
+        let tool_usage_daily = sqlx::query("DELETE FROM tool_usage_daily WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let role_grants = sqlx::query("DELETE FROM role_grants WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let tool_policies = sqlx::query("DELETE FROM tool_policies WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let settings = sqlx::query("DELETE FROM settings WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let audit_logs = sqlx::query("DELETE FROM audit_logs WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let api_keys = sqlx::query("DELETE FROM api_keys WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let external_mcp_targets =
+            sqlx::query("DELETE FROM external_mcp_targets WHERE tenant_id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+        let datasources = sqlx::query("DELETE FROM datasources WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let users = sqlx::query("DELETE FROM users WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let tenants = sqlx::query("DELETE FROM tenants WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+
+        tx.commit().await?;
+        Ok(Some(TenantCascadeCounts {
+            tool_usage_daily,
+            role_grants,
+            tool_policies,
+            settings,
+            audit_logs,
+            api_keys,
+            external_mcp_targets,
+            datasources,
+            users,
+            tenants,
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -166,5 +291,43 @@ mod tests {
         let new = NewTenant::new("acme", "Acme Corp");
         assert_eq!(new.id, "acme");
         assert_eq!(new.name, "Acme Corp");
+    }
+
+    /// The admin API serialises these counts verbatim (`data.deleted`), so the
+    /// field names are part of the frozen §5.4.1 shape (2026-10-27).
+    #[test]
+    fn cascade_counts_serialize_as_table_names() {
+        let counts = TenantCascadeCounts {
+            tool_usage_daily: 1,
+            role_grants: 2,
+            tool_policies: 3,
+            settings: 4,
+            audit_logs: 5,
+            api_keys: 6,
+            external_mcp_targets: 7,
+            datasources: 8,
+            users: 9,
+            tenants: 1,
+        };
+        let json = serde_json::to_value(&counts).expect("counts should serialize");
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "tool_usage_daily": 1,
+                "role_grants": 2,
+                "tool_policies": 3,
+                "settings": 4,
+                "audit_logs": 5,
+                "api_keys": 6,
+                "external_mcp_targets": 7,
+                "datasources": 8,
+                "users": 9,
+                "tenants": 1,
+            })
+        );
+        // Absent tables are explicit zeroes, never missing keys.
+        let empty = serde_json::to_value(TenantCascadeCounts::default()).unwrap();
+        assert_eq!(empty["audit_logs"], 0);
+        assert!(empty.get("tool_usage_daily").is_some());
     }
 }

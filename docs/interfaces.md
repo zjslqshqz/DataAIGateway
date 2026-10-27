@@ -119,7 +119,7 @@
 | POST | `/api/v1/tenants` | 创建租户，body `{id?, name}`；`id` 省略时服务端生成 UUID |
 | GET | `/api/v1/tenants/{id}` | 读取单个租户 |
 | PATCH | `/api/v1/tenants/{id}` | 修改名称，body `{name}` |
-| DELETE | `/api/v1/tenants/{id}` | 删除租户（**仅空租户**，见下） |
+| DELETE | `/api/v1/tenants/{id}` | 删除租户（默认**仅空租户**，见下；显式级联见 §5.4.1） |
 
 **数据形状**
 - 列表项 / 创建 / 读取 / 改名响应：`{ "id": "...", "name": "...", "created_at": "<RFC3339>" }`（直接序列化 `platform_storage::Tenant`）。
@@ -138,12 +138,83 @@
 - `{id}` 不存在 ⇒ **404**。
 - 删除 `default` 租户 ⇒ **409**。
 - 删除**仍有行**的租户 ⇒ **409**。判定覆盖：`users` / `datasources` / `api_keys` / `external_mcp_targets`（FK 表）**以及** `audit_logs` / `settings` / `tool_policies` / `role_grants` / `tool_usage_daily`（仅带 `tenant_id`、无 FK 的表），避免留孤儿行。
-- **DELETE 不级联**：不做级联删除。理由：上述前 4 张表是 `REFERENCES tenants(id)` 且**无** `ON DELETE CASCADE`，强删要么 `23503`、要么在无 FK 的表留孤儿；且静默删除租户的 `audit_logs` 与 B3 归档策略冲突。如需级联须另开契约。
+- **DELETE 默认不级联**：不传 `cascade` 时不做级联删除。理由：上述前 4 张表是 `REFERENCES tenants(id)` 且**无** `ON DELETE CASCADE`，强删要么 `23503`、要么在无 FK 的表留孤儿；且静默删除租户的 `audit_logs` 与 B3 归档策略冲突。显式级联通道见 §5.4.1（2026-10-27 另开契约，需 `cascade=true` + `confirm`）。
 - 「查空 + 删」在**单事务**内完成，防止并发插入绕过判定。
 
 **需实现方补齐（B4）** —— 已由本次实现完成
 - 存储层 `TenantRepo::{list_page, count, update_name, delete_if_empty}`。
 - `platform-admin`：`handlers/tenants.rs` + `router.rs` 注册 5 条路由并**同步加入 `ADMIN_ROUTES`**（配套用例 `tenant_management_routes_are_registered` 锁定）。
+
+### 5.4.1 租户显式级联删除（BE4，2026-10-27 冻结）
+
+> 在 §5.4「仅空租户可删」之上新增**显式**级联通道；不传 `cascade` 时行为完全不变。
+
+**端点**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| DELETE | `/api/v1/tenants/{id}?cascade=true&confirm=<id>` | 删除租户及其全部依赖行；**先**归档 `audit_logs` |
+
+**查询参数**
+- `cascade`：缺省 / `false` ⇒ 走 §5.4 原语义（仅空租户，非空 409）；`true` ⇒ 显式级联。
+- `confirm`：`cascade=true` 时**必填**，且必须与 `{id}` **逐字符完全一致**（大小写、空白都算不同），否则 **400**。
+
+**错误码**
+- `default` 租户 ⇒ **409**（两个通道一致；判定在 `confirm` 校验之前）。
+- `cascade=true` 且 `confirm` 缺失/不一致 ⇒ **400**。
+- `cascade=true` 且 `audit.archive_dir` 为空 ⇒ **409**，message 含 `archive_dir`，提示先配置归档目录。读取 `state.hot.current().audit.archive_dir`（**热配置**，无需重启生效）。
+- `{id}` 不存在 ⇒ **404**（在创建归档文件之前判定，不留空文件/目录）。
+- 归档写盘失败（目录不可建 / 不可写）⇒ **500**，且**不删除任何行**。
+- 删除事务中任一步失败 ⇒ 整体回滚，按数据库错误返回（500）。
+
+**归档（先归档、后删除）**
+- 该租户**全部** `audit_logs`（不受保留期限制）按 `id ASC` 分批（每批 500 行）写入**同一个** CSV，复用 `platform-storage::ArchiveWriter`，列序 = §17.2 冻结表头。
+- 文件位置：`<audit.archive_dir>/tenant-<sanitized id>/audit-archive-<utc>.csv`。每租户独立子目录，避免覆盖保留任务的 `audit-archive-*.csv`；`<sanitized id>` 中非 `[A-Za-z0-9_-]` 字符替换为 `_`（防路径穿越）。
+- 即使该租户没有审计行也会生成仅含表头的文件（`archive.rows = 0`），作为「没有行被丢弃」的证据。
+- 归档失败 ⇒ 整体取消，不进入删除。
+
+**删除顺序（单事务）**
+
+`tool_usage_daily → role_grants → tool_policies → settings → audit_logs → api_keys → external_mcp_targets → datasources → users → tenants`
+
+**响应 `data`**（仅 `cascade=true`；非级联仍为 `null`，与旧版一致）
+
+```json
+{
+  "tenant_id": "acme",
+  "archive": {
+    "path": "/var/lib/platform/audit-archive/tenant-acme/audit-archive-20261027T101500Z.csv",
+    "rows": 42
+  },
+  "deleted": {
+    "tool_usage_daily": 0,
+    "role_grants": 2,
+    "tool_policies": 3,
+    "settings": 1,
+    "audit_logs": 42,
+    "api_keys": 0,
+    "external_mcp_targets": 0,
+    "datasources": 1,
+    "users": 4,
+    "tenants": 1
+  }
+}
+```
+
+- `deleted` 每个表都出现（无行时为 `0`，不省略）；`archive.rows` 等于 `deleted.audit_logs`。
+- `tenants` 恒为 `1`（成功删除）。
+
+**运行时副作用**
+- 删除前取出该租户的 `datasources.id` 列表；事务提交后逐个 `DataSourceRegistry::remove`，只移除本租户的 handle（id 全局唯一）。
+- 审计留痕：`tracing::warn!` 记录 `tenant` / `caller`（JWT 的 user id，缺省 `-`）/ `archived_rows` / `archive` / `deleted` counts。**不新增表**。
+
+**授权**：不变 —— `tenant:manage` ∧ 调用者租户 == `default_tenant`（否则 403）。
+
+**并发语义**：事务内先对 `tenants` 行取 `FOR UPDATE`，加锁后 FK 表上的并发插入会等待并最终因父行消失而失败；`audit_logs` / `settings` 等无 FK 表在归档与删除之间若被并发写入，这些行会被删除但不在 CSV 中（与 §17 保留任务「归档窗口」同类语义，不额外加锁）。
+
+**需实现方补齐（BE4）** —— 已由本次实现完成
+- 存储层：`TenantRepo::delete_cascade`（返回 `TenantCascadeCounts`，未知租户返回 `None`）、`AuditRepo::fetch_all_for_tenant`（id 游标分批）。`delete_if_empty` 保留不变。
+- `platform-admin`：`handlers/tenants.rs::delete` 按 `cascade` 分支；路由不变（仍为 `DELETE /api/v1/tenants/{id}`）。
 
 ## 6. 运行端口
 

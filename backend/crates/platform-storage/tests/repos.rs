@@ -20,7 +20,8 @@ use platform_storage::{
     count_expired, count_expired_for_tenant, migrator, purge_once, purge_tenant_once, ApiKeyRepo,
     AuditQuery, AuditRepo, DataSourceFilter, DataSourceRecord, DataSourceRepo, ExternalTargetRepo,
     ExternalTransport, NewApiKey, NewAuditLog, NewExternalTarget, NewTenant, NewToolPolicy,
-    NewUser, RoleGrantRepo, SettingsRepo, TenantRepo, ToolPolicyRepo, UserRepo, CSV_HEADER,
+    NewUser, RoleGrantRepo, SettingsRepo, TenantCascadeCounts, TenantRepo, ToolPolicyRepo,
+    UserRepo, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -36,6 +37,110 @@ async fn setup() -> Option<PgPool> {
 fn uid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
+
+/// Row count of `table` for one tenant — only used by the cascade test, which
+/// has to scan all nine tenant-scoped tables.
+async fn count_in(pool: &PgPool, table: &str, tenant: &str) -> i64 {
+    let sql = format!("SELECT COUNT(*)::BIGINT FROM {table} WHERE tenant_id = $1");
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(tenant)
+        .fetch_one(pool)
+        .await
+        .expect("count rows")
+}
+
+/// One row in every tenant-scoped table, for the cascade test.
+async fn seed_tenant_rows(pool: &PgPool, tenant: &str) {
+    let ds_id = uid();
+    let tag = uid();
+    sqlx::query(
+        "INSERT INTO users (id, tenant_id, username, password_hash, role) \
+         VALUES ($1, $2, $3, 'hash', 'admin')",
+    )
+    .bind(uid())
+    .bind(tenant)
+    .bind(format!("u-{tag}"))
+    .execute(pool)
+    .await
+    .expect("seed user");
+    sqlx::query(
+        "INSERT INTO datasources (id, tenant_id, name, db_type, credential_ref, pool_config) \
+         VALUES ($1, $2, 'ds', 'postgres', '{}'::jsonb, '{}'::jsonb)",
+    )
+    .bind(&ds_id)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .expect("seed datasource");
+    sqlx::query(
+        "INSERT INTO audit_logs (tenant_id, tool_name, status) \
+         VALUES ($1, 'execute_query', 'ok')",
+    )
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .expect("seed audit");
+    sqlx::query("INSERT INTO settings (tenant_id, key, value) VALUES ($1, 'x', '90'::jsonb)")
+        .bind(tenant)
+        .execute(pool)
+        .await
+        .expect("seed settings");
+    sqlx::query(
+        "INSERT INTO tool_policies (tenant_id, datasource_id, tool_name) \
+         VALUES ($1, $2, 'execute_query')",
+    )
+    .bind(tenant)
+    .bind(&ds_id)
+    .execute(pool)
+    .await
+    .expect("seed tool policy");
+    sqlx::query(
+        "INSERT INTO role_grants (tenant_id, role, kind, target, allow) \
+         VALUES ($1, 'viewer', 'tool', 'execute_query', true)",
+    )
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .expect("seed role grant");
+    sqlx::query(
+        "INSERT INTO tool_usage_daily (tenant_id, datasource_id, tool_name, day, count) \
+         VALUES ($1, $2, 'execute_query', CURRENT_DATE, 1)",
+    )
+    .bind(tenant)
+    .bind(&ds_id)
+    .execute(pool)
+    .await
+    .expect("seed usage");
+    sqlx::query("INSERT INTO api_keys (id, tenant_id, name, key_hash) VALUES ($1, $2, 'k', $3)")
+        .bind(uid())
+        .bind(tenant)
+        .bind(format!("hash-{tag}"))
+        .execute(pool)
+        .await
+        .expect("seed api key");
+    sqlx::query(
+        "INSERT INTO external_mcp_targets (id, tenant_id, name, url, transport) \
+         VALUES ($1, $2, 't', 'http://example.test', 'http')",
+    )
+    .bind(uid())
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .expect("seed external target");
+}
+
+/// The tenant-scoped tables the cascade must clear, in delete order.
+const TENANT_TABLES: [&str; 9] = [
+    "tool_usage_daily",
+    "role_grants",
+    "tool_policies",
+    "settings",
+    "audit_logs",
+    "api_keys",
+    "external_mcp_targets",
+    "datasources",
+    "users",
+];
 
 #[tokio::test]
 async fn tenant_and_user_lifecycle() {
@@ -953,4 +1058,81 @@ async fn tenants_with_retention_override_lists_and_validates() {
         !tenants.iter().any(|t| t.contains('/')),
         "malformed keys are skipped, not parsed"
     );
+}
+
+/// BE4 (§5.4.1): the cascade clears every tenant-scoped table in one
+/// transaction, leaves other tenants alone, and reports per-table counts.
+/// `delete_if_empty` keeps its original "empty only" semantics.
+#[tokio::test]
+async fn tenant_cascade_delete_clears_children_and_spares_others() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let doomed = tenants
+        .create(NewTenant::new(uid(), "doomed"))
+        .await
+        .unwrap();
+    let other = tenants
+        .create(NewTenant::new(uid(), "bystander"))
+        .await
+        .unwrap();
+
+    seed_tenant_rows(&pool, &doomed.id).await;
+    seed_tenant_rows(&pool, &other.id).await;
+
+    let counts = tenants
+        .delete_cascade(&doomed.id)
+        .await
+        .expect("cascade should run")
+        .expect("tenant exists");
+    assert_eq!(
+        counts,
+        TenantCascadeCounts {
+            tool_usage_daily: 1,
+            role_grants: 1,
+            tool_policies: 1,
+            settings: 1,
+            audit_logs: 1,
+            api_keys: 1,
+            external_mcp_targets: 1,
+            datasources: 1,
+            users: 1,
+            tenants: 1,
+        }
+    );
+
+    for table in TENANT_TABLES {
+        assert_eq!(
+            count_in(&pool, table, &doomed.id).await,
+            0,
+            "{table} of the deleted tenant must be empty"
+        );
+        assert_eq!(
+            count_in(&pool, table, &other.id).await,
+            1,
+            "{table} of another tenant must survive"
+        );
+    }
+    assert!(tenants.get(&doomed.id).await.unwrap().is_none());
+    assert!(tenants.get(&other.id).await.unwrap().is_some());
+
+    // Unknown id: nothing deleted, `None` so the handler can answer 404.
+    assert!(tenants
+        .delete_cascade(&uid())
+        .await
+        .expect("unknown tenant should not error")
+        .is_none());
+
+    // The non-cascade channel still refuses a tenant that owns rows.
+    let err = tenants
+        .delete_if_empty(&other.id)
+        .await
+        .expect_err("occupied tenant must conflict");
+    assert!(matches!(err, PlatformError::Conflict(_)), "got {err:?}");
+
+    // Clean up the bystander through the cascade channel.
+    tenants
+        .delete_cascade(&other.id)
+        .await
+        .expect("cleanup cascade")
+        .expect("bystander exists");
 }
