@@ -1,7 +1,7 @@
 # DataAIGateway 开发计划 v3（拓展与优化方向）
 
 > 制定日期：2026-10-15 · 基线：`main @ 225f295`（已打 tag `v0.0.1`，单镜像多架构）
-> **状态更新：2026-10-26**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）**已并入 `main@c115130`**，逐条对账见 **§6**；M7 进行中。
+> **状态更新：2026-10-26**——M5（FE1/FE2/FE3 + CI1/CI2）与 M6（BE2/BE1/BE3 + 契约冻结）已并入 `main@c115130`；**M7（FE4 / FE1 排序 / CI3 / CI4 / 租户登录 e2e）已并入 `main@ab169eb`**，逐条对账见 **§6**；M8 未开始。
 > 前序计划：`docs/dev-plan-v2.md`（A–F 全部收口）、`docs/progress.md`（t1–t16 收官，16/16 done）
 > 选题来源：本轮「基于现有功能，讨论可拓展 / 可优化方向」小组选题（Agent Home 频道 `0d767bde`）——**后端工程 / 前端工程B / CI 工程 各 5 条**，主管逐条读码复核
 > 定位：**增量路线图**。只列「现有功能的上限 / 空白 / 易用性 / 可靠性 / 性能 / 安全」六个切面，不重复已交付叙事，不改动 v2 结论。
@@ -127,7 +127,7 @@
 
 - **M5（前端护栏 + CI 韧性，低风险快赢）**：FE1/FE2/FE3 + CI1/CI2。纯前端 + `.cnb.yml`，互不阻塞，先摘 P0。**状态：已交付（2026-10-17，`c115130`）**，FE1 的排序部分未做、转 M7。
 - **M6（多租户闭环）**：BE2 → BE1 →（BE3），前后端一体的「多租户真正可用」叙事；BE1 含前端登录页租户输入。**状态：已交付（2026-10-17，`c115130`）**，串行顺序按 BE2→BE1 执行。
-- **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。**状态：进行中（2026-10-26）**；另并入原 FE1 遗留的「服务端排序」。
+- **M7（质量与交付纵深）**：FE4 + CI3 + CI4（分包 / 安全门禁 / digest+覆盖率）。**状态：已交付（2026-10-26，`ab169eb`）**；另并入原 FE1 遗留的排序（当前页内）。
 - **M8（生命周期与运维，低优先）**：BE4 + BE5 + FE5 + CI5。**状态：未开始**。
 
 ---
@@ -170,10 +170,12 @@
 | **BE1** 多租户登录打通 | **已交付** | `8f8187a` | 登录 body 可选 `tenant`（缺省 `default`）、按 `(tenant, username)` 查、失败统一 401；`LoginRateLimiter` 10 次/60s/(IP,username) → 429；前端登录页加租户输入 |
 | **BE3** 审计保留按租户覆盖 / 清理 | **已交付** | `94dccd4` | settings 前缀键 `audit.retention_days.<tenant>`、`purge_tenant_once`、全局批排除覆盖租户、指标加 `tenant` label、CLI `--tenant`；**未新增迁移**；`repos.rs` +199 行 |
 | **M6 契约冻结** | **已交付** | `7b83abc` | `interfaces.md §4.1`（登录）/ §11.1（`tenant:manage`）/ §17.1–§17.5（按租户保留） |
-| **FE4 / CI3 / CI4**（M7） | 截至 `c115130` 未交付 | — | M7 批次在办（分包收口 / 供应链门禁 / digest + 覆盖率）；**交付后请更新本行** |
+| **FE4 / FE1 排序**（M7） | **已交付** | `55b678f` / `657efcd` | FE4 入口 1315.92→38.78 kB；FE1 sorter 接 7 页（当前页内，后端无 sort 参数） |
+| **CI3 / CI4**（M7） | **已交付** | `f7b8605` | security-ci 仅报告；5 镜像 `@sha256`；coverage-ci 只报趋势 |
+| **租户登录 e2e**（M7） | **已交付** | `ab169eb` | `14-tenant-login.spec.ts` 8 例；PR #45 e2e-ci 通过 |
 | **BE4 / BE5 / FE5 / CI5**（M8） | 截至 `c115130` 未交付 | — | 低优先，未排期 |
 
-**本批未验证项（须在合并前补跑）**：`cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace`（本沙箱无 cargo）、`pnpm verify`（无 `node_modules`）、CNB 流水线实跑（`e2e-ci` 的 CI1/CI2 改动只有在真实 PR 上才会被触发）。
+**验证状态（2026-10-26 收口）**：M7 五个 PR（#41–#45）的 `backend-ci` / `frontend-ci` / `e2e-ci` 均 success；`security-ci` 与 `image-build-ci` 仅在 #43 实跑通过（其余 PR 被 `ifModify` 跳过）；`coverage-ci` 只在 `backend/**` 变更时触发，M7 期间未实跑，尚未验证。
 
 ---
 
