@@ -31,7 +31,7 @@
       data-index="created_at"
       :sorter="byDate('created_at')"
     />
-    <a-table-column key="actions" :title="$t('common.actions')" :width="160">
+    <a-table-column key="actions" :title="$t('common.actions')" :width="240">
       <template #default="{ record }">
         <a @click="openRename(record)">{{ $t('common.edit') }}</a>
         <a-divider type="vertical" />
@@ -45,6 +45,16 @@
               {{ $t('common.delete') }}
             </a>
           </a-popconfirm>
+        </a-tooltip>
+        <a-divider type="vertical" />
+        <a-tooltip :title="deleteBlockReason(record)">
+          <a
+            data-testid="tenant-cascade"
+            :class="{ danger: canDelete(record), 'is-disabled': !canDelete(record) }"
+            @click="openCascade(record)"
+          >
+            {{ $t('tenants.cascadeDelete') }}
+          </a>
         </a-tooltip>
       </template>
     </a-table-column>
@@ -88,6 +98,29 @@
       </a-form-item>
     </a-form>
   </a-modal>
+
+  <a-modal
+    v-model:open="cascadeOpen"
+    :title="$t('tenants.cascadeTitle', { name: cascadeTarget?.name ?? '' })"
+    :confirm-loading="cascadeSaving"
+    :ok-text="$t('tenants.cascadeDelete')"
+    :cancel-text="$t('common.cancel')"
+    :ok-button-props="{ danger: true, disabled: !cascadeMatches }"
+    @ok="onCascade"
+  >
+    <a-alert
+      type="error"
+      show-icon
+      :message="$t('tenants.cascadeWarn')"
+      :description="$t('tenants.cascadeArchiveHint')"
+    />
+    <p class="cascade-tip">{{ $t('tenants.cascadeInputLabel', { id: cascadeTarget?.id ?? '' }) }}</p>
+    <a-input
+      v-model:value="cascadeInput"
+      :placeholder="$t('tenants.cascadeInputPlaceholder')"
+      data-testid="tenant-cascade-confirm"
+    />
+  </a-modal>
 </template>
 
 <script setup lang="ts">
@@ -119,6 +152,10 @@ const pageSize = ref(20)
 const total = ref(0)
 const createOpen = ref(false)
 const renameOpen = ref(false)
+const cascadeOpen = ref(false)
+const cascadeTarget = ref<Tenant | null>(null)
+const cascadeInput = ref('')
+const cascadeSaving = ref(false)
 const createFormRef = ref<FormInstance>()
 const renameFormRef = ref<FormInstance>()
 const createForm = reactive<{ id: string; name: string }>({ id: '', name: '' })
@@ -142,6 +179,9 @@ function canDelete(record: Tenant): boolean {
 function deleteBlockReason(record: Tenant): string {
   return isDefaultTenant(record) ? t('tenants.defaultLocked') : ''
 }
+
+/** 级联删除需逐字符输入租户 id 才能确认（§5.4.1 的 `confirm` 同规则）。 */
+const cascadeMatches = computed(() => !!cascadeTarget.value && cascadeInput.value === cascadeTarget.value.id)
 
 /** 服务端分页（`docs/interfaces.md` §2）：`total` 来自响应，控件接管翻页与页大小。 */
 const pagination = computed(() => ({
@@ -234,6 +274,34 @@ async function onRename() {
   }
 }
 
+function openCascade(record: Tenant) {
+  // default 租户两个删除入口都禁用（后端 409，这里直接拦掉避免无效请求）
+  if (!canDelete(record)) return
+  cascadeTarget.value = record
+  cascadeInput.value = ''
+  cascadeOpen.value = true
+}
+
+async function onCascade() {
+  const target = cascadeTarget.value
+  if (!target || !cascadeMatches.value) return
+  cascadeSaving.value = true
+  try {
+    const res = await tenantsApi.removeCascade(target.id)
+    message.success(t('tenants.cascadeDone', { rows: res.archive.rows, path: res.archive.path }), 8)
+    cascadeOpen.value = false
+    if (page.value > 1 && rows.value.length === 1) {
+      page.value -= 1
+    }
+    await load()
+  } catch {
+    // 400（confirm 不一致）/ 404 / 409（default、archive_dir 未配、仍有行）/ 500
+    // 均由响应拦截器提示；保留弹窗，用户修正配置或重试后可再提交
+  } finally {
+    cascadeSaving.value = false
+  }
+}
+
 async function onDelete(record: Tenant) {
   // 非空租户 / default 由后端 409 拒绝，提示由响应拦截器负责
   await tenantsApi.remove(record.id)
@@ -260,5 +328,9 @@ onMounted(load)
 .is-disabled {
   color: var(--app-text-tertiary);
   cursor: not-allowed;
+}
+
+.cascade-tip {
+  margin: 16px 0 8px;
 }
 </style>
