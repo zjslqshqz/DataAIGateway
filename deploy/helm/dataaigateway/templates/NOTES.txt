@@ -1,0 +1,34 @@
+DataAIGateway {{ .Chart.AppVersion }} 已部署到命名空间 {{ .Release.Namespace }}。
+
+1) 先准备 Secret（chart 默认引用现成的 dataaigateway-secrets）：
+
+   kubectl -n {{ .Release.Namespace }} create secret generic {{ .Values.secrets.existingSecret }} \
+     --from-literal=jwt-secret="$(openssl rand -base64 48)" \
+     --from-literal=master-key="$(openssl rand -base64 32)" \
+     --from-literal=database-url="postgres://user:pass@host:5432/platform"
+
+   首次部署想自动建管理员时再加 --from-literal=bootstrap-admin-password=...；
+   建完记得把它从 Secret 里移除。
+
+2) 迁移由 pre-install/pre-upgrade hook Job 完成（{{ .Release.Name }}-{{ include "dataaigateway.fullname" . }}-migrate），
+   服务进程带 PLATFORM_SKIP_MIGRATE=1 启动：schema 若落后会直接启动失败，
+   而不是带着旧表结构对外服务。查看迁移结果：
+
+   kubectl -n {{ .Release.Namespace }} logs job/{{ include "dataaigateway.fullname" . }}-migrate
+
+3) 访问入口：
+{{- if .Values.ingress.enabled }}
+   https://{{ .Values.ingress.host }}   （Ingress class: {{ .Values.ingress.className }}）
+{{- else }}
+   Ingress 未启用，用端口转发：
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "dataaigateway.fullname" . }} 8080:{{ .Values.service.port }}
+{{- end }}
+
+4) 副本数 / HPA：
+{{- if .Values.autoscaling.enabled }}
+   HPA 已启用（{{ .Values.autoscaling.minReplicas }}–{{ .Values.autoscaling.maxReplicas }} 副本，CPU {{ .Values.autoscaling.targetCPUUtilizationPercentage }}%）。
+   前提：审计归档卷是 {{ .Values.persistence.audit.accessMode }}；限流桶与进行中的查询是进程内存态，扩缩容会重置。
+{{- else }}
+   单副本（replicaCount={{ .Values.replicaCount }}），审计归档卷 {{ .Values.persistence.audit.accessMode }}。
+   要开 HPA，先把 persistence.audit.accessMode 换成 ReadWriteMany 再 --set autoscaling.enabled=true。
+{{- end }}

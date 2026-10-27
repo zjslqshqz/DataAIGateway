@@ -9,12 +9,17 @@
 #   kubectl apply -f configmap.yaml
 #   kubectl apply -f secret.example.yaml   # 仅演示；真实部署用 create secret 或 SealedSecret
 #   kubectl apply -f pvc.yaml              # 审计归档卷，必须先于 Deployment 就绪
+#   kubectl apply -f job-migrate.yaml      # 迁移（等待 complete 后再继续）
 #   kubectl apply -f deployment.yaml -f service.yaml
 #   kubectl apply -f networkpolicy.yaml -f ingress.yaml
 #
 # 说明：
-#   - replicas: 1 + Recreate：启动时会跑数据库迁移，避免新旧 Pod 同时迁移。
-#     也正因如此**暂不接 HPA**（多副本会并发迁移 + RWO 卷跨节点挂载），见 README。
+#   - 迁移已拆到独立 Job（job-migrate.yaml，CI5b-3）：本 Deployment 带
+#     PLATFORM_SKIP_MIGRATE=1，副本启动时**不再**迁移，只校验 schema 是否落后。
+#     因此多副本在原理上是安全的；但真正开 HPA 还要求审计归档卷可被多副本同时挂载
+#     （pvc.yaml 的 accessMode 需改成 ReadWriteMany），且后台循环会随副本各跑一份。
+#     推荐路径是用 Helm chart（deploy/helm/dataaigateway，autoscaling.enabled=true 会
+#     自动校验 accessMode）。手写清单保持 replicas: 1 + Recreate 作为最小可用形态。
 #   - 探针走容器内 3000 的 /api/v1/health（不经 nginx），更贴近后端真实可用性；
 #     镜像内 curl 已具备（Dockerfile.allinone 安装），故也可改用 exec 探针。
 #   - 安全：镜像本身非 root（USER platform，UID/GID 10001，见 CI5b-1a），这里再叠加
@@ -79,6 +84,11 @@ spec:
             # 配置路径与镜像 ENTRYPOINT 的默认值一致，显式写出便于排查。
             - name: PLATFORM_CONFIG
               value: /etc/platform/default.yaml
+            # CI5b-3：迁移由 job-migrate.yaml 前置完成；副本只校验 schema。
+            # 若手工把本 Deployment 单独 apply 而不跑 Job，新库会因「迁移未应用」
+            # 直接启动失败（这是有意的：宁可 CrashLoop 也不带着旧表结构对外服务）。
+            - name: PLATFORM_SKIP_MIGRATE
+              value: "1"
             # 地址类覆盖（docs/interfaces.md §7 白名单内）；DB 地址走 Secret。
             - name: PLATFORM_STATS_ADDR
               value: 0.0.0.0:15020

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}-config
+  labels:
+    {{- include "dataaigateway.labels" . | nindent 4 }}
+data:
+  # 内容即 config/default.yaml：platform-core 启动时展开其中的 ${...} 环境变量。
+  # 改完需 `helm upgrade`（模板注释里带 checksum 注解会自动滚动，见 deployment.yaml）。
+  default.yaml: |
+{{ .Values.config | indent 4 }}

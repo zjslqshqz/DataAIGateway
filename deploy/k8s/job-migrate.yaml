@@ -1,0 +1,77 @@
+# CI5b-3（2026-10-27）：迁移 Job —— 把「启动即迁移」从应用进程里拆出来。
+#
+# 为什么需要它：Deployment 一旦多副本（HPA），每个副本启动都会自己跑迁移 ——
+# sqlx 的 _sqlx_migrations 只能保证「同一版本不重复执行」，但两个副本同时首次
+# 迁移仍会争抢 DDL 锁甚至互相回滚。把迁移前置成一次性 Job，副本才敢水平扩。
+#
+# 与本文件的配套关系（务必成对使用）：
+#   job-migrate.yaml     → 跑 `platform-cli db migrate`（迁移 + 默认租户种子）
+#   deployment.yaml      → 注入 PLATFORM_SKIP_MIGRATE=1，副本不再迁移，
+#                          但启动时会校验 schema；落后就直接失败（不会带病对外服务）
+#
+# 用法（每次升级镜像前执行）：
+#   kubectl -n dataaigateway delete job app-migrate --ignore-not-found
+#   kubectl -n dataaigateway apply -f job-migrate.yaml
+#   kubectl -n dataaigateway wait --for=condition=complete job/app-migrate --timeout=600s
+#   kubectl -n dataaigateway set image deploy/app app=<registry>/<repo>/app:<tag>
+#
+# 说明：
+#   - 只需要 DATABASE_URL（Secret），不挂 ConfigMap / PVC —— 迁移不读平台配置。
+#   - 幂等：可以重复执行；ttlSecondsAfterFinished 让成功的 Job 1 小时后自动清理，
+#     失败则保留现场便于看日志。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: app-migrate
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: migrate
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dataaigateway
+        app.kubernetes.io/component: migrate
+      annotations:
+        prometheus.io/scrape: "false"
+    spec:
+      restartPolicy: Never
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: registry.example.com/dataaigateway/app:0.0.1  # 占位：与 deployment 同版本
+          imagePullPolicy: IfNotPresent
+          # 覆盖镜像 ENTRYPOINT（入口脚本会起 nginx + server），只跑迁移后退出。
+          command: ["/usr/local/bin/platform-cli"]
+          args: ["db", "migrate"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: dataaigateway-secrets
+                  key: database-url
+            - name: RUST_LOG
+              value: info
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

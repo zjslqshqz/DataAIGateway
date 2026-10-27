@@ -180,8 +180,9 @@ docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
 
 ## k8s / Prometheus 部署
 
-> 清单在 `deploy/k8s/`（Deployment / Service / PVC / NetworkPolicy / Ingress），抓取与告警在 `deploy/prometheus/`。**单副本**，不含 Helm / HPA / PostgreSQL（数据库请用托管实例或自建集群，通过 DSN 接入）。
-> CI5b-1a 起镜像以**非 root**（UID/GID 10001）运行，容器内 nginx 监听 **8080**；CI5b-2 起再叠加**只读根 + 审计归档 PVC + NetworkPolicy 白名单 + 单条 Ingress**。HPA / Helm 暂缓，原因见 §2.4。
+> 两条等价路径：**手写清单** `deploy/k8s/`（Deployment / Service / Job / PVC / NetworkPolicy / Ingress）与 **Helm chart** `deploy/helm/dataaigateway/`（CI5b-3 起，支持 HPA）。抓取与告警在 `deploy/prometheus/`。不含 PostgreSQL（数据库请用托管实例或自建集群，通过 DSN 接入）。
+> CI5b-1a 起镜像以**非 root**（UID/GID 10001）运行，容器内 nginx 监听 **8080**；CI5b-2 起再叠加**只读根 + 审计归档 PVC + NetworkPolicy 白名单 + 单条 Ingress**。
+> CI5b-3 起**迁移不再由应用启动时执行**：改由 `job-migrate.yaml`（或 chart 的 pre-install/pre-upgrade hook）跑 `platform-cli db migrate`，应用侧带 `PLATFORM_SKIP_MIGRATE=1`，这也是多副本 / HPA 的前提（见 §2.4）。
 
 ### 1. 准备镜像与密钥
 
@@ -209,6 +210,9 @@ kubectl apply -f deploy/k8s/namespace.yaml
 kubectl apply -f deploy/k8s/configmap.yaml
 # 密钥见 §1（命令行 create secret，值不落盘）；若改用 secret.example.yaml，先替换占位值再 apply
 kubectl apply -f deploy/k8s/pvc.yaml
+# 迁移（CI5b-3 起）：跑完再上应用；应用带 PLATFORM_SKIP_MIGRATE=1，只校验不迁移
+kubectl apply -f deploy/k8s/job-migrate.yaml
+kubectl -n dataaigateway wait --for=condition=complete job/app-migrate --timeout=600s
 kubectl apply -f deploy/k8s/deployment.yaml
 kubectl apply -f deploy/k8s/service.yaml
 kubectl apply -f deploy/k8s/networkpolicy.yaml
@@ -224,7 +228,7 @@ kubectl -n dataaigateway get pods,svc,pvc,ingress,networkpolicy
 - `configmap.yaml` 就是 `config/default.yaml`，挂在容器 `/etc/platform/default.yaml`；数据库地址与 JWT 密钥只从环境变量（Secret）注入，文件里只有 `${DATABASE_URL}` / `${PLATFORM_JWT_SECRET}` 占位。
 - `configmap.yaml` 的 `audit.archive_dir` 指向 PVC 挂载点 `/var/lib/dataaigateway/audit`——这是**租户级联删除**（`DELETE /api/v1/tenants/{id}?cascade=true`）的前置条件，为空时接口直接返回 409。
 - 改 ConfigMap 后需重启才生效：`kubectl -n dataaigateway rollout restart deploy/app`。
-- 单副本 + `strategy: Recreate`：后端启动时会跑数据库迁移，避免两个 Pod 同时迁移。
+- 单副本 + `strategy: Recreate`：手写清单仍是单副本形态。迁移已由 `job-migrate.yaml` 前置完成，应用以 `PLATFORM_SKIP_MIGRATE=1` 启动：**校验 schema，落后即启动失败**（不会带病对外服务）。重复 apply Job 前先 `kubectl delete job app-migrate --ignore-not-found`（Job 的 spec 基本不可变）。
 - 探针走容器内 `3000/api/v1/health`（不经 nginx），就绪 / 存活阈值保持简单。
 - 首次建管理员：把密码加进 Secret 的 `bootstrap-admin-password` 键（可选键，缺省跳过）。
 
@@ -277,19 +281,28 @@ kubectl -n dataaigateway create secret tls dataaigateway-tls \
 - 注解 proxy-buffering: off + proxy-read-timeout/send-timeout: 3600 是给 /mcp（SSE 长连接）用的：ingress-nginx 默认 60s 读超时会掐断长连接，与镜像内 nginx 的配置保持一致。
 - 只暴露 80/443 这条路；/metrics(15020) **不**经 Ingress，由 Prometheus 在集群内直连 Pod。
 
-#### 2.4 为什么暂缓 HPA 与 Helm
+#### 2.4 Helm chart 与 HPA（CI5b-3，2026-10-27）
 
-HPA（本批不做）：
+> 手写清单与 chart **二选一**（避免两套真相）；新部署建议直接用 chart。
 
-- **启动即迁移**：platform-server 启动时跑数据库迁移（当前靠 replicas: 1 + strategy: Recreate 保证同一时刻只有一个实例迁移）。HPA 扩到 2 个副本就会并发迁移，可能互相锁表 / 重复建表。
-- **RWO 卷**：审计归档 PVC 是 ReadWriteOnce，多副本被调度到不同节点时第二个 Pod 挂不上盘。
-- **Recreate 与弹性语义冲突**：Recreate 先杀旧 Pod 再起新 Pod，扩容阶段没有「先就绪再摘流」的滚动能力，HPA 的收益被抵消。
-- 真要上 HPA，前置改造：迁移拆成独立 Job（或 platform-cli migrate）+ 应用无状态化（归档改对象存储 / RWX）+ 改 RollingUpdate + 补 PDB。
+```bash
+helm upgrade --install dataaigateway deploy/helm/dataaigateway \
+  -n dataaigateway --create-namespace \
+  --set image.repository=<registry>/<repo>/app --set image.tag=<tag> \
+  --set ingress.host=app.example.com \
+  --set persistence.audit.storageClassName=<sc>
+```
 
-Helm（本批不做）：
+- 资源名与手写清单对齐（Deployment / Service / HPA 都是 `app`，ConfigMap `app-config`，PVC `app-audit`，迁移 Job `app-migrate`）；从手写清单迁移时想复用旧审计卷，传 `--set persistence.audit.existingClaim=dataaigateway-audit`。
+- 迁移 Job 是 `pre-install,pre-upgrade` hook：失败则整次发布中止；应用模板自动注入 `PLATFORM_SKIP_MIGRATE=1`，且配置/Secret 变更通过 checksum 注解自动滚动（手写清单要手动 `rollout restart`）。
+- `secrets.existingSecret` 默认指向 `dataaigateway-secrets`（与手写清单同一套）；`secrets.create=true` 只建议用于本地演示（值会进 Helm release 记录）。
 
-- 目前只有单环境、单副本，清单共 8 个文件；模板化的主要收益是多环境参数化，现在上 Chart 只会多一层间接。
-- 等确定需要多环境（dev/staging/prod）并固定 values 维度（镜像仓库 / 域名 / 存储类 / 资源规格 / 副本策略）后再引入，届时 **Helm Chart 与手写清单二选一**，避免两套真相。
+**开 HPA（`--set autoscaling.enabled=true`）的两个硬前提**：
+
+1. **审计归档卷必须 ReadWriteMany**：RWO 卷跨节点挂载会 Multi-Attach。chart 在 `autoscaling.enabled=true` + `accessMode=ReadWriteOnce` 时直接渲染失败（模板 `fail` 守卫），CI 里有对应反向用例。没有 RWX 存储类就保持单副本。
+2. **后台循环随副本各跑一份**：审计保留清理、数据源池对账每个副本都会跑。池对账幂等；审计清理按租户分段、删除幂等，但归档 CSV 可能重复导出。限流桶与进行中的查询是进程内存态，扩缩容会重置——这是「单进程内限流」的已知取舍（见 `docs/progress.md` §7）。
+
+`autoscaling.enabled=false`（默认）时 chart 与手写清单行为一致：`replicas: 1` + `strategy: Recreate`。
 
 ### 3. 访问与自检
 

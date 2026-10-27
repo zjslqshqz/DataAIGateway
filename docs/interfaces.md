@@ -272,6 +272,12 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
 未设置的环境变量不改变配置；覆盖后仍要跑一次 `validate()`。
 
+**启动行为开关（不改配置字段，2026-10-27 / CI5b-3 新增）**：
+
+| 环境变量 | 取值 | 说明 |
+|---|---|---|
+| `PLATFORM_SKIP_MIGRATE` | `1` / `true`（缺省关闭） | 跳过启动时的迁移与「默认租户」种子，改为由 `platform-cli db migrate`（Kubernetes 里是 Helm `pre-install/pre-upgrade` Job）前置完成 —— 这是多副本 / HPA 的前提。**跳过不等于信任**：启动时仍比对 `_sqlx_migrations`，有未应用的迁移就拒绝启动（宁可 CrashLoop，也不带着旧表结构对外服务）。`ensure_bootstrap_admin` 不受影响（幂等，未设环境变量时只有一次 SELECT）。 |
+
 ## 8. platform-datasource / platform-mcp-server 契约（v1，2026-10-14 冻结）
 
 > 由「根据开发文件进行开发」实现，gateway / admin / server 按此调用。**不要**在别的 crate 里重复实现。
