@@ -5,6 +5,8 @@
 #   - 数据库地址   → ${DATABASE_URL}，由 Secret 注入（DSN 通常带密码），**不写在本文件**。
 #     platform-core 的 expand_env 在缺变量时会 fail-fast，而不是静默回落。
 #   - stats.addr 绑 0.0.0.0:15020，否则 Prometheus 抓不到（默认配置是回环地址）。
+#   - audit.archive_dir 指向 PVC 挂载点（/var/lib/dataaigateway/audit）：租户级联删除要求它非空，
+#     否则 409；审计保留清理也先归档再删。该路径由 deployment.yaml 的 audit 卷提供。
 #
 # 改完须 `kubectl apply -f configmap.yaml` 并 `kubectl rollout restart deploy/app`，
 # 配置是启动时读取的（audit.* 等部分项支持热重载，但地址类不支持）。
@@ -52,7 +54,9 @@ data:
       enabled: true
       retention_days: 0           # 0 = 永久保留；>0 时删除更早的记录
       cleanup_interval_secs: 3600 # 定时清理周期（秒）；0 = 关闭清理任务
-      archive_dir: ""             # 非空 = 删除前导出 CSV 到该目录
+      # 非空 = 删除前导出 CSV 到该目录（BE4 租户级联删除的**前置条件**：为空则 DELETE 返回 409）。
+      # 指向 pvc.yaml 挂载的持久卷；只读根后这是容器内唯一可持久写入的位置。
+      archive_dir: "/var/lib/dataaigateway/audit"
 
     logging:
       level: "info"

@@ -1,4 +1,4 @@
-# CI5a: 单副本 app（单镜像：nginx + platform-server）。
+# CI5b-2: 单副本 app（单镜像：nginx + platform-server），生产化配置。
 #
 # 镜像为**占位**，发布前替换成实际 registry/name:tag：
 #   docker build -f deploy/Dockerfile.allinone -t <registry>/<repo>/app:<tag> .
@@ -8,15 +8,25 @@
 #   kubectl apply -f namespace.yaml
 #   kubectl apply -f configmap.yaml
 #   kubectl apply -f secret.example.yaml   # 仅演示；真实部署用 create secret 或 SealedSecret
+#   kubectl apply -f pvc.yaml              # 审计归档卷，必须先于 Deployment 就绪
 #   kubectl apply -f deployment.yaml -f service.yaml
+#   kubectl apply -f networkpolicy.yaml -f ingress.yaml
 #
 # 说明：
 #   - replicas: 1 + Recreate：启动时会跑数据库迁移，避免新旧 Pod 同时迁移。
+#     也正因如此**暂不接 HPA**（多副本会并发迁移 + RWO 卷跨节点挂载），见 README。
 #   - 探针走容器内 3000 的 /api/v1/health（不经 nginx），更贴近后端真实可用性；
 #     镜像内 curl 已具备（Dockerfile.allinone 安装），故也可改用 exec 探针。
-#   - CI5b-1a：镜像本身已非 root（Dockerfile.allinone 的 USER platform，UID/GID 10001），
-#     nginx 监听 8080 非特权端口、pid 与临时目录都在 /tmp，故这里显式声明 runAsNonRoot。
-#     readOnlyRootFilesystem 仍为 false：nginx 日志与 /tmp 需要可写，只读根留到 CI5b-2。
+#   - 安全：镜像本身非 root（USER platform，UID/GID 10001，见 CI5b-1a），这里再叠加
+#     runAsNonRoot + fsGroup + seccomp RuntimeDefault + 只读根。
+#   - 只读根（readOnlyRootFilesystem: true）下所有需要写的路径都落在卷上：
+#       /tmp                  → emptyDir（nginx pid / 全部 *_temp_path / 运行时临时文件）
+#       /var/log/nginx        → emptyDir（nginx access/error log）
+#       /var/cache/nginx      → emptyDir（预留：若将来某类缓存放回该目录）
+#       /var/lib/nginx        → emptyDir（发行版依赖的默认状态目录，防御性挂载）
+#       /var/lib/dataaigateway/audit → PVC（审计/级联删除的归档 CSV，需持久化）
+#     镜像内 /etc/platform 由 ConfigMap 只读挂载覆盖，无需可写。
+#   - 写请求仍走容器内 nginx → 127.0.0.1:3000/3001，不额外开端口。
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -44,7 +54,13 @@ spec:
         prometheus.io/port: "15020"
         prometheus.io/path: "/metrics"
     spec:
-      # 单实例共用一个 Secret/ConfigMap；不挂 PVC（审计归档目录默认留空）。
+      # Pod 级安全上下文：
+      #   fsGroup 让 PVC 与 emptyDir 对 platform(10001) 可写（只读根后唯一可写来源）；
+      #   seccomp 用运行时默认档（Docker/default 允许的 syscall 集），无需自定义 profile。
+      securityContext:
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       terminationGracePeriodSeconds: 30
       containers:
         - name: app
@@ -96,6 +112,18 @@ spec:
             - name: config
               mountPath: /etc/platform
               readOnly: true
+            # 审计 / 级联删除的归档目录（BE4 要求 audit.archive_dir 非空，见 configmap.yaml）。
+            - name: audit
+              mountPath: /var/lib/dataaigateway/audit
+            # 只读根下的可写路径：nginx 的 pid 与 *_temp_path 都在 /tmp（CI5b-1a）。
+            - name: tmp
+              mountPath: /tmp
+            - name: nginx-log
+              mountPath: /var/log/nginx
+            - name: nginx-cache
+              mountPath: /var/cache/nginx
+            - name: nginx-lib
+              mountPath: /var/lib/nginx
           readinessProbe:
             httpGet:
               path: /api/v1/health
@@ -125,7 +153,8 @@ spec:
             runAsUser: 10001
             runAsGroup: 10001
             allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: false
+            # CI5b-2：根文件系统只读，可写路径全部由下面的 emptyDir / PVC 提供。
+            readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
@@ -136,3 +165,16 @@ spec:
             items:
               - key: default.yaml
                 path: default.yaml
+        # 持久化：审计归档 CSV（保留清理 + 租户级联删除的存档证据）。
+        - name: audit
+          persistentVolumeClaim:
+            claimName: dataaigateway-audit
+        # 下列 emptyDir 均为「只读根下的可写出口」，随 Pod 生命周期创建/销毁。
+        - name: tmp
+          emptyDir: {}
+        - name: nginx-log
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-lib
+          emptyDir: {}

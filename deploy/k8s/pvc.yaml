@@ -1,0 +1,31 @@
+# CI5b-2: 审计归档卷（PVC）。
+#
+# 为什么需要这块盘：
+#   - 租户级联删除（DELETE /api/v1/tenants/{id}?cascade=true&confirm=<id>）要求
+#     audit.archive_dir 非空，否则直接 409；归档 CSV 写失败则整笔级联回滚（见 interfaces.md §5.4.1 / §17）。
+#   - 审计保留清理（retention_days > 0）同样先归档再删除，「写盘失败则不删该批」。
+#   - 容器已改为只读根（deployment.yaml 的 readOnlyRootFilesystem: true），
+#     归档目录必须由独立卷提供，不能落在容器可写层。
+#
+# 容量 / 访问模式：
+#   - 5Gi 起步（审计 CSV 是纯文本，量级远小于数据库；按 retention_days 与租户数估算后调整）。
+#   - ReadWriteOnce：Deployment 是 replicas:1 + strategy:Recreate，同一时刻只有一个 Pod 挂载，
+#     RWO 足够；也兼容绝大多数块存储驱动（云盘 / Ceph RBD / local-path）。
+#   - RWO 卷不能跨节点同时挂载，故**不要**在没有换存储方案前把 replicas 调大（见 README 的 HPA 暂缓说明）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dataaigateway-audit
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: app
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  # 不写 storageClassName 时使用集群默认 StorageClass（kubectl get sc 查看）。
+  # 集群没有默认 SC 时必须显式指定，否则 PVC 会一直 Pending：
+  # storageClassName: standard

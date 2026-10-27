@@ -180,8 +180,8 @@ docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
 
 ## k8s / Prometheus 部署
 
-> 最小清单在 `deploy/k8s/`，抓取与告警在 `deploy/prometheus/`。**单副本**，不含 Ingress / Helm / HPA / PostgreSQL（数据库请用托管实例或自建集群，通过 DSN 接入）。
-> CI5b-1a 起镜像以**非 root**（UID/GID 10001）运行：容器内 nginx 监听 **8080**（非特权端口），pid 与临时目录都在 `/tmp`。SBOM、Ingress/Helm/HPA、NetworkPolicy 仍留后续批次。
+> 清单在 `deploy/k8s/`（Deployment / Service / PVC / NetworkPolicy / Ingress），抓取与告警在 `deploy/prometheus/`。**单副本**，不含 Helm / HPA / PostgreSQL（数据库请用托管实例或自建集群，通过 DSN 接入）。
+> CI5b-1a 起镜像以**非 root**（UID/GID 10001）运行，容器内 nginx 监听 **8080**；CI5b-2 起再叠加**只读根 + 审计归档 PVC + NetworkPolicy 白名单 + 单条 Ingress**。HPA / Helm 暂缓，原因见 §2.4。
 
 ### 1. 准备镜像与密钥
 
@@ -202,30 +202,102 @@ kubectl -n dataaigateway create secret generic dataaigateway-secrets \
 
 ### 2. 应用清单
 
+按依赖顺序 apply（**PVC 必须先于 Deployment**，否则 Pod 会因卷未绑定卡在 Pending）：
+
 ```bash
 kubectl apply -f deploy/k8s/namespace.yaml
 kubectl apply -f deploy/k8s/configmap.yaml
+# 密钥见 §1（命令行 create secret，值不落盘）；若改用 secret.example.yaml，先替换占位值再 apply
+kubectl apply -f deploy/k8s/pvc.yaml
 kubectl apply -f deploy/k8s/deployment.yaml
 kubectl apply -f deploy/k8s/service.yaml
+kubectl apply -f deploy/k8s/networkpolicy.yaml
+kubectl apply -f deploy/k8s/ingress.yaml
 
 # 首次部署：把 deployment.yaml 里的 image 占位换成实际镜像
 kubectl -n dataaigateway set image deploy/app app=<registry>/<repo>/app:<tag>
 
 kubectl -n dataaigateway rollout status deploy/app
-kubectl -n dataaigateway get pods,svc
+kubectl -n dataaigateway get pods,svc,pvc,ingress,networkpolicy
 ```
 
 - `configmap.yaml` 就是 `config/default.yaml`，挂在容器 `/etc/platform/default.yaml`；数据库地址与 JWT 密钥只从环境变量（Secret）注入，文件里只有 `${DATABASE_URL}` / `${PLATFORM_JWT_SECRET}` 占位。
+- `configmap.yaml` 的 `audit.archive_dir` 指向 PVC 挂载点 `/var/lib/dataaigateway/audit`——这是**租户级联删除**（`DELETE /api/v1/tenants/{id}?cascade=true`）的前置条件，为空时接口直接返回 409。
 - 改 ConfigMap 后需重启才生效：`kubectl -n dataaigateway rollout restart deploy/app`。
 - 单副本 + `strategy: Recreate`：后端启动时会跑数据库迁移，避免两个 Pod 同时迁移。
 - 探针走容器内 `3000/api/v1/health`（不经 nginx），就绪 / 存活阈值保持简单。
-- securityContext：`runAsNonRoot: true` + `runAsUser/runAsGroup: 10001`（与镜像 `USER platform` 一致）+ `allowPrivilegeEscalation: false` + `capabilities.drop: [ALL]`；`readOnlyRootFilesystem` 仍为 `false`——nginx 日志与 `/tmp` 需可写，只读根留到 CI5b-2。
 - 首次建管理员：把密码加进 Secret 的 `bootstrap-admin-password` 键（可选键，缺省跳过）。
+
+#### 2.1 安全上下文与只读根
+
+容器级：`runAsNonRoot: true` + `runAsUser/runAsGroup: 10001`（与镜像 `USER platform` 一致）+ `allowPrivilegeEscalation: false` + `capabilities.drop: [ALL]` + **`readOnlyRootFilesystem: true`**。
+Pod 级：`fsGroup: 10001`（让卷对 10001 组可写）+ `seccompProfile.type: RuntimeDefault`。
+
+根文件系统只读后，所有需要写的位置都由卷提供（缺一个就会启动失败，排查时先看这里）：
+
+| 容器内路径 | 卷 | 用途 |
+|---|---|---|
+| `/var/lib/dataaigateway/audit` | PVC `dataaigateway-audit`（5Gi, RWO） | 审计归档 CSV：保留清理先归档再删；租户级联删除的前置条件 |
+| `/tmp` | emptyDir | nginx `pid` 与全部 `*_temp_path`（CI5b-1a 已从 /var 迁出）、运行时临时文件 |
+| `/var/log/nginx` | emptyDir | nginx access / error log |
+| `/var/cache/nginx` | emptyDir | 预留：将来某类缓存放回该目录 |
+| `/var/lib/nginx` | emptyDir | 发行版默认状态目录（防御性挂载） |
+
+- `/etc/platform` 由 ConfigMap **只读**挂载覆盖，无需可写。
+- 审计归档卷是 `ReadWriteOnce`：`replicas: 1` + `strategy: Recreate` 下同一时刻只有一个 Pod 挂载，RWO 足够；但**扩副本前必须先换存储方案**。
+- 归档目录持久化后记得纳入备份（PVC 快照或定期 `kubectl cp` 导出）。
+
+#### 2.2 NetworkPolicy（入站白名单）
+
+networkpolicy.yaml 选中 app Pod 后**默认拒绝全部入站**，只放两条：
+
+| 来源 | 端口 | 用途 |
+|---|---|---|
+| namespace ingress-nginx | 8080（容器 nginx） | 外部流量经 Ingress 进来 |
+| namespace monitoring | 15020 | Prometheus 抓 /metrics |
+
+- 匹配用的是 kubernetes.io/metadata.name 标签，**Kubernetes 1.21+ 会自动给每个 Namespace 打上**，无需手工加；集群更老或改过标签策略时才需要补。
+- ingress-nginx / monitoring 是**示例命名空间名**，请按集群实际改名并同步本文件。
+- 控制器是**直连 Pod IP**，所以规则针对容器端口 8080，不是 Service 的 80。
+- **出站不限制**：后端要连集群外 PostgreSQL、集群 DNS、Vault 等，锁 egress 需要同步维护 DB/DNS 白名单，误配会直接连不上库；出站收口留待后续单独评估。
+- **kubelet 探针**：多数 CNI 不把 kubelet→Pod 的健康检查计入 NetworkPolicy；若用 Cilium 等按策略执行的实现，探针会被拒 → Pod 反复重启。文件里留了注释掉的 ipBlock 规则（填节点/Pod 网段），命中时启用即可。
+
+#### 2.3 Ingress 与 TLS
+
+ingress.yaml 是**单条占位**入口：host dataaigateway.example.com → Service app:80 → 容器 nginx 8080。上线前必须替换三处：
+
+```bash
+# 1) 域名：改 spec.rules[0].host 与 spec.tls[0].hosts
+# 2) IngressClass：kubectl get ingressclass 后改 spec.ingressClassName
+# 3) TLS 证书：用 cert-manager，或手工创建 secret 后填 spec.tls[0].secretName
+kubectl -n dataaigateway create secret tls dataaigateway-tls \
+  --cert=fullchain.pem --key=privkey.pem
+```
+
+- 注解 proxy-buffering: off + proxy-read-timeout/send-timeout: 3600 是给 /mcp（SSE 长连接）用的：ingress-nginx 默认 60s 读超时会掐断长连接，与镜像内 nginx 的配置保持一致。
+- 只暴露 80/443 这条路；/metrics(15020) **不**经 Ingress，由 Prometheus 在集群内直连 Pod。
+
+#### 2.4 为什么暂缓 HPA 与 Helm
+
+HPA（本批不做）：
+
+- **启动即迁移**：platform-server 启动时跑数据库迁移（当前靠 replicas: 1 + strategy: Recreate 保证同一时刻只有一个实例迁移）。HPA 扩到 2 个副本就会并发迁移，可能互相锁表 / 重复建表。
+- **RWO 卷**：审计归档 PVC 是 ReadWriteOnce，多副本被调度到不同节点时第二个 Pod 挂不上盘。
+- **Recreate 与弹性语义冲突**：Recreate 先杀旧 Pod 再起新 Pod，扩容阶段没有「先就绪再摘流」的滚动能力，HPA 的收益被抵消。
+- 真要上 HPA，前置改造：迁移拆成独立 Job（或 platform-cli migrate）+ 应用无状态化（归档改对象存储 / RWX）+ 改 RollingUpdate + 补 PDB。
+
+Helm（本批不做）：
+
+- 目前只有单环境、单副本，清单共 8 个文件；模板化的主要收益是多环境参数化，现在上 Chart 只会多一层间接。
+- 等确定需要多环境（dev/staging/prod）并固定 values 维度（镜像仓库 / 域名 / 存储类 / 资源规格 / 副本策略）后再引入，届时 **Helm Chart 与手写清单二选一**，避免两套真相。
 
 ### 3. 访问与自检
 
 ```bash
-# 管理界面（SPA + /api + /mcp 都在 Service 的 80，转发到容器内 nginx 的 8080）
+# 走 Ingress（DNS 指向入口 LB，或本地 hosts 解析到 LB IP）
+curl -s https://dataaigateway.example.com/api/v1/health
+
+# 或本地临时转发：Service 端口 80 → 容器 nginx 8080
 kubectl -n dataaigateway port-forward svc/app 8080:80
 curl -s http://127.0.0.1:8080/api/v1/health
 
@@ -234,7 +306,7 @@ kubectl -n dataaigateway port-forward svc/app 15020:15020
 curl -s http://127.0.0.1:15020/metrics | head
 ```
 
-对外暴露需自行加 Ingress / LoadBalancer（本批不提供）。
+- 外部入口只有 Ingress 这一条；networkpolicy.yaml 生效后，集群内其它命名空间**不能**直连 Pod 的 8080/15020（这是预期行为，排查连通性时先看策略）。
 
 ### 4. Prometheus 抓取与告警
 
