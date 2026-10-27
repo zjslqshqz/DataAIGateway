@@ -74,18 +74,34 @@
 
 ---
 
-## 9. 并发与资源上限（2026-10-27 新增）
+## 9. 并发与资源上限（2026-10-27 修订：按 80% 预算动态派发）
 
-> 起因：M8 同时开 4 个组长 + 4 份全量 Docker 编译 + pnpm + PostgreSQL，16 核被抢满，系统和交互明显卡顿。资源不是不够，是并发没有上限。
+> 起因：M8 同时开 4 个组长 + 4 份全量 Docker 编译 + pnpm + PostgreSQL，16 核被抢满，系统和交互明显卡顿。结论不是「固定只能开 3 组」，而是**按当前资源占用动态派发，目标占用 80%、预留 20%**。
 
-- **写任务上限 3 个**：同一时刻最多 3 个组长/写任务并行；第 4 个起排队，等前一个交付或进入只读阶段。
-- **重型验证串行**：同一时刻最多 1 个 Docker 编译 / 镜像构建 / 真实 PG 集成验证；前端 `pnpm verify` 不与 cargo 并行。
-- **组长不跑重工具**：组长只做源码修改 + 静态检查（`git diff --check` / grep / YAML / shell / i18n key），**不运行 docker / cargo / pnpm / 镜像构建**；统一由集成 owner 串行验证。
-- **统一资源限额**：验证容器使用 `--cpus=8 --memory=12g`；cargo 如可配则 `CARGO_BUILD_JOBS=8`，不默认吃满 16 核。
-- **共享缓存**：复用 `m8-rust:1.94` 镜像与 `.cargo-cache`；不为每个组重复拉镜像、重复编译依赖。
-- **开工前检查**：`uptime` / `free -h`；load > 8 或 available < 8GiB 时暂停新任务，先清理容器/缓存。
-- **收工清理**：删除临时 PG/测试容器；保留 cargo/pnpm 缓存，但定期 `docker image prune`。
-- **工作区隔离**：每组独立 git worktree + 分支；禁改共享主检出（§3）。
+### 9.1 资源预算
+
+- 基准资源：**16 vCPU / 32 GiB**（以当前 CNB 沙箱为准）。
+- 目标上限：**80%** ⇒ 约 **12.8 vCPU / 25.6 GiB**；预留 20% 给 OS、Agent/UI、网络与突发。
+- 任务启动前先估算「权重」，累计不超过 80% 即放行；超过则排队，不等同于固定并发数。
+- 线上监控以 `uptime`（1m load）、`free -h`（available）、`docker stats` 为准；负载持续 > 12.8 或 available < 6.4 GiB 时暂停新重型任务。
+
+### 9.2 任务权重（用于调度，不是硬编码并发数）
+
+| 任务类型 | 示例 | CPU 权重 | 内存权重 | 并行建议 |
+|---|---|---:|---:|---|
+| 轻量 | 文档、静态 review、grep/链接检查、小范围前端改动 | 0.5–1 | 0.5–1 GiB | 可多组填充剩余额度 |
+| 中等 | 单 crate `cargo check/test`、单次 `pnpm verify`、YAML/shell 校验 | 2–4 | 4–6 GiB | 按剩余额度动态放行 |
+| 重型 | 全 workspace 编译、Docker 镜像构建、真实 PG 集成、全量 e2e | 8 | 12 GiB | 同时最多 1 个；与其它重型串行 |
+
+### 9.3 派发规则（动态）
+
+1. 调度前读取当前占用，计算 `已用 + 新任务权重 ≤ 12.8C / 25.6GiB`。
+2. 能放下就放行，**不设固定 3 组上限**；放不下就排队，先放轻量任务填谷。
+3. 重型任务（全量编译 / 镜像 / PG / e2e）单独占大头，启动前确认没有其它重型在跑；前端 `pnpm verify` 不与 cargo 并行。
+4. 运行中每 5–10 分钟复核一次；接近 80% 时降级：暂停新任务、缩小验证范围、清理临时容器。
+5. 组长只做源码 + 静态检查，**不运行 docker / cargo / pnpm / 镜像构建**；统一由集成 owner 串行验证。
+6. 共享缓存：复用 `m8-rust:1.94` 与 `.cargo-cache`；不重复拉镜像/编译依赖。
+7. 每组独立 git worktree + 分支，禁改共享主检出（§3）；收工删除临时 PG/测试容器，定期 `docker image prune`。
 
 ## 10. 统一验证流程（2026-10-27 新增）
 
@@ -105,7 +121,7 @@
 | 前端 | `pnpm verify`（format/lint/stylelint/type-check/build）+ 受影响 e2e |
 | CI | YAML 解析 + stage 顺序/清理检查 + PR backend-ci 实跑 |
 | Docker / deploy | `docker compose config` + 镜像构建 + 非 root 时 `nginx -t` / 启动冒烟 |
-| 文档 / 契约 | 引用路径存在、契约小节存在、消费者测试通过；纯文档 PR 跑常规 CI |
+| 文档 / 契约 | 引用路径存在、契约小节存在、消费者测试通过；纯文档 PR 跑 docs-ci（重作业按 §10.4 跳过） |
 
 ### 10.3 证据口径
 
@@ -113,11 +129,21 @@
 - 单测数、真实 PG 用例数、镜像构建耗时写进 PR；未跑项明确列「未验证」，不得用「应该没问题」代替。
 - 发现首跑失败，先修根因再重跑；PR body 记录「首跑失败 → 根因 → 修复 → 复跑绿」。
 
+### 10.4 文档-only PR 的 CI 策略（2026-10-27 新增）
+
+- **纯文档 PR**（仅 `docs/**`、`README.md`、`**/*.md`，且不改 `.cnb.yml` / 代码 / `deploy/**` / `config/**`）：
+  - `backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 由 `ifModify` 跳过；
+  - `docs-ci` 运行轻量检查（合并冲突标记 + 关键文档存在）。
+- **混合 PR**：只要触及 `backend/**`、`frontend/**`、`config/**`、`deploy/**`、`docker-compose*.yml`、`.cnb.yml` 任一，对应重作业恢复运行；不允许以「主要是文档」为由跳过。
+- **代价**：`docs/interfaces.md` 的契约变更不会触发代码测试，必须由 reviewer 检查消费者；若分支保护要求固定 check，保留 `docs-ci` 作为 required check。
+- **本地最低自查**：`git diff --check`、冲突标记、关键文档存在、相对链接指向仓库内文件。
+- **观察口径**：纯文档 PR 从「backend 4m + e2e 3m + frontend 1m」降为只跑 docs-ci（约秒级），节省的额度用于并行开发。
+
 ## 11. M9 复盘（2026-10-27）
 
 | 现象 | 根因 | 对策 |
 |---|---|---|
-| 4 组并行时系统卡顿 | 4 份全量 Docker 编译 + pnpm + PG 同时抢 16 核/IO | §9：3 组上限、重型验证串行、组长不跑 Docker |
+| 4 组并行时系统卡顿 | 4 份全量 Docker 编译 + pnpm + PG 同时抢 16 核/IO | §9：80% 预算 + 动态派发、重型串行、组长不跑 Docker |
 | 各组重复编译、target 互相污染 | 每分支各自 `cargo check`，共享 target 指纹/时序不一致 | 统一集成分支一次性编译；必要时 `touch` 源文件强制重建 |
 | `db-tests` 首跑「database system is shutting down」 | `pg_isready` 未带 `-h`，命中初始化临时 Unix socket | 强制 TCP `-h 127.0.0.1` + `psql` 60s 重试 |
 | 非 root 镜像首跑缺 `/var/cache/nginx` | Debian trixie 目录布局与旧假设不同 | `mkdir -p` 后再 `chown`；以镜像构建为准 |

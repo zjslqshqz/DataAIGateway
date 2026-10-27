@@ -8,6 +8,11 @@
 main:
   pull_request:
     - name: backend-ci
+      # 资源优化（2026-10-27）：纯文档 PR 不跑后端；代码/配置/流水线变化仍全跑。
+      ifModify:
+        - backend/**
+        - config/**
+        - .cnb.yml
       # testcontainers 需要 Docker-in-Docker
       services:
         - docker
@@ -196,6 +201,10 @@ main:
             -- --ignored
 
     - name: frontend-ci
+      # 资源优化（2026-10-27）：纯文档 PR 不跑前端。
+      ifModify:
+        - frontend/**
+        - .cnb.yml
       docker:
         image: node:20-alpine
         # ⚠️ 不要挂 /workspace/frontend/node_modules 卷：该卷会残留**别的平台**的原生
@@ -234,6 +243,29 @@ main:
           # 实测 3.6s（#29 热）；vite build 冷启取 5m
           timeout: 5m
           script: cd frontend && pnpm build
+
+    # ── 文档门禁（2026-10-27 新增）：纯文档 PR 跳过重作业后，至少保留一个轻量检查。
+    #    只做「冲突标记 + 关键文档存在」；不做 markdownlint（存量文档规则噪音太大）。
+    - name: docs-ci
+      ifModify:
+        - docs/**
+        - README.md
+        - "**/*.md"
+      docker:
+        image: debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+      stages:
+        - name: docs-sanity
+          timeout: 3m
+          script: |
+            set -eu
+            if grep -rnE '^(<<<<<<<|=======$|>>>>>>>)' docs README.md; then
+              echo "docs: merge conflict marker found" >&2
+              exit 1
+            fi
+            for f in docs/progress.md docs/dev-plan-v3.md docs/interfaces.md docs/team-collaboration.md; do
+              test -f "$f" || { echo "docs: missing $f" >&2; exit 1; }
+            done
+            echo "docs sanity OK"
 
     # ── CI3：供应链门禁（**先「仅报告」**：两个 stage 都 allowFailure + trivy --exit-code 0，
     #    只产报告、不拦合并；收紧阈值留给下一批，见 docs/dev-plan-v3.md CI3）。
@@ -381,6 +413,12 @@ main:
     # 说明：后端进程与 PG 需在同网络内可互达；默认 DinD 下经 localhost:5432 即可。
     # 若集群为远程 DOCKER_HOST(tcp://)，需把 database.url 改指到 daemon 主机（见 docs/local-dev.md §10.1）。
     - name: e2e-ci
+      # 资源优化（2026-10-27）：纯文档 PR 不跑端到端；代码/配置/流水线变化才跑。
+      ifModify:
+        - backend/**
+        - frontend/**
+        - config/**
+        - .cnb.yml
       services:
         - docker
       docker:
