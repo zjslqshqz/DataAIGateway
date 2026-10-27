@@ -80,6 +80,93 @@ main:
           # 实测 5.4s（#29 热节点）；冷节点重编 + 288 个用例，取 8m
           timeout: 8m
           script: cd backend && cargo test --workspace
+        # ── M8 DB 集成测试门禁（2026-10-27 新增）：
+        # M8 的 BE4 级联删除 / BE5 跨租户对账 / tenant_api / audit_sink /
+        # sql_precheck 等真实 PG 用例此前只在本地 Docker 跑过：上面的 `test` 在
+        # 没有 TEST_DATABASE_URL 时用例会**静默 skip**（setup() 拿不到 URL 即 early
+        # return），container-tests 又只覆盖 platform-datasource，于是 M8 的关键 DB
+        # 行为没有回归门禁。这里用 DinD 起一次性 PG，显式注入 URL 让它们真跑。
+        - name: db-tests
+          image: $BACKEND_CACHE_IMAGE
+          # 4 个测试二进制、用例串行；热节点复用 test stage 的 target。10m 与
+          # container-tests 对齐（冷节点要重编这 4 个测试二进制）。
+          timeout: 10m
+          script: |
+            set -eu
+            # 5432 与 container-tests 的 testcontainers PG 共用同一白名单端口，
+            # 故本 stage 必须保证退出时容器已删除，否则后续 stage 会
+            # "port is already allocated"。EXIT trap 兼作失败/提前退出的兜底。
+            cleanup() { docker rm -f db-tests-pg >/dev/null 2>&1 || true; }
+            trap cleanup EXIT
+            trap 'exit 1' INT TERM
+
+            # 上一轮重试可能留下同名容器（trap 未及执行时），先无条件清掉
+            docker rm -f db-tests-pg >/dev/null 2>&1 || true
+            docker run -d --name db-tests-pg \
+              -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform_test \
+              -p 5432:5432 postgres:16
+
+            # 等 TCP 就绪。⚠️ 必须带 -h 127.0.0.1 强制走 TCP：不带 -h 时 pg_isready
+            # 走容器内 Unix socket，而官方镜像初始化阶段会先起一个只监听 socket 的
+            # 临时实例 → pg_isready 提前成功，紧接着临时实例关闭、正式实例未起，
+            # 后续 psql 就撞上 "the database system is shutting down"（PR #52 首跑）。
+            # 本作业的访问路径也是 TCP（127.0.0.1:5432），探测方式与之一致。
+            ready=0
+            for i in $(seq 1 60); do
+              if docker exec db-tests-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform_test >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$ready" -ne 1 ]; then
+              echo "postgres 未在 60s 内就绪" >&2
+              docker logs --tail 50 db-tests-pg || true
+              exit 1
+            fi
+            # pg_isready 只证明连接被接受；再在 SQL 层确认库可用，同样重试（首次
+            # 建库/重启的尾部抖动不该判红），成功一次才继续。
+            sql_ready=0
+            for i in $(seq 1 60); do
+              if docker exec db-tests-pg psql -h 127.0.0.1 -p 5432 -U postgres -d platform_test \
+                -tAc 'select 1' >/dev/null 2>&1; then
+                sql_ready=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$sql_ready" -ne 1 ]; then
+              echo "postgres 已在监听但 SQL 层 60s 内不可用" >&2
+              docker exec db-tests-pg psql -h 127.0.0.1 -p 5432 -U postgres -d platform_test -tAc 'select 1' || true
+              docker logs --tail 50 db-tests-pg || true
+              exit 1
+            fi
+
+            # 用例自带 migrator()，对空库自动建表。分开跑：`cargo test -p a -p b
+            # --test x` 会把 --test 作用到所有包，缺该 target 的包直接报错。
+            # 同一 DB 被多组用例共享（含级联计数），故一律 --test-threads=1。
+            cd backend
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-storage --test repos -- --test-threads=1
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test tenant_api -- --test-threads=1
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test audit_sink -- --test-threads=1
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test sql_precheck_http -- --test-threads=1
+
+            # 防「假绿」：各用例的 setup() 在连不上库时会 early return，cargo 依旧
+            # 绿灯。真跑过的话 migrator() 已在 public schema 建表；查不到表即说明
+            # DB 实际不可达（例如端口/账号写错），必须判红。
+            tables=$(docker exec db-tests-pg psql -h 127.0.0.1 -p 5432 -U postgres -d platform_test -tAc \
+              "select count(*) from information_schema.tables where table_schema='public'")
+            if [ "${tables:-0}" -lt 1 ]; then
+              echo "platform_test 里没有任何表：DB 用例疑似被静默跳过" >&2
+              exit 1
+            fi
+
+            # 不等 EXIT：显式清理，确保 5432 在 container-tests 起来前就已释放
+            cleanup
         # C4：容器集成用例（testcontainers：PG / MySQL / Vault）。默认 `#[ignore]`，
         # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
         # 注：本沙箱（CNB 云开发）与 CNB Runner 均只放行白名单宿主端口，随机端口不可达，
