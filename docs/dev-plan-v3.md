@@ -192,7 +192,7 @@
 
 **M9 第一波验证（2026-10-27）**：PR #52–#54 全绿；`db-tests` 在 PR #52 实跑 109.5s（storage 20 / tenant_api 10 / audit_sink 1 / sql_precheck 3），首跑因 pg_isready 走 Unix socket 撞初始化已修为 TCP + psql 重试；#53 `pnpm verify` + e2e 通过；#54 image-build 4m44s 通过（首跑 `/var/cache/nginx` 缺失已修），`nginx -t` 以非 root + pid `/tmp` 通过。
 
-**M9 第二波验证（2026-10-27）**：PR #57–#59 全绿；FE1 `cargo fmt/clippy` + 真实 PG repos 22 / tenant_api 11 + `pnpm verify`；CI5b-2 8 个 YAML 解析 + 30 项跨文件断言，image-build 5m1s；promtool 本地 config/rules 通过（6 rules），CNB security-ci 实跑通过。未验证：真集群 Pod Ready / NetworkPolicy 探针影响 / kubectl dry-run；FE1 的 NULL 排序语义。
+**M9 第二波验证（2026-10-27）**：PR #57–#59 全绿；FE1 `cargo fmt/clippy` + 真实 PG repos 22 / tenant_api 11 + `pnpm verify`；CI5b-2 8 个 YAML 解析 + 30 项跨文件断言，image-build 5m1s；promtool 本地 config/rules 通过（6 rules），CNB security-ci 实跑通过。未验证：真集群运行时（Pod Ready / NetworkPolicy 探针影响），静态 schema 校验已于 2026-10-27 补上（kubeconform）。**FE1 的 NULL 排序语义已定稿（2026-10-27，见 §6）**：NULL 恒排最后。
 
 ---
 
