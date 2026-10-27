@@ -407,10 +407,16 @@ main:
     # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
     # frontend-ci 覆盖，避免每次 PR 都与 main 的两架构发布构建重复。
     - name: image-build-ci
+      # 触发精确化（2026-10-27）：只认 allinone 构建**真正读取**的输入。
+      # deploy/k8s、deploy/prometheus、deploy/ci/*、Dockerfile.dev、entrypoint.dev.sh
+      # 都不是本镜像的构建输入；原先的 `deploy/**` + `**/Dockerfile*` 会让这些改动
+      # 白跑一次 ~5min 的多阶段构建（k8s/prometheus 改动实测只该走 docs+nothing）。
+      # config/** 是新增项：Dockerfile 里 `COPY config/ /etc/platform/`，改配置本会改变镜像。
       ifModify:
-        - deploy/**
-        - "**/Dockerfile*"
-        - docker-compose*.yml
+        - deploy/Dockerfile.allinone
+        - deploy/entrypoint.sh
+        - deploy/nginx.allinone.conf
+        - config/**
         - .dockerignore
       services:
         - docker
