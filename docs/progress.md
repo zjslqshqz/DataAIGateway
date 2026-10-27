@@ -300,8 +300,8 @@ docker compose up -d          # 界面 http://<host>:8080
       - **FE1 服务端排序**：契约 §2.1，users/tenants/datasources/audit 四端点 + 四页面；稳定 id tie-breaker；PR #59。
       - **CI5b-2 k8s 生产化**：NetworkPolicy（ingress-nginx→8080、monitoring→15020）、审计 PVC、Ingress（SSE 超时注解）、只读根 + fsGroup/seccomp；PR #57。**HPA/Helm 暂缓**（启动即迁移，多副本会并发迁移）。
       - **promtool + 池重建告警**：security-ci 校验 Prometheus 配置；`DatasourcePoolReloadFailing`；PR #58。
+    - **BE5 真实 `reencrypt` 端到端**（服务 + CLI + 真实目标库）：**已交付**（2026-10-27）。新增 `platform-server/tests/reencrypt_reconcile.rs`：真 PG（元数据库 + 被治理目标库）+ 真 `platform-server`（新钥 v2）+ 真 `platform-cli credential reencrypt`，从 CLI 退出计时**实测 29.94s 自愈**（契约 ≤30s），并经管理 API `POST /api/v1/mcp/tools/{id}_list_tables/call` 真实查到目标表 `seeded_be5`。**实测发现并修复一个真 bug**：`CredentialCipher::from_env` 恒取 `DEFAULT_KEY_VERSION=1`，轮换到 v2 后运行实例永远按 v1 校验 → 自愈永不生效（服务日志 `credential not found: credential key version 2 is not available (have 1)`）；修复 = 新增可选 `PLATFORM_MASTER_KEY_VERSION`（缺省 1）声明进程持有的密钥代次，见 `interfaces.md §9.1`。同测试还覆盖反向用例（轮换前该源 `outcome=failed`、工具调用 404），避免恒真。
     - **后续待办**：
-      - **BE5 真实 `reencrypt` 端到端**（服务 + CLI + 真实目标库）。
       - **SBOM + 安全门禁收紧**：SBOM 产出；cargo audit / trivy 从仅报告到 HIGH/CRITICAL 阻断 + allowlist。
       - **Helm/HPA**：需先把启动迁移拆成独立 Job，避免多副本并发迁移。
       - **CI 触发优化**：`image-build-ci` 目前被 `deploy/**` 整体触发，k8s/prometheus 改动也会跑 5 分钟镜像构建；应精确到 Dockerfile/entrypoint/nginx/allinone 配置。
@@ -321,6 +321,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `PLATFORM_MASTER_KEY` | **数据源凭证加密主密钥，必填**：base64 编码的 32 字节（AES-256-GCM）。缺失 / base64 非法 / 解码后 ≠ 32B 时**拒绝启动**（`CredentialCipher::from_env`，见 `platform-server/src/main.rs`）。生成：`openssl rand -base64 32`。**一旦更换，已入库密文将无法解密**（轮换见 interfaces §9.5）。 |
 | `PLATFORM_MASTER_KEY_FILE` | 主密钥的备选**文件**来源（编排系统挂载 secret 文件）。**已支持**（A1，2026-10-15）：文件内容 `trim` 后按 base64 解码须恰好 32B；来源优先级 `KEY`（非空）→ `FILE`（见 interfaces §9.1）。 |
 | `PLATFORM_MASTER_KEY_OLD` / `PLATFORM_MASTER_KEY_OLD_FILE` | 轮换 CLI 的**旧钥**来源（仅 `credential reencrypt` 使用；服务运行不需要）。 |
+| `PLATFORM_MASTER_KEY_VERSION` | **密钥代次（可选，缺省 1）**：声明 `PLATFORM_MASTER_KEY(_FILE)` 对应的 `key_version`，写入新密文并参与解密校验（BE5，2026-10-27）。轮换到 v2 后运行实例必须设为 `2`，否则永远解不出 v2 密文（§9.5.1 自愈失效）。非正整数 ⇒ 启动失败。 |
 | `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |
 | `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |
 | `RUST_LOG` | 日志级别（如 `debug`） |
