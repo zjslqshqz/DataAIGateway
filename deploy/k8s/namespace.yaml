@@ -1,0 +1,9 @@
+# CI5a: 命名空间。
+# 所有清单默认落在该命名空间；用 `kubectl apply -f deploy/k8s/` 即可。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/part-of: dataaigateway

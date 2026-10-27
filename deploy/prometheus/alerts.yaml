@@ -1,0 +1,69 @@
+# CI5a: 基础告警规则。指标名均来自平台现有 exporter（platform-server/src/metrics.rs），
+# 未新增任何指标。
+#
+#   platform_datasource_health{datasource}            1/0，每 15s 刷新
+#   platform_mcp_requests_total{method,tool,outcome}  outcome ∈ ok / error / unauthorized
+#   platform_mcp_request_duration_seconds             histogram（MCP 工具调用耗时）
+#   platform_audit_purged_total{tenant}               审计清理删除行数
+#
+# 用法：把本文件与 prometheus.yml 放在同一目录，并在 prometheus.yml 的 rule_files 中引用。
+groups:
+  - name: dataaigateway
+    rules:
+      - alert: DataAIGatewayDown
+        expr: up{job="dataaigateway"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "DataAIGateway 指标端点不可达"
+          description: "{{ $labels.instance }} 已连续 5 分钟抓取失败；服务可能已崩溃或 stats.addr 未绑 0.0.0.0。"
+
+      - alert: DatasourceUnhealthy
+        expr: platform_datasource_health == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "数据源 {{ $labels.datasource }} 健康检查失败"
+          description: "platform_datasource_health=0 已持续 5 分钟，检查数据库/网络与凭证是否失效。"
+
+      - alert: McpErrorRateHigh
+        expr: |
+          sum(rate(platform_mcp_requests_total{outcome="error"}[5m]))
+            /
+          clamp_min(sum(rate(platform_mcp_requests_total[5m])), 0.001)
+            > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MCP 调用错误率超过 5%"
+          description: "近 5 分钟 error 占比 {{ $value | humanizePercentage }}，持续 10 分钟。查后端日志与目标数据源。"
+
+      - alert: McpP99LatencyHigh
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum by (le) (rate(platform_mcp_request_duration_seconds_bucket[5m]))
+          ) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MCP 工具调用 P99 延迟超过 5s"
+          description: "P99 = {{ $value }}s，持续 10 分钟；检查慢查询与数据源负载。"
+
+      - alert: AuditPurgeStalled
+        # 只在「曾经清理成功过」的实例上判断停滞：平台默认 retention_days=0（不清理），
+        # 计数器在首次删除前根本不存在，直接看 rate()==0 会永久误报。
+        expr: |
+          sum(increase(platform_audit_purged_total[24h])) == 0
+            and
+          sum(platform_audit_purged_total) > 0
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "审计清理任务 24h 无进展"
+          description: "此前有过清理记录，但近 24h 删除行数为 0；检查 audit.retention_days / cleanup_interval_secs 与归档目录是否写失败（写盘失败会跳过删除）。"

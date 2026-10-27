@@ -1,0 +1,59 @@
+# CI5a: 非敏感配置。内容即 config/default.yaml（镜像内默认路径 /etc/platform/default.yaml）。
+#
+# 唯一来源约定：
+#   - JWT 签名密钥 → ${PLATFORM_JWT_SECRET}，由 Secret 注入，**不写在本文件**。
+#   - 数据库地址   → ${DATABASE_URL}，由 Secret 注入（DSN 通常带密码），**不写在本文件**。
+#     platform-core 的 expand_env 在缺变量时会 fail-fast，而不是静默回落。
+#   - stats.addr 绑 0.0.0.0:15020，否则 Prometheus 抓不到（默认配置是回环地址）。
+#
+# 改完须 `kubectl apply -f configmap.yaml` 并 `kubectl rollout restart deploy/app`，
+# 配置是启动时读取的（audit.* 等部分项支持热重载，但地址类不支持）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dataaigateway-config
+  namespace: dataaigateway
+  labels:
+    app.kubernetes.io/name: dataaigateway
+data:
+  default.yaml: |
+    server:
+      addr: "0.0.0.0:3000"        # 管理 API（/api/v1/*）
+      request_timeout_secs: 30
+
+    stats:
+      addr: "0.0.0.0:15020"       # Prometheus 指标，容器外抓取必须绑 0.0.0.0
+
+    database:
+      url: "${DATABASE_URL}"       # 仅经环境变量注入（Secret），禁止明文
+      max_connections: 10
+      acquire_timeout_secs: 5
+
+    auth:
+      jwt_secret: "${PLATFORM_JWT_SECRET}"   # 仅允许环境变量注入，禁止明文
+      jwt_ttl_secs: 3600
+      oauth2:
+        enabled: false
+        issuer: ""
+        audience: ""
+
+    mcp:
+      http_addr: "0.0.0.0:3001"   # MCP Streamable HTTP 独立监听
+      max_result_rows: 1000
+      max_result_bytes: 5242880   # 5MB
+      query_timeout_secs: 15
+      allow_inline_credentials: false  # 生产环境必须 false
+
+    rate_limit:
+      global_qps: 100
+      per_datasource_qps: 20
+
+    audit:
+      enabled: true
+      retention_days: 0           # 0 = 永久保留；>0 时删除更早的记录
+      cleanup_interval_secs: 3600 # 定时清理周期（秒）；0 = 关闭清理任务
+      archive_dir: ""             # 非空 = 删除前导出 CSV 到该目录
+
+    logging:
+      level: "info"
+      format: "json"

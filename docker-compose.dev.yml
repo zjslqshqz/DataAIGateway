@@ -6,6 +6,18 @@
 services:
   backend:
     build: ./backend
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"          # 本地 dev 后端放宽一些，避免调试时被限死
+          memory: 1G
     ports:
       - "3000:3000"               # 管理 API（/api/v1/*）
       - "3001:3001"               # MCP Streamable HTTP（/mcp）
@@ -38,6 +50,18 @@ services:
 
   frontend:
     build: ./frontend
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
     ports:
       - "8080:80"
     depends_on:
@@ -46,6 +70,18 @@ services:
 
   db:
     image: postgres:16
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
     environment:
       - POSTGRES_PASSWORD=postgres
       - POSTGRES_DB=platform
