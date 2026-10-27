@@ -221,6 +221,7 @@
 - `3000` 管理 API（`/api/v1/*`，platform-admin 挂载）
 - `3001` MCP Streamable HTTP（rust-mcp-sdk 内置服务器）
 - `127.0.0.1:15020` Prometheus `/metrics`，指标前缀 `platform_`
+- `8080` 容器内 nginx（单镜像部署）：SPA + `/api`、`/mcp` 反向代理。**2026-10-27（CI5b-1a）起**镜像以非 root（UID/GID 10001）运行，故由 `80` 改为非特权端口 `8080`；宿主/compose 仍映射 `8080`，k8s Service 仍为 `app:80` → `targetPort: 8080`。进程自身的监听端口（3000 / 3001 / 15020）不变。
 
 ## 6.1 MCP 协议版本限制（2026-10-15 订正，重要）
 

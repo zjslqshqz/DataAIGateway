@@ -181,7 +181,7 @@ docker run --rm -p 5173:5173 -p 3000:3000 -p 3001:3001 \
 ## k8s / Prometheus 部署
 
 > 最小清单在 `deploy/k8s/`，抓取与告警在 `deploy/prometheus/`。**单副本**，不含 Ingress / Helm / HPA / PostgreSQL（数据库请用托管实例或自建集群，通过 DSN 接入）。
-> 镜像当前仍以 root 运行，因此本批只做了最小 securityContext 硬化（见下）；**非 root 镜像与 SBOM 留到下一批（CI5b）**。
+> CI5b-1a 起镜像以**非 root**（UID/GID 10001）运行：容器内 nginx 监听 **8080**（非特权端口），pid 与临时目录都在 `/tmp`。SBOM、Ingress/Helm/HPA、NetworkPolicy 仍留后续批次。
 
 ### 1. 准备镜像与密钥
 
@@ -219,13 +219,13 @@ kubectl -n dataaigateway get pods,svc
 - 改 ConfigMap 后需重启才生效：`kubectl -n dataaigateway rollout restart deploy/app`。
 - 单副本 + `strategy: Recreate`：后端启动时会跑数据库迁移，避免两个 Pod 同时迁移。
 - 探针走容器内 `3000/api/v1/health`（不经 nginx），就绪 / 存活阈值保持简单。
-- securityContext 只做最小硬化：`allowPrivilegeEscalation: false` + `capabilities.drop: [ALL]` + `readOnlyRootFilesystem: false`；**不设** `runAsNonRoot`——镜像内 nginx 需绑定 80 并写缓存目录，非 root 会起不来。
+- securityContext：`runAsNonRoot: true` + `runAsUser/runAsGroup: 10001`（与镜像 `USER platform` 一致）+ `allowPrivilegeEscalation: false` + `capabilities.drop: [ALL]`；`readOnlyRootFilesystem` 仍为 `false`——nginx 日志与 `/tmp` 需可写，只读根留到 CI5b-2。
 - 首次建管理员：把密码加进 Secret 的 `bootstrap-admin-password` 键（可选键，缺省跳过）。
 
 ### 3. 访问与自检
 
 ```bash
-# 管理界面（SPA + /api + /mcp 都在 80）
+# 管理界面（SPA + /api + /mcp 都在 Service 的 80，转发到容器内 nginx 的 8080）
 kubectl -n dataaigateway port-forward svc/app 8080:80
 curl -s http://127.0.0.1:8080/api/v1/health
 
@@ -270,13 +270,13 @@ docker run --rm -p 9090:9090 \
 - `logging` 轮转（`json-file`，10MB × 3）；
 - `deploy.resources.limits`（非 swarm 模式下 compose 也会应用）。
 
-端口与环境变量语义未变，`docker compose config` 可静态校验。
+端口只有一处变化：`docker-compose.yml` 的 `app` 从 `8080:80` 改为 `8080:8080`（镜像非 root，容器内 nginx 监听 8080）；宿主机端口不变，环境变量语义未变，`docker compose config` 可静态校验。`docker-compose.dev.yml` 的 `frontend` 是**另一个**独立 nginx 镜像（`frontend/nginx.conf`），仍是 `8080:80`，不受影响。
 
 ## 构建制品镜像
 
 ```bash
 docker build -f deploy/Dockerfile.allinone -t dataaigateway/app:latest .
-docker run --rm -p 8080:80 \
+docker run --rm -p 8080:8080 \
   -e DATABASE_URL='postgres://postgres:postgres@host.docker.internal:5432/platform' \
   -e PLATFORM_JWT_SECRET='<secret>' \
   -e PLATFORM_MASTER_KEY="$(openssl rand -base64 32)" \
@@ -299,7 +299,7 @@ docker run --rm -p 8080:80 \
 
 | 端口 | 用途 |
 |---|---|
-| 80 | 容器内 nginx：SPA + `/api`、`/mcp` 反向代理（部署时映射为 8080） |
+| 8080 | 容器内 nginx：SPA + `/api`、`/mcp` 反向代理（非 root 运行，宿主机同样映射 8080） |
 | 3000 | 管理 API `/api/v1/*` |
 | 3001 | MCP Streamable HTTP `/mcp` |
 | 15020 | Prometheus 指标 `/metrics`（默认仅回环） |

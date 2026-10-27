@@ -9,7 +9,10 @@ platform-server -f "${CONFIG}" &
 BACKEND_PID=$!
 
 echo "[entrypoint] starting nginx"
-nginx -g 'daemon off;' &
+# 非 root 运行：nginx 的 pid 与临时目录都落在 /tmp（见 nginx.allinone.conf）。
+# pid 是 main context 指令，只能通过 -g 传入（Dockerfile 已从发行版 nginx.conf 删除 pid）。
+mkdir -p /tmp/nginx
+nginx -g 'daemon off; pid /tmp/nginx.pid;' &
 NGINX_PID=$!
 
 shutdown() {
