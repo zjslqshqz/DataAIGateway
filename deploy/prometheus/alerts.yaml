@@ -2,6 +2,9 @@
 # 未新增任何指标。
 #
 #   platform_datasource_health{datasource}            1/0，每 15s 刷新
+#   platform_datasource_pool_reload_total{datasource,outcome}  30s reconcile 重建/移除连接池，
+#                                                  outcome ∈ reloaded / failed / removed
+#   platform_datasource_key_version{datasource}       凭证的 master key 版本（0=未加密，-1=池已移除）
 #   platform_mcp_requests_total{method,tool,outcome}  outcome ∈ ok / error / unauthorized
 #   platform_mcp_request_duration_seconds             histogram（MCP 工具调用耗时）
 #   platform_audit_purged_total{tenant}               审计清理删除行数
@@ -67,3 +70,22 @@ groups:
         annotations:
           summary: "审计清理任务 24h 无进展"
           description: "此前有过清理记录，但近 24h 删除行数为 0；检查 audit.retention_days / cleanup_interval_secs 与归档目录是否写失败（写盘失败会跳过删除）。"
+
+      - alert: DatasourcePoolReloadFailing
+        # 30s reconcile 循环重建/移除数据源连接池，outcome ∈ reloaded|failed|removed
+        # （见 platform-server/src/reconcile.rs::pool_reload_metric）。这里只看 failed：
+        # 凭证轮换或连接参数变更后重建失败时，**旧池通常还在服务**，但可能仍持有
+        # 旧凭证/旧地址——旧密钥一失效，业务查询会在没有明显报错的情况下开始失败，
+        # 所以必须人工介入（查 master key 版本、凭证解密与目标库连通性）。
+        #
+        # 语义说明：计数器只在事件发生时 +1，不会回落；increase(...[10m]) > 0 配合
+        # for: 10m，等价于「近 10 分钟持续有失败」才告警（reconcile 每 30s 重试，
+        # 卡住的失败会在窗口内反复累加）。单次瞬时失败由下一轮 reconcile 自愈，
+        # 刻意不报，避免凭证轮换期间的偶发抖动刷屏。
+        expr: sum by (datasource) (increase(platform_datasource_pool_reload_total{outcome="failed"}[10m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "数据源 {{ $labels.datasource }} 连接池重建失败"
+          description: "近 10 分钟持续出现 outcome=failed 的重建，通常发生在密钥轮换或连接参数变更之后。旧池可能仍在用旧凭证；检查 platform_datasource_key_version 是否落后于当前 master key 版本、凭证能否解密，以及目标库是否可达。"
