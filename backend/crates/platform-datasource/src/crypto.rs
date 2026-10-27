@@ -30,6 +30,17 @@ pub const MASTER_KEY_ENV: &str = "PLATFORM_MASTER_KEY";
 /// (`§9.1`). Consulted only when [`MASTER_KEY_ENV`] is unset or empty.
 pub const MASTER_KEY_FILE_ENV: &str = "PLATFORM_MASTER_KEY_FILE";
 
+/// Optional environment variable carrying the **generation** of the configured
+/// master key (§9.5.1).
+///
+/// The version is written into every new ciphertext and checked when
+/// decrypting (see [`CredentialCipher::decrypt`]), so a process that rotated its
+/// key must say which generation it now holds. Without this a running server
+/// would keep claiming [`DEFAULT_KEY_VERSION`] and reject every rotated
+/// credential — the 30s self-heal of §9.5.1 could never take effect. Unset or
+/// blank keeps the historical version 1.
+pub const MASTER_KEY_VERSION_ENV: &str = "PLATFORM_MASTER_KEY_VERSION";
+
 /// Required master-key length in bytes (AES-256).
 pub const MASTER_KEY_LEN: usize = 32;
 
@@ -44,6 +55,24 @@ pub struct MasterKey([u8; MASTER_KEY_LEN]);
 /// absent (so an empty `PLATFORM_MASTER_KEY` still falls through to the file).
 fn non_empty_env(var: &str) -> Option<String> {
     std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+}
+
+/// Read [`MASTER_KEY_VERSION_ENV`]; unset or blank means [`DEFAULT_KEY_VERSION`].
+fn key_version_from_env() -> Result<u32, PlatformError> {
+    let Some(raw) = non_empty_env(MASTER_KEY_VERSION_ENV) else {
+        return Ok(DEFAULT_KEY_VERSION);
+    };
+    let version = raw.trim().parse::<u32>().map_err(|e| {
+        PlatformError::Config(format!(
+            "{MASTER_KEY_VERSION_ENV} must be a positive integer (got {raw:?}): {e}"
+        ))
+    })?;
+    if version == 0 {
+        return Err(PlatformError::Config(format!(
+            "{MASTER_KEY_VERSION_ENV} must be greater than 0"
+        )));
+    }
+    Ok(version)
 }
 
 impl MasterKey {
@@ -141,9 +170,13 @@ impl CredentialCipher {
         Self { key, key_version }
     }
 
-    /// Build from `PLATFORM_MASTER_KEY`; fails fast when it is missing/invalid.
+    /// Build from `PLATFORM_MASTER_KEY` and the optional
+    /// `PLATFORM_MASTER_KEY_VERSION` stamp; fails fast when either is invalid.
     pub fn from_env() -> Result<Self, PlatformError> {
-        Ok(Self::new(MasterKey::from_env()?))
+        Ok(Self::with_version(
+            MasterKey::from_env()?,
+            key_version_from_env()?,
+        ))
     }
 
     pub fn key_version(&self) -> u32 {
@@ -286,6 +319,29 @@ mod tests {
 
     fn cipher() -> CredentialCipher {
         CredentialCipher::new(MasterKey::from_base64(&key_b64(7)).unwrap())
+    }
+
+    /// §9.5.1: the process must be able to state which generation its key is,
+    /// otherwise a rotated ciphertext can never be decrypted by a live server.
+    #[test]
+    fn key_version_env_stamps_the_cipher() {
+        std::env::remove_var(MASTER_KEY_VERSION_ENV);
+        assert_eq!(key_version_from_env().unwrap(), DEFAULT_KEY_VERSION);
+
+        std::env::set_var(MASTER_KEY_VERSION_ENV, "3");
+        assert_eq!(key_version_from_env().unwrap(), 3);
+
+        std::env::set_var(MASTER_KEY_VERSION_ENV, "0");
+        assert!(key_version_from_env().is_err());
+
+        std::env::set_var(MASTER_KEY_VERSION_ENV, "not-a-number");
+        assert!(key_version_from_env().is_err());
+
+        // Blank behaves like unset, so an empty compose variable stays safe.
+        std::env::set_var(MASTER_KEY_VERSION_ENV, "  ");
+        assert_eq!(key_version_from_env().unwrap(), DEFAULT_KEY_VERSION);
+
+        std::env::remove_var(MASTER_KEY_VERSION_ENV);
     }
 
     #[test]

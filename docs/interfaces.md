@@ -376,6 +376,7 @@ impl DatabaseTools {
 - **主密钥来源（优先级）**：`PLATFORM_MASTER_KEY`（环境变量，**非空**时优先）→ `PLATFORM_MASTER_KEY_FILE`（文件**路径**，内容 `trim` 后按 base64 解码）。两者均为 **base64 编码的 32 字节**，**至少须提供其一**。
 - 二者皆空 / base64 非法 / 解码后长度 ≠ 32B / FILE 不可读 ⇒ **启动失败（fail-fast）**，错误信息需含变量名与期望格式。
 - **不自动生成、不降级为明文、不写入仓库。**
+- **密钥代次（可选，2026-10-27 补）**：`PLATFORM_MASTER_KEY_VERSION`（正整数，缺省 `1`）声明 `PLATFORM_MASTER_KEY(_FILE)` 对应的密文版本：写入新密文时打标，解密时校验。非正整数 ⇒ 启动失败。用途：轮换到 vN 后，运行实例须声明 N，否则仍以 v1 校验、永远解不出新密文，§9.5.1 的「≤30s 生效」无法成立（BE5 真实轮换 E2E 实测发现，见 `platform-server/tests/reencrypt_reconcile.rs`）。
 
 ### 9.2 `CredentialRef` 新增变体
 ```json
