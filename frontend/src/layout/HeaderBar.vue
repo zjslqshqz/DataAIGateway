@@ -20,9 +20,15 @@
           </template>
         </a-button>
       </a-tooltip>
-      <a-select :value="appStore.locale" size="small" style="width: 96px" @change="onLocaleChange">
-        <a-select-option value="zh-CN">中文</a-select-option>
-        <a-select-option value="en-US">English</a-select-option>
+      <a-select
+        :value="appStore.locale"
+        size="small"
+        style="width: 96px"
+        :aria-label="$t('common.language')"
+        @change="onLocaleChange"
+      >
+        <a-select-option value="zh-CN">{{ $t('common.languageZh') }}</a-select-option>
+        <a-select-option value="en-US">{{ $t('common.languageEn') }}</a-select-option>
       </a-select>
       <a-dropdown>
         <span class="user">

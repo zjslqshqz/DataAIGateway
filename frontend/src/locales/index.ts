@@ -2,7 +2,7 @@ import { createI18n } from 'vue-i18n'
 import zhCN from './zh-CN'
 import enUS from './en-US'
 
-// FE-12 将按模块补全 messages 与语言持久化
+// 语言偏好与 stores/app 共用 `app.locale`；store 负责持久化与运行时切换。
 const saved = localStorage.getItem('app.locale')
 const initialLocale = saved === 'en-US' ? 'en-US' : 'zh-CN'
 

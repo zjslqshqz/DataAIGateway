@@ -37,7 +37,7 @@
           :disabled="isLastAdmin(record)"
           @change="(value: unknown) => onRoleChange(record, value as Role)"
         >
-          <a-select-option v-for="r in ROLES" :key="r" :value="r">{{ r }}</a-select-option>
+          <a-select-option v-for="r in ROLES" :key="r" :value="r">{{ roleLabel(r) }}</a-select-option>
         </a-select>
       </template>
     </a-table-column>
@@ -87,7 +87,7 @@
       </a-form-item>
       <a-form-item name="role" :label="$t('users.role')">
         <a-select v-model:value="form.role" data-testid="user-role">
-          <a-select-option v-for="r in ROLES" :key="r" :value="r">{{ r }}</a-select-option>
+          <a-select-option v-for="r in ROLES" :key="r" :value="r">{{ roleLabel(r) }}</a-select-option>
         </a-select>
       </a-form-item>
     </a-form>
@@ -142,6 +142,11 @@ async function loadAdminCount() {
   } catch {
     // 计数失败不阻塞列表；后端「最后一个 admin」防护仍生效
   }
+}
+
+/** 角色词表 → 展示文案；`role` 本身是 wire 值，只在确认弹窗/下拉里翻译。 */
+function roleLabel(role: Role): string {
+  return t(`users.role_${role}`)
 }
 
 function isSelf(record: User): boolean {
@@ -199,7 +204,11 @@ function onRoleChange(record: User, role: Role) {
     return
   }
   Modal.confirm({
-    title: t('users.roleChangeConfirm', { name: record.username, from: record.role, to: role }),
+    title: t('users.roleChangeConfirm', {
+      name: record.username,
+      from: roleLabel(record.role),
+      to: roleLabel(role),
+    }),
     okText: t('common.confirm'),
     cancelText: t('common.cancel'),
     onOk: async () => {

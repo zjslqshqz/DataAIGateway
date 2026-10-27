@@ -42,7 +42,7 @@
               :text="health.healthy ? $t('dashboard.healthy') : $t('dashboard.unhealthy')"
             />
             <span v-if="health.latency_ms != null" class="latency">
-              {{ health.latency_ms }} {{ $t('dashboard.ms') }}
+              {{ health.latency_ms }} {{ $t('common.ms') }}
             </span>
           </template>
           <span v-else>-</span>

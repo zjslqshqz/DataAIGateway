@@ -12,7 +12,9 @@
       <a-form layout="inline">
         <a-form-item :label="$t('roles.role')">
           <a-select v-model:value="role" style="width: 180px" @change="loadGrants">
-            <a-select-option v-for="r in EDITABLE_ROLES" :key="r" :value="r">{{ r }}</a-select-option>
+            <a-select-option v-for="r in EDITABLE_ROLES" :key="r" :value="r">
+              {{ $t(`roles.role_${r}`) }}
+            </a-select-option>
           </a-select>
         </a-form-item>
         <a-form-item>

@@ -70,7 +70,7 @@
     />
     <a-table-column key="datasource_id" :title="$t('audit.datasource')" data-index="datasource_id" />
     <a-table-column key="duration_ms" :title="$t('audit.duration')" :sorter="byNumber('duration_ms')">
-      <template #default="{ record }">{{ record.duration_ms }}ms</template>
+      <template #default="{ record }">{{ record.duration_ms }} {{ $t('common.ms') }}</template>
     </a-table-column>
     <a-table-column
       key="result_rows"
@@ -108,7 +108,7 @@
           {{ detail.datasource_id || '-' }}
         </a-descriptions-item>
         <a-descriptions-item :label="$t('audit.duration')">
-          {{ detail.duration_ms ?? '-' }}ms
+          {{ detail.duration_ms ?? '-' }} {{ $t('common.ms') }}
         </a-descriptions-item>
         <a-descriptions-item :label="$t('audit.rows')">{{ detail.result_rows ?? '-' }}</a-descriptions-item>
         <a-descriptions-item :label="$t('audit.status')">
@@ -125,8 +125,11 @@
           <pre class="params">{{ JSON.stringify(detail.params ?? {}, null, 2) }}</pre>
         </a-timeline-item>
         <a-timeline-item :color="auditStatusColor(detail.status)">
-          <b>{{ detail.status }}</b>
-          <div class="detail-meta">{{ detail.result_rows ?? 0 }} rows · {{ detail.duration_ms ?? 0 }}ms</div>
+          <b>{{ $t(auditStatusLabelKey(detail.status)) }}</b>
+          <div class="detail-meta">
+            {{ detail.result_rows ?? 0 }} {{ $t('common.rows') }} · {{ detail.duration_ms ?? 0 }}
+            {{ $t('common.ms') }}
+          </div>
         </a-timeline-item>
       </a-timeline>
     </template>

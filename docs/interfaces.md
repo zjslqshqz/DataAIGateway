@@ -726,6 +726,12 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
   表单抽屉、状态标签（沿用 `utils/auditStatus.ts` 的单一来源模式）、加载/错误占位；
   **新页面不得再各写一套**。
 - 不引入新依赖（§13），不替换 UI 框架。
+- **i18n 约定（2026-10-27 冻结）**：语言偏好的唯一持久化 key 为 `app.locale`（值 `zh-CN` /
+  `en-US`），由 `stores/app` 负责读写并同步 `i18n.global.locale`；语言选项、单位等通用
+  文案取 `common.*`（`common.ms` / `common.rows`），角色展示取 `users.role_*` /
+  `roles.role_*`。
+  **wire 值（角色 `admin|operator|viewer`、grant `kind`、`operation`/`tool` 的 target）
+  不进翻译，只在展示层映射**；zh-CN 与 en-US 的 key 集合与顺序必须一致。
 - 归属：fe-dev。
 
 ## 17. 审计日志保留 / 归档（B3，2026-10-15）
