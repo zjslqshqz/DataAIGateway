@@ -335,6 +335,15 @@ docker compose up -d          # 界面 http://<host>:8080
       - **P0-3 外部 MCP 联邦接线**（v4 §2.3）未开始：`FederationBackend` 仍未装配，登记目标后 `tools/list` 不变。
       - 租户硬边界目前只有**双租户 SQLite** 用例；**真 PG 双租户**用例待补（走 `db-tests` 门禁）。
       - API Key 的 HTTP 级 201/403/400/404 全链路用例待补；`/api-keys` 无 e2e spec。
+13. **Agent 开工门禁（2026-10-28，`chore/agent-conventions`）**：把「开工前读规范」从口头要求变成随仓库分发的机制（新会话 / 子 agent / worktree 都覆盖）。
+    - **`CODEBUDDY.md`（仓库根，57 行）**：§1 开工自检（读 `team-collaboration.md` §2/§3/§9/§10 + `interfaces.md` §14.1 + `progress.md` §7，回报「已读 + 3 条硬约束 + 文件范围」后才允许 `Write`/`Edit`）、§2 硬约束、§3 验证矩阵、§4 常用命令、§5 门禁说明。会话启动自动注入。
+    - **`.codebuddy/settings.json` + `.codebuddy/hooks/**`**：`SessionStart` 注入清单；`UserPromptSubmit` 同一会话每 30 分钟最多一次提醒；`PreToolUse(Bash)` 阻断「main 上 commit / 推 main（含 refspec、HEAD:refs/heads/main）/ 强推 / `--no-verify` / 缺「验证」小节的 PR」；逃生开关 `CODEBUDDY_SKIP_GUARD=1`（需在 PR 写明原因）。
+    - **`docs/team-collaboration.md`**：新增 §12（派单模板 + PR 描述模板）、§13（门禁分层与边界），版本 v1.2。
+    - **验证**：`bash .codebuddy/hooks/selftest.sh` = **16 passed / 0 failed**（正反两面：main 上 commit 被拦、特性分支 commit 放行、refspec 推 main 被拦、强推/force-with-lease 被拦、`git -C` 形式同样生效、PR 带/不带「验证」小节分别放行/拦截、逃生开关放行）；`python3 -m json.tool .codebuddy/settings.json` 通过。
+    - **反向验证**：把 `current_branch` 改回只用 `rev-parse --abbrev-ref HEAD` 时，「main 上提交被拦」用例立即 FAIL（unborn 分支返回 `HEAD`），修复为 `symbolic-ref` 优先后转绿。
+    - **`.gitignore`**：由「整个 `.codebuddy/` 忽略」改为只放行 `settings.json` / `hooks/` / `rules/` / `CODEBUDDY.md`；`settings.local.json`、`skills/`、`agents/` 仍忽略。
+
+
 
 
 

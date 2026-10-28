@@ -38,5 +38,11 @@ pnpm-debug.log*
 *.log
 
 # ---------- Agent / 本地工具态 ----------
-# 后台 Agent 的 git worktree 与运行态，禁止入库
-.codebuddy/
+# 后台 Agent 的 git worktree 与运行态，禁止入库；
+# 团队共享的门禁配置（settings.json + hooks）与项目记忆必须入库。
+.codebuddy/*
+!.codebuddy/settings.json
+!.codebuddy/hooks/
+!.codebuddy/rules/
+!.codebuddy/CODEBUDDY.md
+.codebuddy/settings.local.json
