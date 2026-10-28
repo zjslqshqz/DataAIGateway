@@ -240,10 +240,21 @@ impl AppConfig {
                 "database.max_connections must be greater than 0".into(),
             ));
         }
-        if self.auth.jwt_secret.trim().is_empty() {
+        // A4 (interfaces §19.3a): a placeholder or short secret is rejected at
+        // startup. Never echo the value — the message only names the broken rule.
+        // The two rules are checked separately so each one keeps a test that goes
+        // red when it is removed (a placeholder is also short, so a merged check
+        // would hide the placeholder branch).
+        let jwt_secret = self.auth.jwt_secret.trim();
+
+        if is_placeholder_jwt_secret(jwt_secret) {
             return Err(PlatformError::Config(
-                "auth.jwt_secret must be provided via an environment variable and must not be empty"
-                    .into(),
+                "auth.jwt_secret must not be a placeholder".into(),
+            ));
+        }
+        if jwt_secret.chars().count() < MIN_JWT_SECRET_LEN {
+            return Err(PlatformError::Config(
+                "auth.jwt_secret must be at least 16 characters".into(),
             ));
         }
         if self.mcp.max_result_rows == 0 {
@@ -333,6 +344,30 @@ fn expand_env(input: &str) -> Result<String, PlatformError> {
     Ok(out)
 }
 
+/// Placeholder secrets that must never reach production (§19.3a).
+const JWT_SECRET_PLACEHOLDERS: &[&str] = &[
+    "change-me",
+    "changeme",
+    "change_me",
+    "secret",
+    "password",
+    "dev-secret",
+    "test-secret",
+    "xxx",
+];
+
+/// Minimum accepted JWT secret length (§19.3a).
+const MIN_JWT_SECRET_LEN: usize = 16;
+
+/// True when the (already trimmed) secret is a known placeholder.
+///
+/// The comparison is case-insensitive; the caller trims.
+fn is_placeholder_jwt_secret(secret: &str) -> bool {
+    JWT_SECRET_PLACEHOLDERS
+        .iter()
+        .any(|placeholder| secret.eq_ignore_ascii_case(placeholder))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,9 +386,9 @@ auth:
 
     #[test]
     fn expands_env_placeholder() {
-        std::env::set_var("TEST_CFG_JWT_SECRET", "s3cret-value");
+        std::env::set_var("TEST_CFG_JWT_SECRET", "s3cret-value-0123456789");
         let cfg = AppConfig::from_yaml(SAMPLE).expect("config should load");
-        assert_eq!(cfg.auth.jwt_secret, "s3cret-value");
+        assert_eq!(cfg.auth.jwt_secret, "s3cret-value-0123456789");
         // Defaults filled in from #[serde(default)].
         assert_eq!(cfg.mcp.max_result_rows, 1000);
         assert_eq!(cfg.stats.addr, "127.0.0.1:15020");
@@ -406,13 +441,47 @@ auth:
     fn from_file_roundtrip() {
         // Own env var: tests run in parallel in one process, so sharing
         // TEST_CFG_JWT_SECRET with `expands_env_placeholder` would race.
-        std::env::set_var("TEST_CFG_JWT_FILE", "abc");
+        std::env::set_var("TEST_CFG_JWT_FILE", "file-secret-0123456789");
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("default.yaml");
         let raw = SAMPLE.replace("${TEST_CFG_JWT_SECRET}", "${TEST_CFG_JWT_FILE}");
         std::fs::write(&path, raw).unwrap();
         let cfg = AppConfig::from_file(&path).unwrap();
         assert_eq!(cfg.database.max_connections, 10);
-        assert_eq!(cfg.auth.jwt_secret, "abc");
+        assert_eq!(cfg.auth.jwt_secret, "file-secret-0123456789");
+    }
+
+    fn config_with_secret(secret: &str) -> String {
+        format!(
+            "database:\n  url: \"postgres://localhost/platform\"\n  max_connections: 10\n  acquire_timeout_secs: 5\n\
+             auth:\n  jwt_secret: \"{secret}\"\n"
+        )
+    }
+
+    #[test]
+    fn rejects_placeholder_jwt_secret() {
+        for placeholder in JWT_SECRET_PLACEHOLDERS {
+            let err = AppConfig::from_yaml(&config_with_secret(placeholder))
+                .expect_err("a placeholder secret must be rejected");
+            assert!(
+                err.to_string().contains("must not be a placeholder"),
+                "unexpected error for {placeholder}: {err}"
+            );
+        }
+        // Case-insensitive and trimmed (interfaces §19.3a).
+        assert!(AppConfig::from_yaml(&config_with_secret("  Change-Me  ")).is_err());
+    }
+
+    #[test]
+    fn rejects_short_jwt_secret() {
+        let err = AppConfig::from_yaml(&config_with_secret("0123456789abcde"))
+            .expect_err("15 characters must be rejected");
+        assert!(err.to_string().contains("at least 16 characters"), "{err}");
+    }
+
+    #[test]
+    fn accepts_a_long_non_placeholder_secret() {
+        AppConfig::from_yaml(&config_with_secret("0123456789abcdef"))
+            .expect("16 random-ish characters are accepted");
     }
 }

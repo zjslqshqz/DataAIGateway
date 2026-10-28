@@ -48,7 +48,7 @@ mod tests {
     const JWT_VAR: &str = "PLATFORM_CFG_TEST_JWT";
 
     fn write_config() -> std::path::PathBuf {
-        std::env::set_var(JWT_VAR, "s");
+        std::env::set_var(JWT_VAR, "unit-test-secret");
         let path = std::env::temp_dir().join("platform-server-cfg-test.yaml");
         std::fs::write(
             &path,
