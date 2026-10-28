@@ -172,9 +172,15 @@ pub async fn delete_external(
 // Tool policies (`docs/interfaces.md` §10)
 // ---------------------------------------------------------------------------
 
-/// Split a qualified `<datasource_id>_<tool>` name against the tenant's data
-/// sources. Longest-prefix matching (inside `resolve_tool_name`) means ids that
-/// contain underscores still resolve correctly.
+/// Split a qualified `<target>_<tool>` name against the tenant's two tool
+/// namespaces: data source ids and external MCP target names (§18.3).
+///
+/// Both share the `<target>_<tool>` wire shape, so resolution needs the union —
+/// longest-prefix matching (inside `resolve_tool_name`) keeps ids that contain
+/// underscores correct. The returned target is what the policy row stores as
+/// `datasource_id`: a data source id, or the federation target name plus the
+/// bare remote tool name — exactly the pair `McpRouter::dispatch` feeds to
+/// `ToolGovernor`, so the endpoint and the enforcement path cannot diverge.
 async fn resolve_qualified(
     state: &AdminState,
     ctx: &TenantContext,
@@ -184,22 +190,45 @@ async fn resolve_qualified(
         .datasources
         .list_by_tenant(&ctx.tenant_id, &DataSourceFilter::default())
         .await?;
-    let targets: Vec<String> = sources.into_iter().map(|s| s.id).collect();
+    let datasource_ids: Vec<String> = sources.into_iter().map(|s| s.id).collect();
+    // The registration view (§18.3): a target the federation backend degraded
+    // because it is unreachable still accepts a policy — otherwise a temporarily
+    // offline target could never be pre-configured.
+    let external_names: Vec<String> = state
+        .external
+        .list_by_tenant(&ctx.tenant_id)
+        .await?
+        .into_iter()
+        .map(|t| t.name)
+        .collect();
 
-    let qualified = resolve_tool_name(name, &targets);
-    let Some(datasource_id) = qualified.target else {
+    let mut namespace = datasource_ids.clone();
+    namespace.extend(external_names);
+
+    let qualified = resolve_tool_name(name, &namespace);
+    let Some(target) = qualified.target else {
         return Err(ApiError::bad_request(format!(
-            "`{name}` is not a qualified tool name (`<datasource_id>_<tool>`)"
+            "`{name}` is not a qualified tool name (`<target>_<tool>`)"
         )));
     };
-    if !BASE_TOOLS.contains(&qualified.tool.as_str()) {
+    if qualified.tool.is_empty() {
+        return Err(ApiError::bad_request(format!(
+            "`{name}` is not a qualified tool name (`<target>_<tool>`)"
+        )));
+    }
+    // Data sources expose exactly the six base tools; external targets pass the
+    // remote tool name through unchanged, so any non-empty suffix is a valid key.
+    // A name that is both (only possible when a data source was registered after
+    // a target of the same name) routes to the data source in `dispatch`, so it
+    // is validated as one here too.
+    if datasource_ids.contains(&target) && !BASE_TOOLS.contains(&qualified.tool.as_str()) {
         return Err(ApiError::bad_request(format!(
             "unknown tool `{}` (expected one of: {})",
             qualified.tool,
             BASE_TOOLS.join(", ")
         )));
     }
-    Ok((datasource_id, qualified.tool))
+    Ok((target, qualified.tool))
 }
 
 /// Reload the shared in-memory policy snapshot so the change applies to the very

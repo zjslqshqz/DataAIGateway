@@ -376,6 +376,7 @@ export default {
     url: '地址',
     urlRequired: '请输入地址',
     transport: '传输方式',
+    httpOnlyHint: '本期仅支持 HTTP 传输，其它形态由接口拒绝',
     enabled: '状态',
     createdAt: '创建时间',
     deleteConfirm: '确定删除外部 MCP 目标 {name} 吗？',

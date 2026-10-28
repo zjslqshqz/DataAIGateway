@@ -47,6 +47,40 @@ def current_branch(cwd: str) -> str:
     return ""
 
 
+def resolve_dir(base: str, path: str) -> str:
+    """Resolve `path` against `base`; fall back to `base` when it is not a directory.
+
+    Used for both `cd <dir>` and `git -C <dir>`. Anything we cannot resolve
+    (e.g. `cd $SOME_VAR`, `cd -`) keeps the previous directory, so the guard stays
+    conservative instead of accidentally judging the wrong repo.
+    """
+    if not path or path == "-":
+        return base
+    expanded = os.path.expanduser(path)
+    target = expanded if os.path.isabs(expanded) else os.path.join(base, expanded)
+    target = os.path.normpath(target)
+    return target if os.path.isdir(target) else base
+
+
+def git_c_dir(argv) -> str:
+    """The directory given by `git -C <dir>` (global option), or "" when absent."""
+    i = 1
+    while i < len(argv):
+        token = argv[i]
+        if token == "-C":
+            return argv[i + 1] if i + 1 < len(argv) else ""
+        if token.startswith("-C") and len(token) > 2:
+            return token[2:]
+        if token in ("-c", "--git-dir", "--work-tree"):
+            i += 2
+            continue
+        if token.startswith("--git-dir=") or token.startswith("--work-tree=") or token == "--no-pager":
+            i += 1
+            continue
+        break
+    return ""
+
+
 def strip_git_globals(argv):
     """Drop global options before the subcommand: -C <dir>, -c k=v, --no-pager."""
     i = 1
@@ -77,8 +111,18 @@ def main() -> None:
     if not command:
         return
     cwd = data.get("cwd") or os.getcwd()
-    branch = current_branch(cwd)
 
+    # hook 拿到的 cwd 是工具的固定工作目录，不会随命令里的 `cd` 变化：并行 worktree
+    # 场景下 `cd /tmp/wt-x && git commit` 会被判成「在主检出提交」。所以按段跟踪
+    # `cd` 与 `git -C`，用**该次 git 调用真正所处的目录**判分支。
+    branches: dict = {}
+
+    def branch_of(path: str) -> str:
+        if path not in branches:
+            branches[path] = current_branch(path)
+        return branches[path]
+
+    seg_cwd = cwd
     for segment in re.split(r"&&|\|\||;|\n", command):
         try:
             argv = shlex.split(segment)
@@ -86,8 +130,15 @@ def main() -> None:
             argv = segment.split()
         while argv and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", argv[0]):
             argv.pop(0)
+        if not argv:
+            continue
+        if argv[0] in ("cd", "pushd") and len(argv) >= 2:
+            seg_cwd = resolve_dir(seg_cwd, argv[1])
+            continue
         if len(argv) < 2 or not argv[0].endswith("git"):
             continue
+        c_flag = git_c_dir(argv)
+        branch = branch_of(resolve_dir(seg_cwd, c_flag) if c_flag else seg_cwd)
         argv = strip_git_globals(argv)
         if len(argv) < 2:
             continue

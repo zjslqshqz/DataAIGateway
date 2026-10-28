@@ -288,6 +288,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **Helm/HPA + 迁移 Job 验证（2026-10-27，Docker + PG16）** | ✅ `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 全绿；真 PG16 端到端四步：① 未迁移 + `PLATFORM_SKIP_MIGRATE=1` **拒绝启动**并打印 pending 版本；② `platform-cli db migrate` 成功且**重复执行幂等**；③ 已迁移 + skip ⇒ 正常起服务、`/api/v1/health` 200、日志确认跳过迁移；④ 不带 skip（默认行为）同样正常。`helm lint` + `helm template` 三种形态（默认 / HPA+RWX / 精简）与 1 个反向用例（HPA+RWO 必须渲染失败）通过。**未验证**：真集群 `kubectl --dry-run=server` / Pod Ready / HPA 实际扩缩 |
 | **供应链门禁 + SBOM 代码级验证（2026-10-27，Docker 29.6 + 真镜像）** | ✅ 依赖升级后 `cargo check --workspace --all-targets` 全绿；`pnpm install --frozen-lockfile` + `pnpm build` 通过；`cargo audit` 由 18 条降至 **0 条未登记**（10 条已登记 ignore，2 条 unmaintained 仅告警）；`trivy fs` 有白名单 **exit 0**、去掉白名单 **exit 1**；本地构建 allinone 镜像 `trivy image --ignore-unfixed` **0 个可修 HIGH/CRITICAL**；CycloneDX SBOM 实测 1.6 / 115 components。**未验证**：CNB 实跑、arm64 构建 |
 | **M9 第二波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #57–#59 全绿：FE1 排序 `cargo fmt/clippy` 通过，真实 PG repos 22 / tenant_api 11，`pnpm verify` 通过；CI5b-2 的 8 个 k8s YAML 解析 + 30 项跨文件断言通过，image-build 5m1s；promtool 本地 config/rules 通过（6 条），CNB security-ci 实跑通过 |
+| **M10 P0-3 策略端点收口（2026-10-28，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；新增 `platform-admin/tests/tool_policy_http.rs` **5/5**（联邦策略往返并回查 `tool_policies(tenant, target, bare_tool)`、含下划线的目标名按最长前缀拆分、数据源未知工具仍 400、跨租户目标不可寻址、非法/空工具名 400）；`platform-admin` 全部 test binary 通过（tenant_api 11、api_keys_http、sql_precheck_http、tool_policy_http 5）。**反向验证**：把 `resolve_qualified` 换回 `128cb53` 的旧实现后，联邦三例（往返 / 下划线 / 跨租户）立即 FAILED（`left: 400, right: 200`），恢复后 5/5 转绿——证明用例非恒真。**未验证**：CNB 流水线、e2e（本批无前端改动） |
 | **M10 P0-3 联邦接线代码级验证（2026-10-28，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿（干净库）；`gateway` federation **9/9**、`storage` external_target_unique **2/2**、`storage` repos **24/24**（`--test-threads=1`）；前端 `pnpm verify` 通过。**反向验证**：①把 `list_tools` 的租户判定改回 `\|\| role == Admin` 后隔离用例必红（契约 §18.3 DoD，实现方自述已覆盖）；②删除 `uq_external_targets_name` 后并发同名用例变红（本批实测：输家不再 409、行数为 2）。**未验证**：`15-api-keys.spec.ts` 等 e2e 实跑（需完整栈）、CNB 流水线、真集群；`repos` 有两个**既有** retention 用例在默认并行下 flaky（main 基线同样 2/2 失败，见 §7 #15） |
 
 ---
@@ -351,13 +352,19 @@ docker compose up -d          # 界面 http://<host>:8080
     - **管理面**：`POST/DELETE /api/v1/mcp/external` 写成功后同步刷新；`name` 正则 `^[a-z0-9][a-z0-9_-]{0,63}$`、`stdio`→400、与 `datasources.id` 或他租户目标重名→409；`GET`/`POST` 响应中 `inline` 的 `value` 替换为 `***`。
     - **验证**：见 §6「M10 P0-3 联邦接线代码级验证」行（fmt/clippy/check/workspace test/真 PG16/前端 verify 全绿 + 两条反向用例）。
     - **本批未收口（下一波）**：
-      - 策略端点只做了一半：`GET/PUT /api/v1/mcp/tools/{name}/policy` 的 `resolve_qualified` 仍只认数据源 id 且只允许 `BASE_TOOLS`，联邦工具的 policy 端点仍 400；**执行侧**已按「target 名 + 裸工具名」查 `tool_policies`（契约 §18.3「策略维度」）。
+      - ~~策略端点只做了一半~~：✅ 已收口（2026-10-28，见 §7 #16）。`resolve_qualified` 现按「本租户数据源 id ∪ 本租户外部目标 name」解析，联邦工具 `<target>_<tool>` 可读可写策略；数据源目标仍只接受 `BASE_TOOLS`。
       - 原生替换的「无空窗」只有结构性保证（单次 swap），未写成可断言用例（微秒级采样会 flaky）。
       - `/mcp-external` 页仅删了 `stdio` 选项，表单类型仍是 `'http' | 'stdio'`；无该页 e2e。
 
 15. **（既有，非本批引入）`platform-storage/tests/repos.rs` 两个 retention 用例在默认并行下不稳定**：`retention_global_pass_excludes_overridden_tenants`（`:1029` 断言全局 `deleted==1`）与 `count_expired_for_tenant_previews_one_tenant`（`:1090` 断言全局 `==3`）用**全表计数**，而 `lock_audit_table()` 只是**进程内** `tokio::Mutex`，其它并行用例插入的过期审计行会被计入。
     - **证据（2026-10-28）**：`main@42e3c5c` 在**全新库**上连跑两次分别 23/24、22/24 失败；同一份二进制换 `--test-threads=1` 则 24/24 通过；单独跑该用例通过。P0-3 分支同样现象（**非本批回归**）。
     - **建议修法**：两例改为「按本用例插入的 tenant/id 计数」，或让所有会插入过期行的用例统一持锁；修好前 `db-tests` 对 repos 建议加 `--test-threads=1`。
+
+16. **M10 P0-3 策略端点收口（2026-10-28）**：`GET/PUT /api/v1/mcp/tools/{name}/policy` 此前只认数据源 id 且只允许 `BASE_TOOLS`，联邦工具一律 400；执行侧 `McpRouter::dispatch`→`ToolGovernor` 早已按 `(target 名, 裸远端工具)` 存取 `tool_policies`，两端不一致。现 `resolve_qualified` 以「本租户数据源 id ∪ 本租户外部目标 name」做最长前缀解析：
+    - 数据源目标仍只接受 6 个 `BASE_TOOLS`（未知工具 400 不变；名称冲突时按数据源校验，与 `dispatch` 的路由顺序一致）；
+    - 联邦目标接受任意**非空**裸远端工具名（§18.3 原样透传），空后缀 400；
+    - 目标取**登记表视图**（含已降级 / 禁用），离线目标仍可预配置策略；跨租户目标不可见（400，不做存在性探针）。
+    - **契约无变更**（§18.3「策略维度」原本就是这个形状，本批只补实现）。**验证**见 §6「M10 P0-3 策略端点收口」行。
 
 
 
