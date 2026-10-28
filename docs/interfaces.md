@@ -1252,3 +1252,111 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - D2：去掉 `error_reason` 写入后 `failed_call_records_reason` 变红；去掉 username 解析后 `audit_rows_expose_username` 变红。
 
 
+
+---
+
+## 20. M12 特权写操作契约（2026-10-28 草案：`execute_statement`）
+
+> 状态：**契约先行草案，待评审后冻结**；实现未开始（见 `progress.md §7 #20`）。
+> 依据：产品决策「能力全量 / 新权限点 `admin:write` / 新增独立工具」。
+> **风险等级最高**：该工具绕过本平台的只读保证。默认全关，四重门（全局开关 → 数据源开关 → 权限点 → 显式策略）+ 语句分类 + 主机能力 denylist + 逐语句审计。
+
+### 20.1 命名、暴露与四重门
+
+1. 新 base tool `execute_statement`，对 Agent 暴露为 `<datasource_id>_execute_statement`。`BASE_TOOLS`（6 个只读工具）**不变**，只读语义不变。
+2. 以下**全部满足**才进 `tools/list` 且可调：
+   - 全局 `mcp.privileged_write_enabled = true`（`config/default.yaml` + `AppConfig`，缺省 `false`；§7 配置表同批补行）；
+   - 数据源 `write_enabled = true`（新列，缺省 `false`，§20.2）；
+   - 调用者具备 `admin:write`（§20.3）；
+   - 该工具**显式配置了策略且 `enabled = true`**。这是对 §10「未配置策略行为不变」的**唯一例外**：写工具未配置策略 ⇒ 视为 `disabled`。
+3. 任一条不满足：工具不出现在 `tools/list`；直接调用返回 **404**（`ToolNotFound`，不做存在性探针），与「策略禁用」一致。
+4. 租户硬边界（§18.1）不变：跨租户一律 404，admin 亦然。
+5. 管理面 `GET /api/v1/mcp/tools` 同样按上述条件过滤（与 MCP 端口同源判定，禁止两处漂移）。
+
+### 20.2 数据源侧（存储 + 连接池）
+
+1. 迁移：`datasources` 增列 `write_enabled BOOLEAN NOT NULL DEFAULT false`。**文件名取实现时下一个空号**（§19.4 D2 的 `010_...` 尚未开工；先落地者取号，禁止重编号已应用迁移）。
+2. `write_enabled = true` 要求 `readonly = false`；创建 / 更新时两者不一致 ⇒ **400**（`Validation`），错误消息指明字段名，不回显连接信息。
+3. 连接池：`write_enabled` 的数据源额外建**独立读写池**（不复用只读池的连接）。只读池保持 `SET LOCAL default_transaction_read_only = on` / `START TRANSACTION READ ONLY`；写池**不**设置只读。
+4. 指纹（§9.5.1）纳入 `write_enabled`：变更后 30s 对账自动重建/移除；写池健康状态独立上报，写池不可用只影响本工具。
+5. `write_enabled` 落库、进 `DataSourceSpec`、进 API DTO（创建/更新/详情/列表）。
+
+### 20.3 授权
+
+1. `Permission` 由 **6 增至 7**，新增 wire 名 `admin:write`；回退矩阵（未配置任何 `role_grants` 时）**仅 admin**。
+2. `role_grants.kind = 'operation'` 可显式授予 operator / viewer（`allow = true`）；`kind = 'tool'` 的 `allow = false` 同样能收窄本工具。
+3. 判定顺序沿用 §18.1，不新增分支点：租户归属（404）→ `datasource` 层 grant → `tool:call` → `admin:write`（403）→ 数据源/全局开关与策略（404 / 409）。
+4. 管理 REST `POST /api/v1/mcp/tools/{name}/call` 走同一条链，**不因是 REST 放宽**。
+
+### 20.4 执行语义
+
+1. **解析**：用 `sqlparser` 整串解析并拆成 N 条语句，逐条在**同一连接**顺序执行（**不启用**数据库原生多语句协议）。空串 / 仅空白 / 解析失败 ⇒ 400（`SqlRejected`）。
+2. **分类** `kind ∈ {dml, ddl, tcl, call, other}`：DML = `INSERT/UPDATE/DELETE/MERGE/TRUNCATE`；DDL = `CREATE/ALTER/DROP/RENAME/COMMENT`；TCL = `BEGIN/COMMIT/ROLLBACK/SAVEPOINT`；CALL = `CALL/DO/EXECUTE`；其余归 `other`（`SET`、`ANALYZE`、`VACUUM` 等）。
+3. **失败语义**：某条失败即停止后续语句；已执行语句在自动提交下**不会**回滚，返回 `committed = "partial"`（全部成功 `"all"`，第一条即失败 `"none"`）。调用方必须按 `statements[*].error` 判定，不得只看 HTTP 状态。
+4. **schema 允许列表**沿用 §8.3：语句中所有限定名的 schema 必须 ∈ `allowed_schemas`，否则 `SqlRejected`（整串拒绝，不执行任何一条）。
+5. **主机能力 denylist（不可配置、恒拒，整串拒绝）**：`COPY ... FROM/TO PROGRAM`、`pg_read_file`/`pg_read_binary_file`/`pg_write_file`/`pg_ls_dir`、`lo_import`/`lo_export`、`LOAD_FILE`、`LOAD DATA [LOCAL] INFILE`、`INTO OUTFILE`/`INTO DUMPFILE`、SQLite `ATTACH`/`DETACH`、`VACUUM INTO`。理由：这些是主机文件系统 / 进程能力，不是数据库数据面能力，放开等同 RCE 面。错误码 `SqlRejected`，消息点名命中的规则。
+6. **上限**：`timeout_secs`（调用级，沿用 §10）、`max_bytes`（回传结果，沿用 §19.1 口径）；`max_rows` 不适用（写不返回全表）；`qps` 按调用计；`daily_quota` 按**调用**计一次（不按语句数）。
+7. **确认**：`confirm_required = true` 时缺 `{"confirm": true}` ⇒ 409（沿用 §10）。产品默认：新建策略建议置 `true`，前端开关默认开。
+8. **结果形状**（`structured_content`，同时声明 `output_schema`，§16.2）：
+
+```json
+{
+  "committed": "all",
+  "statements": [
+    {
+      "index": 0,
+      "kind": "dml",
+      "rows_affected": 3,
+      "duration_ms": 12,
+      "columns": ["id"],
+      "rows": [[1]],
+      "truncated": false,
+      "error": null
+    }
+  ]
+}
+```
+
+`ddl` / `tcl` 的 `columns` / `rows` 为空数组；`rows_affected` 取驱动报告值（DDL 常为 0）。`error` 为 `{code, message}` 时该语句失败且停止。
+
+### 20.5 事务（P2，独立 PR，本契约一并冻结形状）
+
+1. 依赖 MCP 会话（`Mcp-Session-Id`）+ `(tenant, user, datasource)` 三维键**钉住一条连接**：`BEGIN` 开启并钉住，`COMMIT` / `ROLLBACK` 结束并归还。
+2. 空闲 **60s** 或单事务 **10min** 上限，超时自动 `ROLLBACK` 并关闭；进程重启即丢弃（不持久、不跨副本）。
+3. 多副本需会话粘性；不满足时该能力整体不可用，**禁止**跨副本共享事务状态。
+4. **P1 明确拒绝** `BEGIN/COMMIT/ROLLBACK/SAVEPOINT`：返回 400 `TransactionControlUnsupported`，消息写明「事务需 P2」。宁可拒绝也不给假事务。
+
+### 20.6 审计与指标
+
+1. **每条语句一条 `audit_logs`**：`tool = <datasource_id>_execute_statement`、`arguments.sql`（截断 4096 字符，以 `…` 结尾）、`arguments.index`、`status ∈ {ok, error, rejected}`、`duration_ms`。
+2. `rows_affected` 写入 `arguments.rows_affected`，**不改 `audit_logs` 列结构**（D2 的 `error_reason` 仍按 §19.4 落地）。
+3. 被 denylist / schema / 权限 / 开关拒绝的调用同样落审计（`rejected`），便于事后追责。
+4. 指标：`platform_privileged_statements_total{db_type,kind,outcome}`，`outcome ∈ {ok,error,denied}`（§6 前缀 `platform_`）。
+
+### 20.7 管理面与前端
+
+1. 数据源 DTO 增 `write_enabled: bool`（创建/更新/详情/列表）；`write_enabled=true` 且 `readonly=true` ⇒ 400。
+2. 策略端点 `GET/PUT /api/v1/mcp/tools/{name}/policy` 支持 `execute_statement`（`resolve_qualified` 形状不变，§18.3）。
+3. 前端：数据源表单新增「允许写操作（危险）」开关（默认关、开启需二次确认、i18n `zh-CN` / `en-US`）；`/mcp-tools` 对写工具加危险标记与 `kind` 提示；审计页无需改动（D2 负责可读性）。
+4. e2e 至少两条：默认关 ⇒ 工具不可见；开启（含全局开关与策略）⇒ 可调用且审计可见。
+
+### 20.8 兼容性
+
+- **默认全关**：升级后行为零变化；`tools/list` 不变；旧客户端忽略新字段。
+- 破坏性：`Permission::ALL` 由 6 变 7（穷举测试需同步）；新增列有默认值，无需回填。
+- 回滚：置 `mcp.privileged_write_enabled=false` 即整体关闭，无需回滚迁移。
+- 与 §19 的关系：B2 的 `QueryLimits` 只服务只读路径；写路径复用同一 `max_bytes` 口径，不复用只读守卫。
+
+### 20.9 反向用例（去掉改动就变红）
+
+- 去掉全局开关判定 ⇒ `privileged_tool_hidden_when_globally_disabled`
+- 去掉 `write_enabled` 判定 ⇒ `privileged_tool_hidden_when_datasource_readonly`
+- 去掉 `admin:write` 判定 ⇒ `operator_cannot_call_privileged_tool`
+- 去掉「未配置策略 = disabled」⇒ `privileged_tool_needs_explicit_policy`
+- 去掉 denylist ⇒ `copy_program_is_rejected`
+- 真 PG16：`write_pool_executes_insert_and_read_pool_still_denies`（同一数据源，写池可写、只读池仍拒写）
+
+### 20.10 分期
+
+- **P1（本契约首个实现 PR）**：四重门 + 读写池 + 多语句自动提交（DML/DDL/CALL/other）+ denylist + 逐语句审计 + 指标 + 管理面/前端开关。TCL 恒 400。
+- **P2（独立 PR）**：会话级事务（20.5）；存储过程多结果集（P1 只回第一个结果集，其余记在 `statements[*].additional_result_sets` 计数）。
