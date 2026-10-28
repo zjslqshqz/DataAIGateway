@@ -32,7 +32,7 @@ use platform_gateway::{
     GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter, StorageApiKeyVerifier,
     ToolBackend, ToolGovernor,
 };
-use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
+use platform_mcp_server::{DatabaseTools, Limits, McpCatalog, TransactionConfig};
 use platform_storage::{run_retention_loop, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
@@ -180,19 +180,28 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => warn!(error = %e, "could not load role grants; the role matrix applies"),
     }
 
-    let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(
-        DatabaseTools::new(
-            registry.clone(),
-            Limits {
-                max_rows: cfg.mcp.max_result_rows,
-                max_bytes: cfg.mcp.max_result_bytes,
-                timeout_secs: cfg.mcp.query_timeout_secs,
-                privileged_write_enabled: cfg.mcp.privileged_write_enabled,
-            },
-        )
-        .with_policies(policies.clone())
-        .with_grants(grants.clone()),
-    ));
+    // Session transactions (interfaces §20.5): read once at startup, unlike
+    // the hot-reloadable rate limits. The reaper ticks every 30s against the
+    // very same table the tools use.
+    let tools = DatabaseTools::new(
+        registry.clone(),
+        Limits {
+            max_rows: cfg.mcp.max_result_rows,
+            max_bytes: cfg.mcp.max_result_bytes,
+            timeout_secs: cfg.mcp.query_timeout_secs,
+            privileged_write_enabled: cfg.mcp.privileged_write_enabled,
+        },
+    )
+    .with_policies(policies.clone())
+    .with_grants(grants.clone())
+    .with_transactions(TransactionConfig {
+        enabled: cfg.mcp.session_transactions_enabled,
+        idle_timeout_secs: cfg.mcp.transaction_idle_timeout_secs,
+        max_lifetime_secs: cfg.mcp.transaction_max_lifetime_secs,
+        max_open_per_datasource: cfg.mcp.max_open_transactions_per_datasource,
+    });
+    tokio::spawn(tools.transactions().run_reaper());
+    let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(tools));
     // Rate limiting + auditing apply to every dispatched call on both surfaces
     // (admin API and MCP transports). The governor reads `rate_limit.*` and
     // `audit.enabled` live from the hot config, so `PUT /api/v1/settings` takes

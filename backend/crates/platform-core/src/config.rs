@@ -115,6 +115,18 @@ pub struct McpConfig {
     /// to `false`: the gateway stays read-only unless an operator opts in.
     #[serde(default)]
     pub privileged_write_enabled: bool,
+    /// Allow `BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` on the write tool
+    /// (interfaces §20.5.1). Defaults to `false`, which is byte-for-byte the
+    /// P1 behaviour: every transaction-control statement is a 400.
+    #[serde(default)]
+    pub session_transactions_enabled: bool,
+    /// Idle timeout of an open transaction, in seconds (§20.5.5).
+    pub transaction_idle_timeout_secs: u64,
+    /// Hard cap on a transaction's total lifetime, in seconds (§20.5.5).
+    pub transaction_max_lifetime_secs: u64,
+    /// Open transactions allowed per data source before 409 (§20.5.3 #8).
+    /// The write pool capacity clamps this further at runtime.
+    pub max_open_transactions_per_datasource: usize,
 }
 
 impl Default for McpConfig {
@@ -126,6 +138,10 @@ impl Default for McpConfig {
             query_timeout_secs: 15,
             allow_inline_credentials: false,
             privileged_write_enabled: false,
+            session_transactions_enabled: false,
+            transaction_idle_timeout_secs: 60,
+            transaction_max_lifetime_secs: 600,
+            max_open_transactions_per_datasource: 4,
         }
     }
 }
@@ -243,6 +259,30 @@ impl AppConfig {
         if self.mcp.query_timeout_secs == 0 {
             return Err(PlatformError::Config(
                 "mcp.query_timeout_secs must be greater than 0".into(),
+            ));
+        }
+        // Section 20.5.5: fail fast instead of silently clamping — a zero or
+        // inverted timeout would either recycle every transaction at once or
+        // never expire one.
+        if self.mcp.transaction_idle_timeout_secs == 0 {
+            return Err(PlatformError::Config(
+                "mcp.transaction_idle_timeout_secs must be greater than 0".into(),
+            ));
+        }
+        if self.mcp.transaction_max_lifetime_secs == 0 {
+            return Err(PlatformError::Config(
+                "mcp.transaction_max_lifetime_secs must be greater than 0".into(),
+            ));
+        }
+        if self.mcp.transaction_idle_timeout_secs > self.mcp.transaction_max_lifetime_secs {
+            return Err(PlatformError::Config(
+                "mcp.transaction_idle_timeout_secs must not exceed mcp.transaction_max_lifetime_secs"
+                    .into(),
+            ));
+        }
+        if self.mcp.max_open_transactions_per_datasource == 0 {
+            return Err(PlatformError::Config(
+                "mcp.max_open_transactions_per_datasource must be greater than 0".into(),
             ));
         }
         if self.rate_limit.global_qps == 0 {

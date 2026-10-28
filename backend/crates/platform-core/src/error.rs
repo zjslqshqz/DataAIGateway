@@ -39,6 +39,24 @@ pub enum PlatformError {
     #[error("{0}")]
     Conflict(String),
 
+    /// The `transaction_id` is unknown, already finished, expired, or belongs
+    /// to another tenant / user → HTTP 404. All four cases share this one code
+    /// and message so the handle cannot be probed (interfaces section 20.5.4 #2).
+    #[error("transaction not found: {0}")]
+    TransactionNotFound(String),
+
+    /// Transaction control in a shape the contract forbids: TCL inside a
+    /// multi-statement call, nested `BEGIN`, `COMMIT` / `ROLLBACK` /
+    /// `SAVEPOINT` without a handle → HTTP 400 (section 20.5.4).
+    #[error("transaction rejected: {0}")]
+    TransactionRejected(String),
+
+    /// The data source already holds its maximum number of open transactions.
+    /// Never queued: a queue would surface as one unexplained timeout later
+    /// (section 20.5.3 #8) → HTTP 409.
+    #[error("transaction limit reached for `{0}`")]
+    TransactionLimitReached(String),
+
     /// The caller exhausted a per-tool daily quota → HTTP 429. Kept distinct
     /// from the gateway's QPS `RateLimited` so the message can name the budget
     /// and the day (`daily quota exceeded for <ds>/<tool>: <used>/<limit> on
@@ -68,14 +86,18 @@ impl PlatformError {
         match self {
             PlatformError::Unauthorized => 401,
             PlatformError::Forbidden => 403,
-            PlatformError::ConfirmationRequired(_) | PlatformError::Conflict(_) => 409,
+            PlatformError::ConfirmationRequired(_)
+            | PlatformError::Conflict(_)
+            | PlatformError::TransactionLimitReached(_) => 409,
             PlatformError::QuotaExceeded(_) => 429,
             PlatformError::DataSourceNotFound(_)
             | PlatformError::CredentialNotFound(_)
-            | PlatformError::ToolNotFound(_) => 404,
+            | PlatformError::ToolNotFound(_)
+            | PlatformError::TransactionNotFound(_) => 404,
             PlatformError::SqlRejected(_)
             | PlatformError::SqlParseError(_)
-            | PlatformError::BadRequest(_) => 400,
+            | PlatformError::BadRequest(_)
+            | PlatformError::TransactionRejected(_) => 400,
             PlatformError::Config(_) => 500,
             PlatformError::DatabaseError(_) | PlatformError::Internal(_) => 500,
         }

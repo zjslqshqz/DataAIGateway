@@ -25,6 +25,10 @@ mcp:
   query_timeout_secs: 15       # 语句级超时
   allow_inline_credentials: false  # 仅本地测试用；生产环境必须 false
   privileged_write_enabled: false  # §20 特权写工具总闸；打开前先读 docs/interfaces.md §20
+  session_transactions_enabled: false  # §20.5 P2b 会话事务；false = TCL 恒 400（P1 行为）
+  transaction_idle_timeout_secs: 60     # 空闲超时；超时自动 ROLLBACK
+  transaction_max_lifetime_secs: 600    # 自 BEGIN 起的总时长上限
+  max_open_transactions_per_datasource: 4  # 单数据源并发事务上限（再被写池容量夹紧）
 
 rate_limit:
   global_qps: 100

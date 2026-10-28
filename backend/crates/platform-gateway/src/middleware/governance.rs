@@ -146,10 +146,19 @@ impl ToolGovernor {
         // multi-statement run leaves one row per executed statement.
         if let Ok(value) = outcome {
             if let Some(statements) = value.get("statements").and_then(Value::as_array) {
+                // §20.6 #5: the handle goes into the audit params even for the
+                // BEGIN call, where only the response (not the request) has it.
+                let transaction_id = value
+                    .get("transaction")
+                    .and_then(|tx| tx.get("id"))
+                    .and_then(Value::as_str);
                 for (index, statement) in statements.iter().enumerate() {
                     let mut params = params.clone();
                     if let Value::Object(map) = &mut params {
                         map.insert("statement_index".into(), serde_json::json!(index));
+                        if let Some(id) = transaction_id {
+                            map.insert("transaction_id".into(), serde_json::json!(id));
+                        }
                         if let Some(sql) = statement.get("sql") {
                             map.insert("sql".into(), truncate_sql(sql));
                         }

@@ -102,6 +102,13 @@ pub trait DatabaseAdapter: Send + Sync {
         max_bytes: usize,
     ) -> Result<StatementOutcome, PlatformError>;
 
+    /// Pin one writable connection for a platform-issued transaction
+    /// (docs/interfaces.md section 20.5.1). The caller sends BEGIN / COMMIT /
+    /// ROLLBACK as ordinary statements on the returned session; this method
+    /// only takes the connection out of the pool, so the SQL the caller sees is
+    /// the SQL the database runs.
+    async fn begin_session(&self) -> Result<Box<dyn StatementSession>, PlatformError>;
+
     async fn sample_data(
         &self,
         schema: Option<&str>,
@@ -110,6 +117,30 @@ pub trait DatabaseAdapter: Send + Sync {
     ) -> Result<QueryResult, PlatformError>;
 
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError>;
+}
+
+/// One connection pinned for the lifetime of a platform-issued transaction
+/// (docs/interfaces.md section 20.5). `COMMIT` / `ROLLBACK` are sent by the
+/// caller as ordinary statements so they are audited like any other statement;
+/// this type only guarantees the connection is never handed back to the pool
+/// with an open transaction still on it.
+#[async_trait]
+pub trait StatementSession: Send {
+    fn db_type(&self) -> DatabaseType;
+
+    /// Run one already-vetted statement on the pinned connection, **without**
+    /// an implicit commit (that is the whole point of a session).
+    async fn execute(
+        &mut self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError>;
+
+    /// Best-effort ROLLBACK. When the rollback itself fails the connection is
+    /// closed instead of being returned to the pool, so a half-dead
+    /// transaction can never leak into the next borrower (section 20.5.4 #3).
+    async fn rollback(&mut self) -> Result<(), PlatformError>;
 }
 
 // ---------------------------------------------------------------------------
@@ -669,7 +700,6 @@ impl DatabaseAdapter for PgAdapter {
         expect_rows: bool,
         max_bytes: usize,
     ) -> Result<StatementOutcome, PlatformError> {
-        let started = std::time::Instant::now();
         let mut tx = self.pool.begin().await?;
         let timeout_ms = (self.timeout_secs.max(1) * 1000) as i64;
         sqlx::query(AssertSqlSafe(format!(
@@ -677,27 +707,24 @@ impl DatabaseAdapter for PgAdapter {
         )))
         .execute(&mut *tx)
         .await?;
-        let (rows_affected, columns, rows, truncated) = if expect_rows {
-            let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *tx);
-            let (columns, rows, truncated) = collect_write!(stream, max_bytes, pg_value)?;
-            (0, columns, rows, truncated)
-        } else {
-            let result = sqlx::query(AssertSqlSafe(sql.to_string()))
-                .execute(&mut *tx)
-                .await?;
-            (result.rows_affected(), Vec::new(), Vec::new(), false)
-        };
-        // One statement per call: committing is the autocommit of section 20.4 #3.
-        tx.commit().await?;
-        Ok(StatementOutcome {
-            rows_affected,
-            columns,
-            rows,
-            truncated,
-            // PG `CALL` returns no result sets; `DML … RETURNING` returns one.
-            additional_result_sets: 0,
-            duration_ms: started.elapsed().as_millis() as u64,
-        })
+        match pg_statement(&mut tx, sql, expect_rows, max_bytes).await {
+            Ok(outcome) => {
+                // One statement per call: committing is the autocommit of section 20.4 #3.
+                tx.commit().await?;
+                Ok(outcome)
+            }
+            Err(err) => {
+                let _ = tx.rollback().await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn begin_session(&self) -> Result<Box<dyn StatementSession>, PlatformError> {
+        // `BEGIN` itself is executed by the caller as an ordinary statement, so
+        // the connection is taken as-is: no implicit transaction is opened here
+        // (section 20.5.3 #1).
+        Ok(Box::new(PgSession::new(self.pool.acquire().await?)))
     }
 
     async fn sample_data(
@@ -987,59 +1014,25 @@ impl DatabaseAdapter for MySqlAdapter {
         expect_rows: bool,
         max_bytes: usize,
     ) -> Result<StatementOutcome, PlatformError> {
-        let started = std::time::Instant::now();
         let mut conn = self.pool.acquire().await?;
         // No READ ONLY here: this pool exists to write (section 20.2).
         sqlx::raw_sql("START TRANSACTION")
             .execute(&mut *conn)
             .await?;
-        let outcome = async {
-            if expect_rows {
-                // Simple protocol on purpose: `CALL` yields one result set per
-                // `SELECT`, and prepared statements do not expose the extras.
-                let stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *conn);
-                let (columns, rows, truncated, sets_seen) =
-                    collect_first_set!(stream, max_bytes, mysql_value)?;
-                // MySQL closes a `CALL` with its own status packet, which shows
-                // up as one extra result-set boundary; it is not a result set.
-                let trailing_ok =
-                    u32::from(sql.trim_start().to_ascii_uppercase().starts_with("CALL"));
-                // `sets_seen` is already "beyond the first set".
-                let additional_result_sets = sets_seen.saturating_sub(trailing_ok);
-                Ok::<StatementOutcome, PlatformError>(StatementOutcome {
-                    rows_affected: 0,
-                    columns,
-                    rows,
-                    truncated,
-                    additional_result_sets,
-                    duration_ms: 0,
-                })
-            } else {
-                let result = sqlx::query(AssertSqlSafe(sql.to_string()))
-                    .execute(&mut *conn)
-                    .await?;
-                Ok::<StatementOutcome, PlatformError>(StatementOutcome {
-                    rows_affected: result.rows_affected(),
-                    duration_ms: 0,
-                    ..StatementOutcome::default()
-                })
-            }
-        }
-        .await;
-        let outcome: StatementOutcome = match outcome {
+        match mysql_statement(&mut conn, sql, expect_rows, max_bytes).await {
             Ok(outcome) => {
                 sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
-                outcome
+                Ok(outcome)
             }
             Err(err) => {
                 let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
-                return Err(err);
+                Err(err)
             }
-        };
-        Ok(StatementOutcome {
-            duration_ms: started.elapsed().as_millis() as u64,
-            ..outcome
-        })
+        }
+    }
+
+    async fn begin_session(&self) -> Result<Box<dyn StatementSession>, PlatformError> {
+        Ok(Box::new(MySqlSession::new(self.pool.acquire().await?)))
     }
 
     async fn sample_data(
@@ -1280,41 +1273,17 @@ impl DatabaseAdapter for SqliteAdapter {
         expect_rows: bool,
         max_bytes: usize,
     ) -> Result<StatementOutcome, PlatformError> {
-        let started = std::time::Instant::now();
-        let outcome = tokio::time::timeout(
+        let mut conn = self.pool.acquire().await?;
+        tokio::time::timeout(
             std::time::Duration::from_secs(self.timeout_secs.max(1)),
-            async {
-                if expect_rows {
-                    let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&self.pool);
-                    let (columns, rows, truncated) =
-                        collect_write!(stream, max_bytes, sqlite_value)?;
-                    Ok::<StatementOutcome, PlatformError>(StatementOutcome {
-                        rows_affected: 0,
-                        columns,
-                        rows,
-                        truncated,
-                        // SQLite has no multi-result-set path.
-                        additional_result_sets: 0,
-                        duration_ms: 0,
-                    })
-                } else {
-                    let result = sqlx::query(AssertSqlSafe(sql.to_string()))
-                        .execute(&self.pool)
-                        .await?;
-                    Ok::<StatementOutcome, PlatformError>(StatementOutcome {
-                        rows_affected: result.rows_affected(),
-                        duration_ms: 0,
-                        ..StatementOutcome::default()
-                    })
-                }
-            },
+            sqlite_statement(&mut conn, sql, expect_rows, max_bytes),
         )
         .await
-        .map_err(|_| PlatformError::Internal("statement timed out".into()))??;
-        Ok(StatementOutcome {
-            duration_ms: started.elapsed().as_millis() as u64,
-            ..outcome
-        })
+        .map_err(|_| PlatformError::Internal("statement timed out".into()))?
+    }
+
+    async fn begin_session(&self) -> Result<Box<dyn StatementSession>, PlatformError> {
+        Ok(Box::new(SqliteSession::new(self.pool.acquire().await?)))
     }
 
     async fn sample_data(
@@ -1374,6 +1343,251 @@ impl DatabaseAdapter for SqliteAdapter {
         }
         results.truncate(200);
         Ok(results)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// privileged statement runners (section 20.4) — shared by the autocommit path
+// and by pinned sessions, so both produce the exact same result shape.
+// ---------------------------------------------------------------------------
+
+async fn pg_statement(
+    conn: &mut sqlx::PgConnection,
+    sql: &str,
+    expect_rows: bool,
+    max_bytes: usize,
+) -> Result<StatementOutcome, PlatformError> {
+    let started = std::time::Instant::now();
+    let outcome = if expect_rows {
+        let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(conn);
+        let (columns, rows, truncated) = collect_write!(stream, max_bytes, pg_value)?;
+        StatementOutcome {
+            columns,
+            rows,
+            truncated,
+            ..StatementOutcome::default()
+        }
+    } else {
+        let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+            .execute(conn)
+            .await?;
+        StatementOutcome {
+            rows_affected: result.rows_affected(),
+            ..StatementOutcome::default()
+        }
+    };
+    Ok(StatementOutcome {
+        duration_ms: started.elapsed().as_millis() as u64,
+        ..outcome
+    })
+}
+
+async fn mysql_statement(
+    conn: &mut sqlx::MySqlConnection,
+    sql: &str,
+    expect_rows: bool,
+    max_bytes: usize,
+) -> Result<StatementOutcome, PlatformError> {
+    let started = std::time::Instant::now();
+    let outcome = if expect_rows {
+        // Simple protocol on purpose: `CALL` yields one result set per
+        // `SELECT`, and prepared statements do not expose the extras.
+        let stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *conn);
+        let (columns, rows, truncated, sets_seen) =
+            collect_first_set!(stream, max_bytes, mysql_value)?;
+        // MySQL closes a `CALL` with its own status packet, which shows up as
+        // one extra result-set boundary; it is not a result set.
+        let trailing_ok = u32::from(sql.trim_start().to_ascii_uppercase().starts_with("CALL"));
+        // `sets_seen` is already "beyond the first set".
+        StatementOutcome {
+            rows_affected: 0,
+            columns,
+            rows,
+            truncated,
+            additional_result_sets: sets_seen.saturating_sub(trailing_ok),
+            duration_ms: 0,
+        }
+    } else {
+        let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+            .execute(&mut *conn)
+            .await?;
+        StatementOutcome {
+            rows_affected: result.rows_affected(),
+            ..StatementOutcome::default()
+        }
+    };
+    Ok(StatementOutcome {
+        duration_ms: started.elapsed().as_millis() as u64,
+        ..outcome
+    })
+}
+
+async fn sqlite_statement(
+    conn: &mut sqlx::SqliteConnection,
+    sql: &str,
+    expect_rows: bool,
+    max_bytes: usize,
+) -> Result<StatementOutcome, PlatformError> {
+    let started = std::time::Instant::now();
+    let outcome = if expect_rows {
+        let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *conn);
+        let (columns, rows, truncated) = collect_write!(stream, max_bytes, sqlite_value)?;
+        StatementOutcome {
+            columns,
+            rows,
+            truncated,
+            ..StatementOutcome::default()
+        }
+    } else {
+        let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+            .execute(&mut *conn)
+            .await?;
+        StatementOutcome {
+            rows_affected: result.rows_affected(),
+            ..StatementOutcome::default()
+        }
+    };
+    Ok(StatementOutcome {
+        duration_ms: started.elapsed().as_millis() as u64,
+        ..outcome
+    })
+}
+
+/// One pooled connection whose transaction is controlled by the caller
+/// (section 20.5). Every session closes the connection when ROLLBACK fails, so
+/// the pool never receives a connection with an open transaction.
+pub struct PgSession {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+}
+
+impl PgSession {
+    fn new(conn: sqlx::pool::PoolConnection<sqlx::Postgres>) -> Self {
+        Self { conn: Some(conn) }
+    }
+}
+
+#[async_trait]
+impl StatementSession for PgSession {
+    fn db_type(&self) -> DatabaseType {
+        DatabaseType::Postgres
+    }
+
+    async fn execute(
+        &mut self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| PlatformError::Internal("transaction connection is closed".into()))?;
+        pg_statement(conn, sql, expect_rows, max_bytes).await
+    }
+
+    async fn rollback(&mut self) -> Result<(), PlatformError> {
+        let Some(conn) = self.conn.as_mut() else {
+            return Ok(());
+        };
+        match sqlx::raw_sql("ROLLBACK").execute(&mut **conn).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                if let Some(conn) = self.conn.take() {
+                    let _ = conn.close().await;
+                }
+                Err(err.into())
+            }
+        }
+    }
+}
+
+pub struct MySqlSession {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::MySql>>,
+}
+
+impl MySqlSession {
+    fn new(conn: sqlx::pool::PoolConnection<sqlx::MySql>) -> Self {
+        Self { conn: Some(conn) }
+    }
+}
+
+#[async_trait]
+impl StatementSession for MySqlSession {
+    fn db_type(&self) -> DatabaseType {
+        DatabaseType::Mysql
+    }
+
+    async fn execute(
+        &mut self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| PlatformError::Internal("transaction connection is closed".into()))?;
+        mysql_statement(conn, sql, expect_rows, max_bytes).await
+    }
+
+    async fn rollback(&mut self) -> Result<(), PlatformError> {
+        let Some(conn) = self.conn.as_mut() else {
+            return Ok(());
+        };
+        match sqlx::raw_sql("ROLLBACK").execute(&mut **conn).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                if let Some(conn) = self.conn.take() {
+                    let _ = conn.close().await;
+                }
+                Err(err.into())
+            }
+        }
+    }
+}
+
+pub struct SqliteSession {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Sqlite>>,
+}
+
+impl SqliteSession {
+    fn new(conn: sqlx::pool::PoolConnection<sqlx::Sqlite>) -> Self {
+        Self { conn: Some(conn) }
+    }
+}
+
+#[async_trait]
+impl StatementSession for SqliteSession {
+    fn db_type(&self) -> DatabaseType {
+        DatabaseType::Sqlite
+    }
+
+    async fn execute(
+        &mut self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError> {
+        let conn = self
+            .conn
+            .as_mut()
+            .ok_or_else(|| PlatformError::Internal("transaction connection is closed".into()))?;
+        sqlite_statement(conn, sql, expect_rows, max_bytes).await
+    }
+
+    async fn rollback(&mut self) -> Result<(), PlatformError> {
+        let Some(conn) = self.conn.as_mut() else {
+            return Ok(());
+        };
+        match sqlx::raw_sql("ROLLBACK").execute(&mut **conn).await {
+            Ok(_) => Ok(()),
+            Err(err) => {
+                if let Some(conn) = self.conn.take() {
+                    let _ = conn.close().await;
+                }
+                Err(err.into())
+            }
+        }
     }
 }
 

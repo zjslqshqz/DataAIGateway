@@ -29,6 +29,9 @@ pub struct DataSourceHandle {
     /// Separate, non-read-only pool for the privileged write tool (§20.2).
     /// `None` unless the data source opted in with `write_enabled`.
     write_adapter: Option<Arc<dyn DatabaseAdapter>>,
+    /// `max_connections` of that write pool. Session transactions reserve one
+    /// connection each and keep one slot free (§20.5.3 #8).
+    write_pool_capacity: usize,
 }
 
 impl std::fmt::Debug for DataSourceHandle {
@@ -79,6 +82,11 @@ impl DataSourceHandle {
     /// data source did not opt in — callers must treat that as "tool absent".
     pub fn write_adapter(&self) -> Option<Arc<dyn DatabaseAdapter>> {
         self.write_adapter.clone()
+    }
+
+    /// Capacity of the write pool, or 0 when the source did not opt in.
+    pub fn write_pool_capacity(&self) -> usize {
+        self.write_pool_capacity
     }
 }
 
@@ -227,6 +235,11 @@ impl DataSourceRegistry {
             key_version,
             adapter,
             write_adapter,
+            write_pool_capacity: if spec.write_enabled {
+                spec.pool.max_connections as usize
+            } else {
+                0
+            },
         };
         self.register(handle.clone());
         Ok(handle)

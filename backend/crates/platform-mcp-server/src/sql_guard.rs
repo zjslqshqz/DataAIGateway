@@ -280,6 +280,34 @@ pub struct VettedStatement {
     pub expect_rows: bool,
 }
 
+impl VettedStatement {
+    fn head_upper(&self) -> String {
+        self.sql
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase()
+    }
+
+    /// `BEGIN` / `START TRANSACTION` is the only way to open a transaction
+    /// (section 20.5.3 #1); the platform never opens one implicitly.
+    pub fn is_begin(&self) -> bool {
+        self.kind == StatementKind::Tcl && matches!(self.head_upper().as_str(), "BEGIN" | "START")
+    }
+
+    pub fn is_commit(&self) -> bool {
+        self.kind == StatementKind::Tcl && self.head_upper() == "COMMIT"
+    }
+
+    /// A full `ROLLBACK`. `ROLLBACK TO SAVEPOINT x` deliberately does **not**
+    /// end the transaction (section 20.5.4 #4).
+    pub fn is_full_rollback(&self) -> bool {
+        self.kind == StatementKind::Tcl
+            && self.head_upper() == "ROLLBACK"
+            && !self.sql.to_ascii_uppercase().contains(" TO ")
+    }
+}
+
 fn classify(statement: &Statement) -> StatementKind {
     match head_of(statement).as_str() {
         "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "TRUNCATE" | "REPLACE" => StatementKind::Dml,
@@ -299,6 +327,7 @@ pub fn guard_statements(
     db: DatabaseType,
     sql: &str,
     allowed_schemas: &[String],
+    allow_tcl: bool,
 ) -> Result<Vec<VettedStatement>, PlatformError> {
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -325,9 +354,9 @@ pub fn guard_statements(
     let mut vetted = Vec::with_capacity(statements.len());
     for statement in &statements {
         let kind = classify(statement);
-        if kind == StatementKind::Tcl {
-            // Deliberately unsupported until the P2 session work lands: a
-            // half-implemented transaction would be worse than none (20.5 #4).
+        if kind == StatementKind::Tcl && !allow_tcl {
+            // Section 20.5.1 #2: with session transactions off, TCL is exactly
+            // what P1 did — a 400 with this message, byte for byte.
             return Err(PlatformError::BadRequest(
                 "TransactionControlUnsupported: transaction control needs the P2 session work; \
                  send statements individually"
@@ -631,13 +660,18 @@ mod tests {
     #[test]
     fn write_guard_denies_host_capabilities_and_splits_statements() {
         let none: Vec<String> = Vec::new();
-        assert!(
-            guard_statements(DatabaseType::Postgres, "COPY t FROM PROGRAM 'id'", &none).is_err()
-        );
+        assert!(guard_statements(
+            DatabaseType::Postgres,
+            "COPY t FROM PROGRAM 'id'",
+            &none,
+            false
+        )
+        .is_err());
         assert!(guard_statements(
             DatabaseType::Postgres,
             "SELECT pg_read_file('/etc/passwd')",
-            &none
+            &none,
+            false
         )
         .is_err());
 
@@ -645,6 +679,7 @@ mod tests {
             DatabaseType::Postgres,
             "INSERT INTO t VALUES (1); UPDATE t SET a = 2;",
             &none,
+            false,
         )
         .expect("plain DML is allowed");
         assert_eq!(vetted.len(), 2);
