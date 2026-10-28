@@ -31,6 +31,10 @@ pub struct AuditRecord {
     pub result_rows: Option<i64>,
     pub duration_ms: i64,
     pub status: String,
+    /// Why the call failed; only meaningful for `error` / `denied` / `rejected`
+    /// (§19.4 #2). Persisted as-is by the sink, which truncates and drops it for
+    /// `ok` rows.
+    pub error_reason: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -50,6 +54,7 @@ impl AuditRecord {
             result_rows: None,
             duration_ms: 0,
             status: status::OK.to_string(),
+            error_reason: None,
             created_at: Utc::now(),
         }
     }
@@ -61,6 +66,12 @@ impl AuditRecord {
 
     pub fn with_params(mut self, params: serde_json::Value) -> Self {
         self.params = Some(params);
+        self
+    }
+
+    /// Attach the failure reason (§19.4 #2); the sink drops it for `ok` rows.
+    pub fn with_error_reason(mut self, reason: impl Into<String>) -> Self {
+        self.error_reason = Some(reason.into());
         self
     }
 

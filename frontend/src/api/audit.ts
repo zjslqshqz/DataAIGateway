@@ -8,6 +8,8 @@ export interface AuditQuery {
   to?: string
   tool?: string
   status?: string
+  /** 精确匹配数据源 id（§19.4 #4）。 */
+  datasource_id?: string
   page?: number
   page_size?: number
   sort_by?: string

@@ -121,6 +121,8 @@ mod tests {
             result_rows: Some(3),
             duration_ms: Some(12),
             status: "ok".into(),
+            error_reason: None,
+            username: None,
             created_at: Utc.with_ymd_and_hms(2026, 10, 15, 8, 0, 0).unwrap(),
         };
 

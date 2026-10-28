@@ -1233,7 +1233,8 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 **冻结语义**
 
-1. 迁移 `010_audit_error_reason.sql`：`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS error_reason TEXT NULL;`（只增列，不回填、不改索引）。
+1. 迁移 `011_audit_error_reason.sql`：`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS error_reason TEXT NULL;`（只增列，不回填、不改索引）。
+   **编号订正（2026-10-28，D2 实现时）**：本节冻结时写的 `010` 已被 §20 的 `010_privileged_write.sql` 占用，实际落盘为 `011`；文件内容与语义均未变，仅编号顺延。
 2. 写入：`status` ∈ {`error`, `denied`, `rejected`} 时允许带失败原因（纯文本，**截断到 512 字符且落在 char 边界**）；`ok` 恒 `NULL`。原因文本沿用 §10 的脱敏口径，**不得**包含凭证。
 3. `GET /api/v1/audit/logs` 的 `items[*]` 新增：
    - `username: string | null`：`user_id` 在**本租户** `users` 表对应的 `username`；查不到（历史行 / 已删用户 / `user_id` 为空）⇒ `null`。

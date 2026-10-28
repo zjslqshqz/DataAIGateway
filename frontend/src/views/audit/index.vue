@@ -37,6 +37,19 @@
           </a-select>
         </a-form-item>
         <a-form-item>
+          <a-select
+            v-model:value="query.datasource_id"
+            style="width: 180px"
+            data-testid="audit-datasource"
+            :placeholder="$t('audit.datasourcePlaceholder')"
+            allow-clear
+          >
+            <a-select-option v-for="ds in datasources" :key="ds.id" :value="ds.id">
+              {{ ds.name }}
+            </a-select-option>
+          </a-select>
+        </a-form-item>
+        <a-form-item>
           <a-button type="primary" @click="onSearch">{{ $t('common.search') }}</a-button>
           <a-button style="margin-left: 8px" @click="onReset">{{ $t('common.reset') }}</a-button>
         </a-form-item>
@@ -51,7 +64,13 @@
 
     <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" :sorter="true" />
     <a-table-column key="tenant_id" :title="$t('audit.tenant')" data-index="tenant_id" />
-    <a-table-column key="user_id" :title="$t('audit.userId')" data-index="user_id" />
+    <a-table-column key="username" :title="$t('audit.user')">
+      <template #default="{ record }">
+        <span :title="record.username ? undefined : record.user_id || ''">
+          {{ record.username || '—' }}
+        </span>
+      </template>
+    </a-table-column>
     <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" :sorter="true" />
     <a-table-column key="datasource_id" :title="$t('audit.datasource')" data-index="datasource_id" />
     <a-table-column key="duration_ms" :title="$t('audit.duration')" data-index="duration_ms" :sorter="true">
@@ -61,6 +80,14 @@
     <a-table-column key="status" :title="$t('audit.status')" data-index="status" :sorter="true">
       <template #default="{ record }">
         <StatusTag :color="auditStatusColor(record.status)" :label="$t(auditStatusLabelKey(record.status))" />
+      </template>
+    </a-table-column>
+    <a-table-column key="error_reason" :title="$t('audit.errorReason')">
+      <template #default="{ record }">
+        <a-tooltip v-if="record.error_reason" :title="record.error_reason">
+          <span class="reason">{{ record.error_reason }}</span>
+        </a-tooltip>
+        <span v-else>—</span>
       </template>
     </a-table-column>
     <a-table-column key="actions" :title="$t('common.actions')">
@@ -82,7 +109,13 @@
       <a-descriptions :column="1" size="small" bordered>
         <a-descriptions-item :label="$t('audit.time')">{{ detail.created_at }}</a-descriptions-item>
         <a-descriptions-item :label="$t('audit.tenant')">{{ detail.tenant_id }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('audit.userId')">{{ detail.user_id || '-' }}</a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.user')">
+          {{ detail.username || '—' }}
+          <span v-if="!detail.username && detail.user_id" class="user-id">({{ detail.user_id }})</span>
+        </a-descriptions-item>
+        <a-descriptions-item :label="$t('audit.errorReason')">
+          {{ detail.error_reason || '—' }}
+        </a-descriptions-item>
         <a-descriptions-item :label="$t('audit.toolName')">{{ detail.tool_name }}</a-descriptions-item>
         <a-descriptions-item :label="$t('audit.datasource')">
           {{ detail.datasource_id || '-' }}
@@ -125,9 +158,11 @@ import AppListPage from '@/components/AppListPage.vue'
 import { useServerSort } from '@/composables/useTableQuery'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
+import * as datasourceApi from '@/api/datasource'
 import { useAuditStore } from '@/stores/audit'
 import { AUDIT_STATUSES, auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
 import type { AuditLog } from '@/types/audit'
+import type { DataSource } from '@/types/datasource'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -143,7 +178,9 @@ const page = ref(1)
 const pageSize = ref(20)
 /** 服务端排序（§2.1）：只有白名单列加了 sorter: true。 */
 const { sort: sortState, applySorter } = useServerSort()
-const query = reactive<{ tool?: string; status?: string }>({})
+const query = reactive<{ tool?: string; status?: string; datasource_id?: string }>({})
+/** 数据源筛选下拉（§19.4 #5）：与服务端 datasource_id 精确匹配。 */
+const datasources = ref<DataSource[]>([])
 /** 详情抽屉当前记录；null 即关闭。 */
 const detail = ref<AuditLog | null>(null)
 
@@ -183,6 +220,7 @@ function onReset() {
   presetTo.value = undefined
   query.tool = undefined
   query.status = undefined
+  query.datasource_id = undefined
   page.value = 1
   load()
 }
@@ -213,7 +251,18 @@ async function onExport() {
   }
 }
 
+async function loadDatasources() {
+  try {
+    const page = await datasourceApi.list({ page: 1, page_size: 100 })
+    datasources.value = page.items
+  } catch {
+    // 下拉失败不影响审计列表；筛选仍可手动留空。
+    datasources.value = []
+  }
+}
+
 onMounted(() => {
+  loadDatasources()
   const { from, to } = route.query
   if (typeof from === 'string') presetFrom.value = from
   if (typeof to === 'string') presetTo.value = to
@@ -235,6 +284,19 @@ function openDetail(record: AuditLog) {
 </script>
 
 <style scoped>
+.reason {
+  display: inline-block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.user-id {
+  color: rgb(0 0 0 / 45%);
+}
+
 .params {
   background: var(--app-fill);
   border-radius: 4px;

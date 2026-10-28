@@ -185,6 +185,9 @@ impl ToolGovernor {
                         statement_rows,
                         if failed { status::ERROR } else { status::OK },
                     );
+                    if let Some(reason) = statement.get("error").and_then(Value::as_str) {
+                        one = one.with_error_reason(reason);
+                    }
                     if let Err(e) = self.audit.record(one).await {
                         warn!(tool = tool_name, error = %e, "could not write audit record");
                     }
@@ -199,7 +202,11 @@ impl ToolGovernor {
             Err(_) => status::ERROR,
         };
         let rows = outcome.as_ref().ok().and_then(rows_of);
-        let record = record.with_outcome(elapsed.as_millis() as i64, rows, status);
+        let mut record = record.with_outcome(elapsed.as_millis() as i64, rows, status);
+        // §19.4 #2: only failed/rejected calls carry a reason; ok rows stay NULL.
+        if let Err(error) = &outcome {
+            record = record.with_error_reason(error.to_string());
+        }
 
         if let Err(e) = self.audit.record(record).await {
             warn!(tool = tool_name, error = %e, "could not write audit record");
@@ -361,6 +368,14 @@ audit:
         let records = sink.records.lock().unwrap();
         assert_eq!(records[0].status, status::REJECTED);
         assert_eq!(records[0].result_rows, None);
+        assert!(
+            records[0]
+                .error_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("DROP")),
+            "rejection reason: {:?}",
+            records[0].error_reason
+        );
     }
 
     #[tokio::test]
@@ -393,6 +408,16 @@ audit:
         let records = sink.records.lock().unwrap();
         assert_eq!(records[0].status, status::REJECTED);
         assert_eq!(records[1].status, status::ERROR);
+        // §19.4 #2: failed calls carry a reason; it must reach the record.
+        assert!(
+            records[0]
+                .error_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("rate limit exceeded")),
+            "rate-limit reason: {:?}",
+            records[0].error_reason
+        );
+        assert_eq!(records[1].error_reason.as_deref(), Some("boom"));
     }
 
     #[tokio::test]

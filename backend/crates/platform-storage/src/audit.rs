@@ -21,6 +21,15 @@ pub struct AuditLog {
     pub duration_ms: Option<i64>,
     /// Free-form outcome label, e.g. `ok` / `error` / `denied`.
     pub status: String,
+    /// Why a failed call failed (only for `error` / `denied` / `rejected`;
+    /// `ok` rows always carry `NULL`). Truncated to 512 chars on write
+    /// (interfaces §19.4 #2).
+    pub error_reason: Option<String>,
+    /// Resolved from `users` at query time, never stored on the row
+    /// (interfaces §19.4 #3). Absent for rows written by retention/archive
+    /// paths that do not join users.
+    #[sqlx(default)]
+    pub username: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -35,6 +44,8 @@ pub struct NewAuditLog {
     pub result_rows: Option<i32>,
     pub duration_ms: Option<i64>,
     pub status: String,
+    /// Optional failure reason; ignored for `ok` and truncated to 512 chars.
+    pub error_reason: Option<String>,
 }
 
 impl NewAuditLog {
@@ -52,6 +63,7 @@ impl NewAuditLog {
             result_rows: None,
             duration_ms: None,
             status: status.into(),
+            error_reason: None,
         }
     }
 
@@ -73,6 +85,13 @@ impl NewAuditLog {
     pub fn with_result(mut self, rows: usize, duration_ms: u64) -> Self {
         self.result_rows = Some(rows as i32);
         self.duration_ms = Some(duration_ms as i64);
+        self
+    }
+
+    /// Attach a failure reason. Ignored on write unless the status is
+    /// `error` / `denied` / `rejected` (§19.4 #2); truncated to 512 chars.
+    pub fn with_error_reason(mut self, reason: impl Into<String>) -> Self {
+        self.error_reason = Some(reason.into());
         self
     }
 }
@@ -153,10 +172,12 @@ impl AuditRepo {
 
     /// Append one audit record; returns the generated `id`.
     pub async fn record(&self, entry: &NewAuditLog) -> Result<i64, PlatformError> {
+        let error_reason = audit_error_reason(&entry.status, entry.error_reason.as_deref());
         let id = sqlx::query_scalar::<_, i64>(
             "INSERT INTO audit_logs \
-             (tenant_id, user_id, tool_name, datasource_id, params, result_rows, duration_ms, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+             (tenant_id, user_id, tool_name, datasource_id, params, result_rows, duration_ms, \
+              status, error_reason) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
         )
         .bind(&entry.tenant_id)
         .bind(&entry.user_id)
@@ -166,6 +187,7 @@ impl AuditRepo {
         .bind(entry.result_rows)
         .bind(entry.duration_ms)
         .bind(&entry.status)
+        .bind(&error_reason)
         .fetch_one(&self.pool)
         .await?;
         Ok(id)
@@ -182,7 +204,7 @@ impl AuditRepo {
 
         let mut qb = QueryBuilder::<Postgres>::new(
             "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
-             duration_ms, status, created_at FROM audit_logs WHERE tenant_id = ",
+             duration_ms, status, error_reason, created_at FROM audit_logs WHERE tenant_id = ",
         );
         qb.push_bind(&filter.tenant_id);
         push_filters(&mut qb, filter);
@@ -197,11 +219,46 @@ impl AuditRepo {
             .push(" OFFSET ")
             .push_bind(filter.offset);
 
-        let items = qb
+        let mut items = qb
             .build_query_as::<AuditLog>()
             .fetch_all(&self.pool)
             .await?;
+        // One batched lookup per page (§19.4 #6) — never per row.
+        self.hydrate_usernames(&filter.tenant_id, &mut items)
+            .await?;
         Ok(Page::new(items, total))
+    }
+
+    /// Fill `username` for one page of rows with a single tenant-scoped query
+    /// (§19.4 #3/#6). `user_id` is free-form text: ids that are not UUIDs (or
+    /// rows whose user was deleted) simply stay `None` — the lookup cannot fail
+    /// on shape, only on the database connection.
+    async fn hydrate_usernames(
+        &self,
+        tenant_id: &str,
+        items: &mut [AuditLog],
+    ) -> Result<(), PlatformError> {
+        let mut ids: Vec<String> = items
+            .iter()
+            .filter_map(|row| row.user_id.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        ids.sort_unstable();
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, username FROM users WHERE tenant_id = $1 AND id = ANY($2)")
+                .bind(tenant_id)
+                .bind(&ids)
+                .fetch_all(&self.pool)
+                .await?;
+        let by_id: std::collections::HashMap<String, String> = rows.into_iter().collect();
+        for row in items.iter_mut() {
+            row.username = row.user_id.as_ref().and_then(|id| by_id.get(id)).cloned();
+        }
+        Ok(())
     }
 
     /// Oldest-first batch of rows created strictly before `cutoff`, capped at
@@ -213,7 +270,7 @@ impl AuditRepo {
     ) -> Result<Vec<AuditLog>, PlatformError> {
         let rows = sqlx::query_as::<_, AuditLog>(
             "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
-             duration_ms, status, created_at FROM audit_logs \
+             duration_ms, status, error_reason, created_at FROM audit_logs \
              WHERE created_at < $1 ORDER BY created_at ASC, id ASC LIMIT $2",
         )
         .bind(cutoff)
@@ -235,7 +292,7 @@ impl AuditRepo {
     ) -> Result<Vec<AuditLog>, PlatformError> {
         let rows = sqlx::query_as::<_, AuditLog>(
             "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
-             duration_ms, status, created_at FROM audit_logs \
+             duration_ms, status, error_reason, created_at FROM audit_logs \
              WHERE created_at < $1 AND tenant_id = $2 ORDER BY created_at ASC, id ASC LIMIT $3",
         )
         .bind(cutoff)
@@ -264,7 +321,7 @@ impl AuditRepo {
     ) -> Result<Vec<AuditLog>, PlatformError> {
         let mut qb = QueryBuilder::<Postgres>::new(
             "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
-             duration_ms, status, created_at FROM audit_logs WHERE created_at < ",
+             duration_ms, status, error_reason, created_at FROM audit_logs WHERE created_at < ",
         );
         qb.push_bind(cutoff);
         if !excluded.is_empty() {
@@ -326,7 +383,7 @@ impl AuditRepo {
     ) -> Result<Vec<AuditLog>, PlatformError> {
         let rows = sqlx::query_as::<_, AuditLog>(
             "SELECT id, tenant_id, user_id, tool_name, datasource_id, params, result_rows, \
-             duration_ms, status, created_at FROM audit_logs \
+             duration_ms, status, error_reason, created_at FROM audit_logs \
              WHERE tenant_id = $1 AND id > $2 ORDER BY id ASC LIMIT $3",
         )
         .bind(tenant_id)
@@ -355,6 +412,25 @@ impl AuditRepo {
 }
 
 /// Appends the optional WHERE clauses shared by the count and page queries.
+/// Cap for `error_reason` (§19.4 #2): 512 **characters** (not bytes), so the
+/// cut always lands on a char boundary.
+const MAX_ERROR_REASON_CHARS: usize = 512;
+
+/// Normalise the failure reason before it is stored (§19.4 #2):
+/// only `error` / `denied` / `rejected` rows may carry one, blank reasons
+/// become `NULL`, and anything longer than 512 chars is truncated on a char
+/// boundary (no ellipsis — the stored value stays ≤ 512 chars).
+fn audit_error_reason(status: &str, reason: Option<&str>) -> Option<String> {
+    if !matches!(status, "error" | "denied" | "rejected") {
+        return None;
+    }
+    let reason = reason?.trim();
+    if reason.is_empty() {
+        return None;
+    }
+    Some(reason.chars().take(MAX_ERROR_REASON_CHARS).collect())
+}
+
 fn push_filters(qb: &mut QueryBuilder<Postgres>, filter: &AuditQuery) {
     if let Some(from) = filter.from {
         qb.push(" AND created_at >= ").push_bind(from);

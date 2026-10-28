@@ -31,6 +31,7 @@ impl AuditSink for StorageAuditSink {
         entry.params = record.params;
         entry.result_rows = record.result_rows.map(|rows| rows as i32);
         entry.duration_ms = Some(record.duration_ms);
+        entry.error_reason = record.error_reason;
         self.repo.record(&entry).await?;
         Ok(())
     }
