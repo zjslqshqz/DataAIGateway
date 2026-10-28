@@ -92,7 +92,10 @@ test('工具策略：daily_quota 填 0 被拦截，填 1 保存后回读一致',
     await page.goto('/tool-policies')
     await pickDatasource(page, dsId)
 
-    const quotaInput = page.getByTestId('policy-daily-quota-list_tables').locator('input')
+    // ant-design-vue 的 InputNumber 把 `data-testid` 透传到内部 `<input>`（inheritAttrs:
+    // false + attrs 合并进 VcInputNumber），所以这里直接拿 testid 元素，不能再 `.locator('input')`
+    // ——首跑就是这样取不到的（PR #84 e2e-ci：element(s) not found）。
+    const quotaInput = page.getByTestId('policy-daily-quota-list_tables')
     const saveButton = page.getByTestId('policy-save-list_tables')
     await expect(quotaInput).toBeVisible({ timeout: 15_000 })
 
@@ -115,7 +118,7 @@ test('工具策略：daily_quota 填 0 被拦截，填 1 保存后回读一致',
 
     await page.reload()
     await pickDatasource(page, dsId)
-    const reloaded = page.getByTestId('policy-daily-quota-list_tables').locator('input')
+    const reloaded = page.getByTestId('policy-daily-quota-list_tables')
     await expect(reloaded).toHaveValue('1')
   } finally {
     // 策略随数据源级联删除（progress.md §7 #8），无需单独复位
@@ -137,7 +140,7 @@ test('设置页：per_datasource_qps 可填 0（关闭按数据源限流）并�
     await page.goto('/settings')
     await page.getByRole('tab', { name: '限流' }).click()
 
-    const input = page.getByTestId('settings-per-ds-qps').locator('input')
+    const input = page.getByTestId('settings-per-ds-qps')
     await expect(input).toBeVisible({ timeout: 15_000 })
     await input.fill('0')
 
@@ -157,7 +160,7 @@ test('设置页：per_datasource_qps 可填 0（关闭按数据源限流）并�
     // 刷新后 UI 仍读回 0（不是只在前端内存里生效）
     await page.reload()
     await page.getByRole('tab', { name: '限流' }).click()
-    await expect(page.getByTestId('settings-per-ds-qps').locator('input')).toHaveValue('0')
+    await expect(page.getByTestId('settings-per-ds-qps')).toHaveValue('0')
   } finally {
     await request.put(SETTINGS_PATH, {
       headers: auth(token!),
