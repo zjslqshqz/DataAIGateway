@@ -43,6 +43,10 @@ pub fn install() -> PrometheusHandle {
         "Privileged statements by db_type, kind and outcome (interfaces.md section 20.6)."
     );
     metrics::describe_counter!(
+        "platform_privileged_transactions_total",
+        "Session transactions by db_type and outcome (began|committed|rolled_back|aborted|expired|rejected), interfaces.md section 20.6."
+    );
+    metrics::describe_counter!(
         "platform_audit_purged_total",
         "Audit rows deleted by the retention task or `platform-cli audit purge`."
     );

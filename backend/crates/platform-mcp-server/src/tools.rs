@@ -9,10 +9,15 @@ use std::time::{Duration, Instant};
 use platform_core::{
     GrantKind, GrantStore, Permission, PlatformError, PolicyStore, TenantContext, ToolPolicy,
 };
-use platform_datasource::{DataSourceHandle, DataSourceRegistry, QueryLimits};
-use serde_json::{json, Value};
+use platform_datasource::{
+    DataSourceHandle, DataSourceRegistry, DatabaseAdapter, QueryLimits, StatementOutcome,
+};
+use serde_json::{json, Map, Value};
 
-use crate::sql_guard::{guard_sql, guard_statements, VettedStatement};
+use crate::sql_guard::{guard_sql, guard_statements, StatementKind, VettedStatement};
+use crate::transactions::{
+    record_transaction_metric, TransactionConfig, TransactionStore, TxEntry, TxState,
+};
 
 /// Result-size limits applied to every tool call.
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +81,16 @@ fn describe_base(base: &str) -> &'static str {
     }
 }
 
+/// Section 20.7 #5: the write tool's description gains the transaction usage
+/// only when the switch is on, so a default deployment is byte-identical to P1.
+fn write_description(session_transactions: bool) -> &'static str {
+    if session_transactions {
+        "Execute SQL statements with write access (DML/DDL). Dangerous: requires db:write.          Transactions: send a single BEGIN to open one and receive `transaction_id`; send          further statements with that id; end with COMMIT or ROLLBACK carrying the same id."
+    } else {
+        "Execute SQL statements with write access (DML/DDL). Dangerous: requires db:write."
+    }
+}
+
 fn schema_for(base: &str) -> Value {
     let mut schema = match base {
         "list_tables" => json!({
@@ -120,7 +135,13 @@ fn schema_for(base: &str) -> Value {
         "execute_statement" => json!({
             "type": "object",
             "properties": {
-                "sql": { "type": "string" }
+                "sql": { "type": "string" },
+                // Section 20.5.2 #1: additive, optional, and ignored by P1
+                // clients. Meaningful only when session transactions are on.
+                "transaction_id": {
+                    "type": "string",
+                    "description": "Handle returned by a single BEGIN call; send it back with every statement that belongs to the transaction."
+                }
             },
             "required": ["sql"],
             "additionalProperties": false
@@ -193,6 +214,16 @@ fn output_schema_for(base: &str) -> Option<Value> {
             "type": "object",
             "properties": {
                 "committed": { "type": "string" },
+                // Present only on calls that involve a transaction (§20.5.2 #2).
+                "transaction": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "state": { "type": "string" },
+                        "idle_expires_in_secs": { "type": "integer" },
+                        "lifetime_expires_in_secs": { "type": "integer" }
+                    }
+                },
                 "statements": { "type": "array" }
             }
         }),
@@ -211,6 +242,9 @@ pub struct DatabaseTools {
     limits: Limits,
     policies: PolicyStore,
     grants: GrantStore,
+    /// Session transactions (section 20.5). Disabled by default: an instance
+    /// built with `new` behaves exactly like P1, TCL included.
+    transactions: Arc<TransactionStore>,
 }
 
 impl DatabaseTools {
@@ -220,6 +254,7 @@ impl DatabaseTools {
             limits,
             policies: PolicyStore::new(),
             grants: GrantStore::new(),
+            transactions: Arc::new(TransactionStore::new(TransactionConfig::default())),
         }
     }
 
@@ -235,6 +270,19 @@ impl DatabaseTools {
     pub fn with_grants(mut self, grants: GrantStore) -> Self {
         self.grants = grants;
         self
+    }
+
+    /// Enable session transactions (section 20.5). Without this call the store
+    /// keeps its disabled default, so every TCL statement stays a 400.
+    pub fn with_transactions(mut self, cfg: TransactionConfig) -> Self {
+        self.transactions = Arc::new(TransactionStore::new(cfg));
+        self
+    }
+
+    /// The transaction table, shared with the server so it can run the 30s
+    /// expiry sweep against the same handles the tools use.
+    pub fn transactions(&self) -> Arc<TransactionStore> {
+        self.transactions.clone()
     }
 
     pub fn registry(&self) -> &Arc<DataSourceRegistry> {
@@ -276,7 +324,10 @@ impl DatabaseTools {
                 if self.write_tool_allowed(ctx, &handle) {
                     tools.push(ToolSpec {
                         name: format!("{id}_{WRITE_TOOL}"),
-                        description: format!("{} (data source `{id}`)", describe_base(WRITE_TOOL)),
+                        description: format!(
+                            "{} (data source `{id}`)",
+                            write_description(self.transactions.enabled())
+                        ),
                         input_schema: schema_for(WRITE_TOOL),
                         output_schema: output_schema_for(WRITE_TOOL),
                     });
@@ -406,6 +457,11 @@ impl DatabaseTools {
     }
 
     /// Run a vetted statement list on the writable pool (section 20.4).
+    ///
+    /// Three shapes arrive here: a plain autocommit batch (P1), a single `BEGIN`
+    /// that opens a transaction, and a follow-up carrying a handle. Everything
+    /// decidable without the database (TCL shape, nested BEGIN) is decided
+    /// before a connection is reserved.
     async fn call_write(
         &self,
         ctx: &TenantContext,
@@ -413,7 +469,14 @@ impl DatabaseTools {
         tool_name: &str,
         args: &Value,
     ) -> Result<Value, PlatformError> {
+        let transaction_id = opt_str(args, "transaction_id");
+        // Section 20.5.4 #6: the four gates are re-checked on every call that
+        // carries a handle. A closed gate rolls that transaction back rather
+        // than leaving a handle nobody can end.
         if !self.write_tool_allowed(ctx, handle) {
+            if let Some(id) = transaction_id.as_deref() {
+                self.abort_handle(ctx, handle.id(), id).await;
+            }
             record_statement_metric(handle.db_type(), "unknown", "denied");
             return Err(PlatformError::ToolNotFound(tool_name.to_string()));
         }
@@ -424,14 +487,64 @@ impl DatabaseTools {
             return Err(PlatformError::ConfirmationRequired(WRITE_TOOL.to_string()));
         }
         let sql = req_str(args, "sql")?;
-        let vetted = guard_statements(handle.db_type(), &sql, handle.allowed_schemas())
-            .inspect_err(|_| record_statement_metric(handle.db_type(), "unknown", "denied"))?;
+        let vetted = guard_statements(
+            handle.db_type(),
+            &sql,
+            handle.allowed_schemas(),
+            self.transactions.enabled(),
+        )
+        .inspect_err(|_| record_statement_metric(handle.db_type(), "unknown", "denied"))?;
         let adapter = handle
             .write_adapter()
             .ok_or_else(|| PlatformError::ToolNotFound(tool_name.to_string()))?;
         let max_bytes = policy.bytes_limit(self.limits.max_bytes);
         let timeout = policy.timeout_secs_or(self.limits.timeout_secs);
 
+        // Section 20.5.4 #1: a TCL statement must be the whole call. Partial
+        // execution would leave "did the transaction open?" undecidable.
+        let tcl = vetted
+            .iter()
+            .find(|statement| statement.kind == StatementKind::Tcl);
+        if tcl.is_some() && vetted.len() > 1 {
+            return Err(PlatformError::TransactionRejected(
+                "transaction control must be sent as a single-statement call".into(),
+            ));
+        }
+
+        match transaction_id {
+            Some(id) => {
+                self.continue_transaction(ctx, handle, &id, &vetted, max_bytes, timeout)
+                    .await
+            }
+            None => match tcl {
+                Some(statement) => {
+                    if !statement.is_begin() {
+                        return Err(PlatformError::TransactionRejected(
+                            "only BEGIN starts a transaction; COMMIT / ROLLBACK / SAVEPOINT need an existing transaction_id"
+                                .into(),
+                        ));
+                    }
+                    self.open_transaction(ctx, handle, &adapter, statement, max_bytes, timeout)
+                        .await
+                }
+                None => {
+                    self.run_autocommit(handle, &adapter, &vetted, max_bytes, timeout)
+                        .await
+                }
+            },
+        }
+    }
+
+    /// Autocommit path, unchanged from P1: each statement is its own
+    /// transaction and the connection goes back to the pool immediately.
+    async fn run_autocommit(
+        &self,
+        handle: &DataSourceHandle,
+        adapter: &Arc<dyn DatabaseAdapter>,
+        vetted: &[VettedStatement],
+        max_bytes: usize,
+        timeout: u64,
+    ) -> Result<Value, PlatformError> {
         let mut statements = Vec::with_capacity(vetted.len());
         let mut committed = "all";
         for (index, statement) in vetted.iter().enumerate() {
@@ -444,18 +557,7 @@ impl DatabaseTools {
             match outcome {
                 Ok(Ok(result)) => {
                     record_statement_metric(handle.db_type(), statement.kind.as_str(), "ok");
-                    statements.push(json!({
-                    "index": index,
-                    "kind": statement.kind.as_str(),
-                    "sql": statement.sql,
-                    "rows_affected": result.rows_affected,
-                    "duration_ms": result.duration_ms,
-                    "columns": result.columns,
-                    "rows": result.rows,
-                        "truncated": result.truncated,
-                        "additional_result_sets": result.additional_result_sets,
-                        "error": Value::Null,
-                    }));
+                    statements.push(statement_json(index, statement, &result));
                 }
                 Ok(Err(err)) => {
                     record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
@@ -476,6 +578,246 @@ impl DatabaseTools {
         Ok(json!({ "committed": committed, "statements": statements }))
     }
 
+    /// Open a transaction from a single `BEGIN` (§20.5.3 #1). The slot is
+    /// reserved before the connection is acquired, so exceeding the cap is a
+    /// prompt 409 instead of an `acquire_timeout` five seconds later.
+    async fn open_transaction(
+        &self,
+        ctx: &TenantContext,
+        handle: &DataSourceHandle,
+        adapter: &Arc<dyn DatabaseAdapter>,
+        statement: &VettedStatement,
+        max_bytes: usize,
+        timeout: u64,
+    ) -> Result<Value, PlatformError> {
+        let limit = self.transactions.effective_limit(handle);
+        if let Err(err) = self.transactions.reserve(handle.id(), limit).await {
+            record_transaction_metric(handle.db_type(), "rejected");
+            return Err(err);
+        }
+        let mut session = match adapter.begin_session().await {
+            Ok(session) => session,
+            Err(err) => {
+                self.transactions.release(handle.id()).await;
+                record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                return Err(err);
+            }
+        };
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(timeout),
+            session.execute(&statement.sql, statement.expect_rows, max_bytes),
+        )
+        .await;
+        let result = match outcome {
+            Ok(Ok(result)) => result,
+            Ok(Err(err)) => {
+                let _ = session.rollback().await;
+                self.transactions.release(handle.id()).await;
+                record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                record_transaction_metric(handle.db_type(), "aborted");
+                return Err(err);
+            }
+            Err(_) => {
+                let _ = session.rollback().await;
+                self.transactions.release(handle.id()).await;
+                record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                record_transaction_metric(handle.db_type(), "aborted");
+                return Err(PlatformError::Internal(format!(
+                    "statement timed out after {timeout}s"
+                )));
+            }
+        };
+
+        let now = Instant::now();
+        let cfg = *self.transactions.config();
+        let id = TransactionStore::new_id();
+        let entry = TxEntry {
+            id: id.clone(),
+            tenant_id: ctx.tenant_id.clone(),
+            user_id: ctx.user_id.clone(),
+            datasource_id: handle.id().to_string(),
+            db_type: handle.db_type(),
+            created: now,
+            last_used: now,
+            state: TxState::Open,
+            session: Some(session),
+        };
+        self.transactions.insert_reserved(entry).await;
+        record_statement_metric(handle.db_type(), statement.kind.as_str(), "ok");
+        record_transaction_metric(handle.db_type(), "began");
+        let elapsed = started.elapsed().as_millis() as u64;
+        let result = StatementOutcome {
+            duration_ms: elapsed,
+            ..result
+        };
+        Ok(tx_result(
+            "pending",
+            Some(json!({
+                "id": id,
+                "state": TxState::Open.as_str(),
+                "idle_expires_in_secs": cfg.idle_timeout_secs,
+                "lifetime_expires_in_secs": cfg.max_lifetime_secs,
+            })),
+            vec![statement_json(0, statement, &result)],
+        ))
+    }
+
+    /// Continue a transaction: identity and expiry are checked first, then the
+    /// statements run on the pinned connection (§20.5.3 #2/#3).
+    async fn continue_transaction(
+        &self,
+        ctx: &TenantContext,
+        handle: &DataSourceHandle,
+        id: &str,
+        vetted: &[VettedStatement],
+        max_bytes: usize,
+        timeout: u64,
+    ) -> Result<Value, PlatformError> {
+        let not_found = || PlatformError::TransactionNotFound(id.to_string());
+        let shared = self.transactions.get(id).await.ok_or_else(not_found)?;
+        let mut entry = shared.lock().await;
+        // Section 20.5.4 #2: another tenant's / user's / source's handle is
+        // indistinguishable from a missing one, and is never rolled back here
+        // (that would be a cross-tenant kill switch).
+        if entry.tenant_id != ctx.tenant_id
+            || entry.user_id != ctx.user_id
+            || entry.datasource_id != handle.id()
+            || entry.state != TxState::Open
+        {
+            return Err(not_found());
+        }
+
+        let cfg = *self.transactions.config();
+        if entry.is_expired(Instant::now(), &cfg) {
+            let datasource_id = entry.datasource_id.clone();
+            let db_type = entry.db_type;
+            TransactionStore::abort_locked(&mut entry).await;
+            drop(entry);
+            if self.transactions.remove(id, &datasource_id).await {
+                record_transaction_metric(db_type, "expired");
+            }
+            return Err(not_found());
+        }
+
+        // Section 20.5.4 #5: dialects disagree about a nested BEGIN (PG only
+        // warns, MySQL commits), so reject it before it reaches the database.
+        if vetted.len() == 1 && vetted[0].is_begin() {
+            return Err(PlatformError::TransactionRejected(
+                "nested BEGIN is not supported; COMMIT or ROLLBACK the open transaction first"
+                    .into(),
+            ));
+        }
+
+        let mut statements = Vec::with_capacity(vetted.len());
+        let mut committed = "pending";
+        let mut final_state = TxState::Open;
+        for (index, statement) in vetted.iter().enumerate() {
+            let started = Instant::now();
+            let outcome = match entry.session.as_mut() {
+                Some(session) => {
+                    tokio::time::timeout(
+                        Duration::from_secs(timeout),
+                        session.execute(&statement.sql, statement.expect_rows, max_bytes),
+                    )
+                    .await
+                }
+                None => {
+                    return Err(PlatformError::Internal(
+                        "transaction connection is closed".into(),
+                    ))
+                }
+            };
+            match outcome {
+                Ok(Ok(result)) => {
+                    record_statement_metric(handle.db_type(), statement.kind.as_str(), "ok");
+                    statements.push(statement_json(index, statement, &result));
+                    entry.last_used = Instant::now();
+                    if statement.is_commit() {
+                        committed = "all";
+                        final_state = TxState::Committed;
+                    } else if statement.is_full_rollback() {
+                        committed = "none";
+                        final_state = TxState::RolledBack;
+                    }
+                }
+                Ok(Err(err)) => {
+                    record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                    statements.push(failed_statement(index, statement, &err, started));
+                    TransactionStore::abort_locked(&mut entry).await;
+                    committed = "none";
+                    final_state = TxState::Aborted;
+                    break;
+                }
+                Err(_) => {
+                    record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                    let err =
+                        PlatformError::Internal(format!("statement timed out after {timeout}s"));
+                    statements.push(failed_statement(index, statement, &err, started));
+                    // Section 20.5.4 #3: a failed or timed-out statement aborts
+                    // the whole transaction; the connection is not trustworthy.
+                    TransactionStore::abort_locked(&mut entry).await;
+                    committed = "none";
+                    final_state = TxState::Aborted;
+                    break;
+                }
+            }
+        }
+
+        if final_state == TxState::Open {
+            let (idle_left, life_left) = entry.remaining(Instant::now(), &cfg);
+            return Ok(tx_result(
+                committed,
+                Some(json!({
+                    "id": id,
+                    "state": TxState::Open.as_str(),
+                    "idle_expires_in_secs": idle_left,
+                    "lifetime_expires_in_secs": life_left,
+                })),
+                statements,
+            ));
+        }
+
+        // Terminal: drop the pinned connection (COMMIT / ROLLBACK already ran,
+        // or abort_locked rolled it back) and free the slot.
+        entry.session = None;
+        entry.state = final_state;
+        let datasource_id = entry.datasource_id.clone();
+        let db_type = entry.db_type;
+        drop(entry);
+        if self.transactions.remove(id, &datasource_id).await {
+            let outcome = match final_state {
+                TxState::Committed => "committed",
+                TxState::RolledBack => "rolled_back",
+                _ => "aborted",
+            };
+            record_transaction_metric(db_type, outcome);
+        }
+        Ok(tx_result(
+            committed,
+            Some(json!({ "id": id, "state": final_state.as_str() })),
+            statements,
+        ))
+    }
+
+    /// Roll a handle back because a gate closed under it (§20.5.4 #6). Never
+    /// touches another tenant's / data source's handle.
+    async fn abort_handle(&self, ctx: &TenantContext, datasource_id: &str, id: &str) {
+        let Some(shared) = self.transactions.get(id).await else {
+            return;
+        };
+        let mut entry = shared.lock().await;
+        if entry.tenant_id != ctx.tenant_id || entry.datasource_id != datasource_id {
+            return;
+        }
+        let db_type = entry.db_type;
+        TransactionStore::abort_locked(&mut entry).await;
+        drop(entry);
+        if self.transactions.remove(id, datasource_id).await {
+            record_transaction_metric(db_type, "aborted");
+        }
+    }
+
     fn row_limit(&self, args: &Value, policy: &ToolPolicy) -> usize {
         // A policy that caps at 0 rows is meaningless — keep the clamp bounds valid.
         let cap = policy.rows_limit(self.limits.max_rows).max(1);
@@ -485,6 +827,34 @@ impl DatabaseTools {
             .unwrap_or(cap)
             .clamp(1, cap)
     }
+}
+
+/// One successful statement in the section 20.4 result shape.
+fn statement_json(index: usize, statement: &VettedStatement, result: &StatementOutcome) -> Value {
+    json!({
+        "index": index,
+        "kind": statement.kind.as_str(),
+        "sql": statement.sql,
+        "rows_affected": result.rows_affected,
+        "duration_ms": result.duration_ms,
+        "columns": result.columns,
+        "rows": result.rows,
+        "truncated": result.truncated,
+        "additional_result_sets": result.additional_result_sets,
+        "error": Value::Null,
+    })
+}
+
+/// Build the result envelope, adding `transaction` only when the call involved
+/// one (section 20.5.2 #2 keeps autocommit responses byte-identical to P1).
+fn tx_result(committed: &str, transaction: Option<Value>, statements: Vec<Value>) -> Value {
+    let mut map = Map::new();
+    map.insert("committed".into(), json!(committed));
+    if let Some(transaction) = transaction {
+        map.insert("transaction".into(), transaction);
+    }
+    map.insert("statements".into(), Value::Array(statements));
+    Value::Object(map)
 }
 
 /// §10: a `confirm_required` tool only runs when the call carries
@@ -518,6 +888,9 @@ fn error_code(err: &PlatformError) -> &'static str {
         PlatformError::BadRequest(_) => "BadRequest",
         PlatformError::ConfirmationRequired(_) => "ConfirmationRequired",
         PlatformError::ToolNotFound(_) => "ToolNotFound",
+        PlatformError::TransactionNotFound(_) => "TransactionNotFound",
+        PlatformError::TransactionRejected(_) => "TransactionRejected",
+        PlatformError::TransactionLimitReached(_) => "TransactionLimitReached",
         PlatformError::Internal(_) => "Internal",
         _ => "Error",
     }

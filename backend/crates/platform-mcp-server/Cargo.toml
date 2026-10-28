@@ -16,9 +16,11 @@ tokio = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
+uuid = { workspace = true }
 
 [dev-dependencies]
 testcontainers = { workspace = true }
 testcontainers-modules = { workspace = true }
 tempfile = { workspace = true }
 sqlx = { workspace = true }
+secrecy = { workspace = true }
