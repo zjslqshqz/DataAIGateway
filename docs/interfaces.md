@@ -929,3 +929,94 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
   - 与调度循环共用同一批存储原语（oldest-first、批量 1000），语义一致。
 - 指标 `platform_audit_purged_total`（counter）：`purge_once` 每批删除后按删除行数累加（中途失败也如实计数），前缀 `platform_`。仅在装配了 recorder 的进程（`platform-server` 的 `/metrics`、由保留循环触发）可见；CLI 单跑无 exporter，只输出上述 JSON。
 - **指标加租户维度（BE3，2026-10-17 冻结）**：`platform_audit_purged_total` 改为带 `tenant` label 的 counter（`IntCounterVec`）：per-tenant 清理记 `tenant="<id>"`，全局清理批记 `tenant="__global__"`（与限流 `__global__` 口径一致）。
+
+---
+
+## 18. M10 契约（2026-10-28 冻结，P0-1 / P0-2）
+
+> 来源 `docs/dev-plan-v4.md §2.1 / §2.2`。**先冻结契约再动代码**（v4 §7.3）。本节只写「外部可见语义 + 跨 crate 边界」，实现细节留给各自 crate。
+
+### 18.1 租户硬边界（P0-1）
+
+**判定顺序（两层，缺一不可）**
+
+1. **租户硬边界**：数据源所属租户 `handle.tenant_id` 必须等于调用者 `ctx.tenant_id`；
+2. 通过后再走 §11 授权（`datasource` 层 + `tool` / `operation` 层）。
+
+硬边界**在授权之前**，且**对所有角色生效（含 `admin`）**：管理面可以「看所有租户」，数据面不行——MCP 端口与 `/api/v1/mcp/*` 镜像都只服务调用者本租户。
+
+**受影响面（全部必须走同一判定）**
+
+| 面 | 无租户归属时的表现 |
+|---|---|
+| `tools/list` | 该数据源的工具**不出现**（不报错） |
+| `tools/call` | `DataSourceNotFound`（**404**，不用 `Forbidden`，避免成为 id 存在性探针） |
+| `resources/list` / `templates/list` | 不出现 |
+| `resources/read` | NotFound |
+| `prompts/get`（带 `datasource_id` 参数） | NotFound |
+| `GET /api/v1/mcp/tools` / `resources` / `prompts` | 同 MCP 侧（同一 catalog / tools 实例） |
+
+**数据来源**
+
+- `DataSourceHandle` 新增 `tenant_id: String`（`datasources.tenant_id` 早已存在，**不新增迁移**）；
+- `DataSourceSpec` 新增 `tenant_id: String`（`spec_from_record` 从记录填充；`DataSourceSpec::new` 显式传参）；
+- `fingerprint` **纳入** `tenant_id`（跨租户同名 id 不允许复用池）。
+
+**`allows_datasource` 语义收敛**
+
+- `TenantContext::allows_datasource` 的**空数组 = 本租户全部数据源**（不再是「全平台全部」）；
+- `admin` 的短路只保留在 §11 授权层（`GrantStore`），不再隐含跨租户。
+
+**验收（DoD）**
+
+- 双租户真 PG 用例：租户 B 的 `tools/list` 不含 A 的 `ds_*`；B 直呼 A 的工具 → 404；`resources/read db://a/tables` → NotFound；
+- **反向用例**：把硬边界判定注释掉后上述用例必须变红；
+- 既有单租户用例（含 e2e 快照）不回归。
+
+### 18.2 Agent 独立身份：API Key（P0-2）
+
+**密钥格式（冻结）**
+
+- 明文：`pk_` + 32 位小写 hex（沿用 `ApiKeyRepo::create` 现有生成器）；仅创建响应出现一次，**不落库、不落日志、不回显**；
+- 存储：`api_keys.key_hash` = SHA-256 hex（`platform_storage::hash_api_key` 仍是唯一实现）。
+
+**MCP 传输（冻结）：`Authorization: Bearer pk_...`**
+
+- MCP 端口（3001）改用**复合 AuthProvider**：token 以 `pk_` 开头 → API Key 校验；否则按 JWT 校验；
+- `X-API-Key` 头继续由 `ApiKeyAuth` 中间件支持（REST/兼容路径），两者语义一致；
+- **吊销即时生效**：每请求查库校验，不加 TTL 缓存；
+- 校验失败 / 吊销 / 禁用一律 401，响应不区分原因。
+
+**管理端点（新增，均在 `/api/v1` 下，权限 `settings:manage`）**
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/api-keys` | — | 本租户 key 列表（不含 hash/明文），按 `created_at` 倒序 |
+| POST | `/api-keys` | `{name, role?, datasource_ids?, expires_at?}` | `201`：`{key: ApiKeyView, raw_key}`（**明文仅此一次**） |
+| DELETE | `/api-keys/{id}` | — | `204`；不存在或跨租户 → `404` |
+
+- `ApiKeyView` 字段：`id, name, role, datasource_ids, enabled, created_at, last_used_at, revoked_at`；
+- `role` 缺省 `viewer`；**不得超过调用者角色**（admin > operator > viewer），否则 `403`；
+- `datasource_ids` 缺省空数组（= 本租户全部，§18.1 语义）；**必须全部属于本租户**，否则 `400`；
+- `name` 必填、trim 后非空、≤ 64 字符；同租户内允许重名；
+- 所有列表/撤销按 `ctx.tenant_id` 过滤（跨租户不可见）。
+
+**CLI（无 UI 场景）**
+
+- `platform-cli api-key issue --tenant <id> --name <n> [--role <r>] [--datasource <id>]...`：打印 `{id, raw_key}`（stdout 一次性输出，不写日志）；
+- `platform-cli api-key revoke --tenant <id> --id <id>`；`platform-cli api-key list --tenant <id>`。
+
+**前端**
+
+- `/api-keys` 页：列表（名称/角色/数据源数/状态/创建时间/最后使用）+ 新建（角色、数据源多选）+ 吊销（二次确认）；
+- 新建成功后**只此一次**展示明文，提供复制；关闭后不可再取；
+- i18n key 中英齐备（§16.3 基线）。
+
+**验收（DoD）**
+
+- 用新签 key 直连 MCP 3001 `tools/list` 成功；吊销后同 key 立即 401；
+- key 的 `tenant_id` 生效：跨租户数据源仍被 §18.1 拦住（404）；
+- 明文不出现在库、日志、后续 GET 响应中；
+- 权限矩阵：`viewer` 调 `POST /api-keys` → 403；
+- 反向用例：去掉 role 上限校验后「operator 签发 admin key」用例必须变红。
+
