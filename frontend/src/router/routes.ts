@@ -74,6 +74,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.audit', icon: 'FileTextOutlined', roles: ['admin', 'operator'] },
       },
       {
+        path: 'admin-changes',
+        name: 'admin-changes',
+        component: () => import('@/views/admin-changes/index.vue'),
+        meta: { title: 'menu.adminChanges', icon: 'HistoryOutlined', roles: ['admin', 'operator'] },
+      },
+      {
         path: 'settings',
         name: 'settings',
         component: () => import('@/views/settings/index.vue'),

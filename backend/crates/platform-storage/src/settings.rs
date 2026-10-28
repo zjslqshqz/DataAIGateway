@@ -113,6 +113,22 @@ impl SettingsRepo {
         Ok(())
     }
 
+    /// Remove one managed setting (A1 rollback: a key that did not exist
+    /// before the change is deleted rather than set to `null`).
+    pub async fn delete(&self, tenant_id: &str, key: &str) -> Result<bool, PlatformError> {
+        if !is_managed_key(key) {
+            return Err(PlatformError::Config(format!(
+                "unknown setting key: `{key}`"
+            )));
+        }
+        let result = sqlx::query("DELETE FROM settings WHERE tenant_id = $1 AND key = $2")
+            .bind(tenant_id)
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// All managed settings for a tenant, keyed by setting name.
     pub async fn get_all(&self, tenant_id: &str) -> Result<BTreeMap<String, Value>, PlatformError> {
         let rows = sqlx::query_as::<_, (String, Value)>(
