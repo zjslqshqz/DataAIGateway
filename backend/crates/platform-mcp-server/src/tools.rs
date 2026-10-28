@@ -301,7 +301,7 @@ impl DatabaseTools {
                 }
                 "execute_query" => {
                     let sql = req_str(args, "sql")?;
-                    guard_sql(handle.db_type(), &sql)?;
+                    guard_sql(handle.db_type(), &sql, handle.allowed_schemas())?;
                     json!(adapter.execute_readonly(&sql, limit).await?)
                 }
                 "sample_data" => {

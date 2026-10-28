@@ -62,6 +62,7 @@ config/   默认配置 default.yaml
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
 - **六个工具声明 `output_schema`**（§16.2）：`tools/list` 报文携带 `outputSchema`，与真实 `structured_content` 形状一致（查询类含 `columns`/`rows`/`row_count`/`truncated`/`duration_ms`；`describe_table` 含 §15.2 新字段），便于 Agent 稳定解析。
+- **schema 白名单真生效（M11 B1，2026-10-28，`interfaces.md §8.3`）**：`execute_query` 在只读守卫之外增加**关系级 schema 检查**——AST 中每个限定名（`schema.table`，MySQL 三段取倒数第二段）必须在数据源的 `allowed_schemas` 内，否则 `SqlRejected`；`pg_catalog` / `information_schema` 等系统 schema 在空白名单下**默认拒**，显式列入才放行。`list_schemas` / `search_schema` 只返回白名单内 schema；三个方言的 `list_tables` / `describe_table` / `sample_data` 的 `schema` 参数统一走 `guarded_schema`（SQLite 此前完全忽略）。
 - **按工具治理策略**（interfaces v2 §10）：`enabled` 关闭则工具**从 `tools/list` 消失**且直接调用得 404；`confirm_required` 要求调用带 `{"confirm": true}` 否则 409；`max_rows`/`max_bytes`/`timeout_secs`/`qps` **覆盖全局默认**。未配置策略的工具行为完全不变。
 - 传输：**Streamable HTTP（3001，独立监听）** 与 **stdio**；每个 MCP 请求需带 `Mcp-Method` 头与 `params._meta` 协议版本。
 - **resources / prompts**（interfaces v2 §12，D3 决策）：`resources/list`、`resources/templates/list`、`resources/read`、`prompts/list`、`prompts/get` 五个方法均已实现并在真实 3001 传输上实测通过。资源为每个可见数据源的 `db://<id>/schemas`、`db://<id>/tables` 与 DDL 模板；提示词为 `analyze_table`、`explain_query`。授权复用 §11：资源按数据源层 + `datasource:read`，提示词渲染额外按参数 `datasource_id` 判数据源层。**注意：`resources/read` 与 `prompts/get` 需带 `Mcp-Name` 头**（SEP-2243）。
@@ -371,9 +372,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **修复**：`frontend/src/api/settings.ts` 包一层 `{ settings: data }`；`e2e/17-tool-policy-quota.spec.ts` 覆盖「填 0 → 保存 → 回读 0」后转绿。
     - **教训**：`pnpm verify`（类型/构建）与后端契约不校验请求体形状，只有端到端用例能发现；新增 UI 保存路径时应同时补一条 e2e。
 
-
-
-
+18. **M11 B1：`allowed_schemas` 真生效（2026-10-28）**：契约先冻结（`interfaces.md §8.3`，修订 `guard_sql` 签名 + 预检一致性），再动码。核查结论（开工时已 `grep` 复核）：`execute_query` 只做只读判定（`tools.rs` 调用 `guard_sql` 不带白名单），`list_schemas` / `search_schema` 完全不看 `allowed_schemas`，SQLite 适配器连字段都没有——白名单此前**只在 3 个套 schema 参数的工具上生效**。
+    - **守卫**：`Guard` 新增关系访问器 `pre_visit_relation`，取限定名的 schema 段比对白名单；空白名单 = 除系统 schema 外不限；系统 schema（PG `pg_catalog`/`information_schema`/`pg_toast`、MySQL `mysql`/`information_schema`/`performance_schema`/`sys`）默认拒，显式列入才放行。CTE / 子查询 / JOIN / `EXPLAIN` 走同一访问器。未限定名跟随 `search_path`，不做静态解析（`SET` 不在只读白名单内，调用方无法改写）。
+    - **发现类工具**：`list_schemas`、`search_schema` 按白名单过滤（PG/MySQL）；SQLite 适配器补 `allowed_schemas` 字段（`with_allowed_schemas`），`list_tables`/`describe_table`/`sample_data` 统一走 `guarded_schema`（默认 `main`）。
+    - **预检一致**：`POST /api/v1/mcp/sql/precheck` 传入数据源自己的 `allowed_schemas`，与 `execute_query` 单一来源。
+    - **验证**：`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test -p platform-mcp-server -p platform-datasource -p platform-admin --lib` = 36 / 25 / 57 全通过；**真 PG16**：`platform-admin --test sql_precheck_http` 4/4（新增 HTTP 级 200 + `allowed:false` 用例）；`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault -- --ignored` 5/5（PG 用例内扩出双 schema 白名单断言，含空白名单对照组）。**CI 首跑抓到一处真问题**：新增独立 PG 用例会**再固定映射 5432**，与既有 PG 用例并行时 `Bind for 0.0.0.0:5432 failed`；改为并入既有 PG 用例（单容器、两次注册）后转绿——容器用例**不要新增第二个固定端口的同类容器**。
+    - **反向验证**：把 `pre_visit_relation` 改成恒 `Continue` → `system_schemas_are_denied_by_default` / `allow_list_rejects_other_qualified_schemas` / `mysql_three_part_names_check_the_second_to_last_part` 三个用例 FAILED；把 `schema_visible` 改成恒 `true` → `sqlite_schema_allow_list_filters_discovery` FAILED；把预检改回 `&[]` → `precheck_honours_the_datasource_schema_allow_list` FAILED（`left: true, right: false`）。恢复后全部转绿。
+    - **未覆盖**：MySQL `SHOW … FROM <schema>` 的 scope 名在 AST 中不是 relation，本批不检查（已写入 §8.3）；`information_schema` 若需在 `execute_query` 中查询，须显式加入白名单（对空白名单数据源是行为变化）。
 
 ---
 

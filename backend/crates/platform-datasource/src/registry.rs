@@ -234,7 +234,10 @@ impl DataSourceRegistry {
                     .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
                     .connect_with(opts)
                     .await?;
-                Arc::new(SqliteAdapter::new(pool, spec.statement_timeout_secs))
+                Arc::new(
+                    SqliteAdapter::new(pool, spec.statement_timeout_secs)
+                        .with_allowed_schemas(spec.allowed_schemas.clone()),
+                )
             }
         };
 

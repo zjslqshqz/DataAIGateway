@@ -15,10 +15,13 @@
 
 mod support;
 
-use platform_core::{GrantStore, Role};
+use chrono::Utc;
+use platform_core::{DataSourceStatus, DatabaseType, GrantStore, Role};
+use platform_storage::{DataSourceRecord, DataSourceRepo, NewTenant, TenantRepo};
 use serde_json::json;
+use sqlx::PgPool;
 
-use support::{build_state, deny_tool_call, lazy_pool, live_pool, post_json, token};
+use support::{build_state, deny_tool_call, lazy_pool, live_pool, post_json, token, Harness};
 
 const PRECHECK_PATH: &str = "/api/v1/mcp/sql/precheck";
 
@@ -86,4 +89,94 @@ async fn precheck_without_a_token_is_401() {
 
     assert_eq!(status.as_u16(), 401, "envelope: {envelope}");
     assert_eq!(envelope["code"], 401);
+}
+
+/// A fresh tenant per test, so the data source below never collides with a
+/// concurrent run against the same database.
+async fn fresh_tenant(pool: &PgPool, label: &str) -> String {
+    let id = format!("{label}-{}", uuid::Uuid::new_v4());
+    TenantRepo::new(pool.clone())
+        .create(NewTenant::new(&id, label))
+        .await
+        .expect("tenant should be created")
+        .id
+}
+
+fn admin_token(harness: &Harness, tenant: &str) -> String {
+    harness
+        .auth
+        .issue_token("b1-user", tenant, Role::Admin, Vec::new())
+        .expect("token should sign")
+}
+
+/// A Postgres source that only allows the `public` schema.
+fn public_only_source(id: &str, tenant: &str) -> DataSourceRecord {
+    DataSourceRecord {
+        id: id.into(),
+        tenant_id: tenant.into(),
+        name: "b1-public-only".into(),
+        db_type: DatabaseType::Postgres,
+        host: Some("pg.internal".into()),
+        port: Some(5432),
+        database: Some("app".into()),
+        username: Some("readonly".into()),
+        credential_ref: json!({ "type": "env", "var": "PG_PASSWORD" }),
+        credential_enc: None,
+        key_version: None,
+        pool_config: json!({}),
+        readonly: true,
+        allowed_schemas: vec!["public".into()],
+        status: DataSourceStatus::Enabled,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+    }
+}
+
+/// B1 (`docs/interfaces.md` §8.3 #6): the precheck runs the same guard with the
+/// data source's own `allowed_schemas`, so a statement it rejects can never be
+/// accepted later by `execute_query`.
+///
+/// Reverse case: with the allow-list ignored (the pre-B1 behaviour) both bodies
+/// answer `allowed: true` and the first assertion goes red.
+#[tokio::test]
+async fn precheck_honours_the_datasource_schema_allow_list() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "b1-precheck").await;
+    let datasource = format!("b1-ds-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    DataSourceRepo::new(pool.clone())
+        .save(&public_only_source(&datasource, &tenant))
+        .await
+        .expect("data source should be saved");
+
+    let harness = build_state(pool, GrantStore::new());
+    let bearer = admin_token(&harness, &tenant);
+
+    let (status, envelope) = post_json(
+        &harness.app,
+        PRECHECK_PATH,
+        Some(&bearer),
+        json!({ "datasource_id": datasource, "sql": "SELECT * FROM secret.users" }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
+    assert_eq!(envelope["data"]["allowed"], json!(false));
+    assert!(
+        envelope["data"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("schema `secret` is not allowed"),
+        "reason should name the rejected schema: {envelope}"
+    );
+
+    let (status, envelope) = post_json(
+        &harness.app,
+        PRECHECK_PATH,
+        Some(&bearer),
+        json!({ "datasource_id": datasource, "sql": "SELECT * FROM public.users" }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
+    assert_eq!(envelope["data"]["allowed"], json!(true));
 }

@@ -10,7 +10,7 @@
 
 mod support;
 
-use platform_core::{DatabaseType, HealthStatus};
+use platform_core::{DatabaseType, HealthStatus, PlatformError};
 use platform_datasource::{
     CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver, PoolConfig,
 };
@@ -47,10 +47,13 @@ async fn postgres_builds_pool_and_lists_tables() {
         .connect(&admin_url)
         .await
         .expect("connect to seed");
-    sqlx::query("CREATE TABLE seeded (id INT PRIMARY KEY, name TEXT)")
-        .execute(&pool)
-        .await
-        .expect("create table");
+    for stmt in [
+        "CREATE TABLE seeded (id INT PRIMARY KEY, name TEXT)",
+        "CREATE SCHEMA secret",
+        "CREATE TABLE secret.hidden (id INT PRIMARY KEY)",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.expect("seed schema");
+    }
 
     std::env::set_var("DS_TEST_PG_PW", "postgres");
     let registry = DataSourceRegistry::new();
@@ -83,6 +86,53 @@ async fn postgres_builds_pool_and_lists_tables() {
         tables.iter().any(|t| t.name == "seeded"),
         "seeded table missing"
     );
+
+    // B1 (`docs/interfaces.md` §8.3 #5): the registration above has an empty
+    // allow-list and therefore still sees `secret` — that is the control half,
+    // so the filtered assertions below cannot pass vacuously.
+    let open_schemas = handle.adapter().list_schemas().await.expect("list schemas");
+    assert!(
+        open_schemas.iter().any(|s| s == "secret"),
+        "{open_schemas:?}"
+    );
+    assert!(!handle
+        .adapter()
+        .search_schema("hidden")
+        .await
+        .expect("search")
+        .is_empty());
+
+    let mut restricted_spec = spec.clone();
+    restricted_spec.id = "pg-restricted".into();
+    restricted_spec.allowed_schemas = vec!["public".into()];
+    let restricted = registry
+        .register_from_spec(&restricted_spec, &EnvResolver)
+        .await
+        .expect("register restricted postgres");
+
+    let schemas = restricted
+        .adapter()
+        .list_schemas()
+        .await
+        .expect("list schemas");
+    assert!(schemas.iter().any(|s| s == "public"), "{schemas:?}");
+    assert!(
+        !schemas.iter().any(|s| s == "secret"),
+        "`secret` leaked into list_schemas: {schemas:?}"
+    );
+    assert!(
+        restricted
+            .adapter()
+            .search_schema("hidden")
+            .await
+            .expect("search")
+            .is_empty(),
+        "`secret.hidden` leaked into search_schema"
+    );
+    assert!(matches!(
+        restricted.adapter().list_tables(Some("secret")).await,
+        Err(PlatformError::Forbidden)
+    ));
 
     let report = registry.health_check("pg").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);

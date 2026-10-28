@@ -366,8 +366,12 @@ pub async fn render_prompt(
 /// Map a data-source dialect + statement through the shared read-only guard to
 /// the precheck payload. Pure so the verdict contract is unit-tested here
 /// without standing up a full `AdminState`.
-fn precheck_verdict(db_type: DatabaseType, sql: &str) -> SqlPrecheckResult {
-    match guard_sql(db_type, sql) {
+fn precheck_verdict(
+    db_type: DatabaseType,
+    sql: &str,
+    allowed_schemas: &[String],
+) -> SqlPrecheckResult {
+    match guard_sql(db_type, sql, allowed_schemas) {
         Ok(()) => SqlPrecheckResult {
             allowed: true,
             reason: None,
@@ -404,6 +408,7 @@ pub async fn sql_precheck(
     Ok(Json(ApiResponse::ok(precheck_verdict(
         record.db_type,
         &sql,
+        &record.allowed_schemas,
     ))))
 }
 
@@ -413,14 +418,14 @@ mod tests {
 
     #[test]
     fn verdict_allows_a_read_only_statement() {
-        let r = precheck_verdict(DatabaseType::Sqlite, "SELECT 1");
+        let r = precheck_verdict(DatabaseType::Sqlite, "SELECT 1", &[]);
         assert!(r.allowed);
         assert_eq!(r.reason, None);
     }
 
     #[test]
     fn verdict_rejects_a_write_with_the_guard_reason() {
-        let r = precheck_verdict(DatabaseType::Sqlite, "DROP TABLE t");
+        let r = precheck_verdict(DatabaseType::Sqlite, "DROP TABLE t", &[]);
         assert!(!r.allowed);
         assert!(
             r.reason
@@ -435,17 +440,47 @@ mod tests {
     fn verdict_rejects_an_empty_statement() {
         // §15.1 (revised): blank input is a 200 + `allowed:false`, never a 400,
         // so the panel's debounced calls do not spray error toasts.
-        let r = precheck_verdict(DatabaseType::Sqlite, "   ");
+        let r = precheck_verdict(DatabaseType::Sqlite, "   ", &[]);
         assert!(!r.allowed);
         assert!(r.reason.as_deref().is_some_and(|m| m.contains("empty")));
     }
 
+    /// §8.3 #6: the precheck uses the data source's own allow-list, so a
+    /// statement it rejects can never be accepted later by `execute_query`.
+    #[test]
+    fn verdict_applies_the_datasource_schema_allow_list() {
+        let allowed = vec!["public".to_string()];
+        assert!(
+            precheck_verdict(
+                DatabaseType::Postgres,
+                "SELECT * FROM public.users",
+                &allowed
+            )
+            .allowed
+        );
+        let r = precheck_verdict(
+            DatabaseType::Postgres,
+            "SELECT * FROM secret.users",
+            &allowed,
+        );
+        assert!(!r.allowed);
+        assert!(
+            r.reason
+                .as_deref()
+                .is_some_and(|m| m.contains("schema `secret` is not allowed")),
+            "reason: {:?}",
+            r.reason
+        );
+    }
+
     #[test]
     fn success_payload_omits_reason_on_the_wire() {
-        let ok = serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "SELECT 1")).unwrap();
+        let ok =
+            serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "SELECT 1", &[])).unwrap();
         assert_eq!(ok, serde_json::json!({ "allowed": true }));
         let rejected =
-            serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "DELETE FROM t")).unwrap();
+            serde_json::to_value(precheck_verdict(DatabaseType::Sqlite, "DELETE FROM t", &[]))
+                .unwrap();
         assert_eq!(rejected["allowed"], serde_json::json!(false));
         assert!(rejected["reason"].is_string());
     }
