@@ -453,6 +453,7 @@ impl DatabaseTools {
                     "columns": result.columns,
                     "rows": result.rows,
                         "truncated": result.truncated,
+                        "additional_result_sets": result.additional_result_sets,
                         "error": Value::Null,
                     }));
                 }
@@ -504,6 +505,7 @@ fn failed_statement(
         "columns": Vec::<String>::new(),
         "rows": Vec::<Vec<Value>>::new(),
         "truncated": false,
+        "additional_result_sets": 0,
         "error": { "code": error_code(err), "message": err.to_string() },
     })
 }

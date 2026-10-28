@@ -22,6 +22,9 @@ pub struct StatementOutcome {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
     pub truncated: bool,
+    /// Result sets the statement produced beyond the first (`CALL` on MySQL).
+    /// Only the first set's `columns` / `rows` are returned (§20.4 #8).
+    pub additional_result_sets: u32,
     pub duration_ms: u64,
 }
 
@@ -331,6 +334,68 @@ macro_rules! collect_write {
     }};
 }
 
+/// Collect the **first** result set of a `fetch_many` stream and count the
+/// rest (§20.4 #8). The stream is always drained — an unread result set would
+/// poison the pooled connection — but only the first set's rows are kept.
+macro_rules! collect_first_set {
+    ($stream:expr, $max_bytes:expr, $convert:expr) => {{
+        let max_bytes = $max_bytes.max(1);
+        let mut columns: Vec<String> = Vec::new();
+        let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
+        let mut bytes = 2usize;
+        let mut truncated = false;
+        let mut set_index: u32 = 0;
+        let mut failure: Option<PlatformError> = None;
+
+        let stream = $stream;
+        futures_util::pin_mut!(stream);
+        while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+            match item {
+                Err(err) => {
+                    failure = Some(err.into());
+                    break;
+                }
+                // A result set ended: anything after this belongs to the next one.
+                Ok(sqlx::Either::Left(_done)) => set_index += 1,
+                Ok(sqlx::Either::Right(row)) => {
+                    if set_index > 0 {
+                        continue; // count only; keep draining
+                    }
+                    if columns.is_empty() {
+                        columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                    }
+                    if truncated {
+                        continue;
+                    }
+                    if rows.len() >= HARD_FETCH_CAP {
+                        truncated = true;
+                        continue;
+                    }
+                    let values: Vec<serde_json::Value> = (0..row.columns().len())
+                        .map(|i| $convert(&row, i))
+                        .collect();
+                    let len = serde_json::to_string(&values).map(|s| s.len()).unwrap_or(0);
+                    let sep = if rows.is_empty() { 0 } else { 1 };
+                    if !rows.is_empty() && bytes + sep + len > max_bytes {
+                        truncated = true;
+                        continue;
+                    }
+                    bytes += sep + len;
+                    let oversize = bytes > max_bytes;
+                    rows.push(values);
+                    if oversize {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+
+        match failure {
+            Some(err) => Err(err),
+            None => Ok((columns, rows, truncated, set_index.saturating_sub(1))),
+        }
+    }};
+}
 pub struct PgAdapter {
     pool: PgPool,
     allowed_schemas: Vec<String>,
@@ -629,6 +694,8 @@ impl DatabaseAdapter for PgAdapter {
             columns,
             rows,
             truncated,
+            // PG `CALL` returns no result sets; `DML … RETURNING` returns one.
+            additional_result_sets: 0,
             duration_ms: started.elapsed().as_millis() as u64,
         })
     }
@@ -928,13 +995,23 @@ impl DatabaseAdapter for MySqlAdapter {
             .await?;
         let outcome = async {
             if expect_rows {
-                let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *conn);
-                let (columns, rows, truncated) = collect_write!(stream, max_bytes, mysql_value)?;
+                // Simple protocol on purpose: `CALL` yields one result set per
+                // `SELECT`, and prepared statements do not expose the extras.
+                let stream = sqlx::raw_sql(AssertSqlSafe(sql.to_string())).fetch_many(&mut *conn);
+                let (columns, rows, truncated, sets_seen) =
+                    collect_first_set!(stream, max_bytes, mysql_value)?;
+                // MySQL closes a `CALL` with its own status packet, which shows
+                // up as one extra result-set boundary; it is not a result set.
+                let trailing_ok =
+                    u32::from(sql.trim_start().to_ascii_uppercase().starts_with("CALL"));
+                // `sets_seen` is already "beyond the first set".
+                let additional_result_sets = sets_seen.saturating_sub(trailing_ok);
                 Ok::<StatementOutcome, PlatformError>(StatementOutcome {
                     rows_affected: 0,
                     columns,
                     rows,
                     truncated,
+                    additional_result_sets,
                     duration_ms: 0,
                 })
             } else {
@@ -1216,6 +1293,8 @@ impl DatabaseAdapter for SqliteAdapter {
                         columns,
                         rows,
                         truncated,
+                        // SQLite has no multi-result-set path.
+                        additional_result_sets: 0,
                         duration_ms: 0,
                     })
                 } else {

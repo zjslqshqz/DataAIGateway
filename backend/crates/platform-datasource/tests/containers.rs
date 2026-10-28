@@ -228,6 +228,7 @@ async fn postgres_builds_pool_and_lists_tables() {
         .await
         .expect("insert through write pool");
     assert_eq!(inserted.rows_affected, 1);
+    assert_eq!(inserted.additional_result_sets, 0);
     assert!(inserted.columns.is_empty() && inserted.rows.is_empty());
 
     // §20.9 wants both halves on the **same** data source: the row lands via
@@ -256,6 +257,8 @@ async fn postgres_builds_pool_and_lists_tables() {
         vec!["id".to_string(), "name".to_string()]
     );
     assert_eq!(returning.rows.len(), 1);
+    // PG's `CALL` cannot produce result sets; a single set stays single.
+    assert_eq!(returning.additional_result_sets, 0);
 
     // … while the same INSERT is refused by that source's read-only pool, so
     // the assertions above cannot pass on a single shared pool (§20.9).
@@ -404,6 +407,7 @@ async fn mysql_builds_pool_and_lists_tables() {
         .await
         .expect("insert through write pool");
     assert_eq!(inserted.rows_affected, 1);
+    assert_eq!(inserted.additional_result_sets, 0);
 
     // Both halves on the same source (§20.9): the row written through the write
     // pool is visible to the read pool, which still refuses to write.
@@ -432,6 +436,26 @@ async fn mysql_builds_pool_and_lists_tables() {
         }
         other => panic!("unexpected error: {other:?}"),
     }
+
+    // §20.4 #8 / §20.10 P2a: `CALL` yields one result set per `SELECT`; only
+    // the first is returned, the rest are counted (and must still be drained).
+    sqlx::raw_sql(
+        "CREATE PROCEDURE two_sets() BEGIN SELECT 41 AS first_set; SELECT 42 AS second_set; END",
+    )
+    .execute(&pool)
+    .await
+    .expect("create procedure");
+    let called = write
+        .execute_statement("CALL two_sets()", true, 5 * 1024 * 1024)
+        .await
+        .expect("call procedure");
+    assert_eq!(called.columns, vec!["first_set".to_string()]);
+    assert_eq!(called.rows.len(), 1);
+    assert_eq!(called.rows[0][0].as_i64(), Some(41));
+    assert_eq!(
+        called.additional_result_sets, 1,
+        "second result set was not counted"
+    );
 
     let report = registry.health_check("mysql").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);

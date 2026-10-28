@@ -1311,6 +1311,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
       "columns": ["id"],
       "rows": [[1]],
       "truncated": false,
+      "additional_result_sets": 0,
       "error": null
     }
   ]
@@ -1318,6 +1319,8 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 ```
 
 `ddl` / `tcl` 的 `columns` / `rows` 为空数组；`rows_affected` 取驱动报告值（DDL 常为 0）。`error` 为 `{code, message}` 时该语句失败且停止。
+
+`additional_result_sets`（2026-10-28 追加，**加法变更**，见 §20.10）：一条语句产生多个结果集时（当前只有 MySQL 的 `CALL`），`columns` / `rows` 只承载**第一个**结果集，其余仅计数。PG / SQLite 恒为 `0`（PG 的 `CALL` 不返回结果集，`DML … RETURNING` 只有一组）。旧客户端忽略该字段即与 P1 行为一致。
 
 ### 20.5 事务（P2，独立 PR，本契约一并冻结形状）
 
@@ -1343,6 +1346,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 ### 20.8 兼容性
 
 - **默认全关**：升级后行为零变化；`tools/list` 不变；旧客户端忽略新字段。
+- **响应字段加法**（2026-10-28）：`execute_statement` 的每条语句结果新增 `additional_result_sets`；只增不改，旧客户端忽略即与 P1 等价（P1 行为 = 该字段恒 `0`）。
 - 破坏性：`Permission::ALL` 由 6 变 7（穷举测试需同步）；新增列有默认值，无需回填。
 - 回滚：置 `mcp.privileged_write_enabled=false` 即整体关闭，无需回滚迁移。
 - 与 §19 的关系：B2 的 `QueryLimits` 只服务只读路径；写路径复用同一 `max_bytes` 口径，不复用只读守卫。
@@ -1359,4 +1363,5 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 ### 20.10 分期
 
 - **P1（本契约首个实现 PR）**：四重门 + 读写池 + 多语句自动提交（DML/DDL/CALL/other）+ denylist + 逐语句审计 + 指标 + 管理面/前端开关。TCL 恒 400。
-- **P2（独立 PR）**：会话级事务（20.5）；存储过程多结果集（P1 只回第一个结果集，其余记在 `statements[*].additional_result_sets` 计数）。
+- **P2a（2026-10-28 交付）**：存储过程多结果集——只回第一个结果集到 `columns` / `rows`，其余记在 `statements[*].additional_result_sets` 计数。实际能产生多结果集的只有 MySQL `CALL`（PG 的 `CALL` 不返回结果集），PG / SQLite 恒 `0`。
+- **P2b（待做，独立 PR）**：会话级事务（20.5）。
