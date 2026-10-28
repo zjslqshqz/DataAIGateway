@@ -55,6 +55,7 @@ kube = { version = "4", features = ["client", "runtime"] }
 # k8s-openapi requires exactly one API-version feature to be enabled by the
 # consuming graph; "latest" keeps it aligned with the pinned kube release.
 k8s-openapi = { version = "0.28", features = ["latest"] }
+futures-util = { version = "0.3", default-features = false }
 metrics = "0.24"
 metrics-exporter-prometheus = "0.18"
 # testcontainers-modules 0.15 requires testcontainers ^0.27, so both are pinned to 0.27.

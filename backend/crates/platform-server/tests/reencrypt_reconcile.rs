@@ -172,6 +172,7 @@ async fn scenario() -> Result<(), String> {
         key_version: Some(1),
         pool_config: json!({}),
         readonly: true,
+        write_enabled: false,
         allowed_schemas: vec![],
         status: DataSourceStatus::Enabled,
         created_at: now,

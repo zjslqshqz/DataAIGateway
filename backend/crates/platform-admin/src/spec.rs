@@ -30,6 +30,7 @@ pub fn spec_from_record(
     spec.username = record.username.clone();
     spec.pool = pool;
     spec.readonly = record.readonly;
+    spec.write_enabled = record.write_enabled;
     spec.allowed_schemas = record.allowed_schemas.clone();
     spec.statement_timeout_secs = statement_timeout_secs;
     Ok(spec)
@@ -58,6 +59,7 @@ mod tests {
             key_version: None,
             pool_config: json!({"max_connections": 7, "acquire_timeout_secs": 3}),
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec!["public".into()],
             status: DataSourceStatus::Enabled,
             created_at: Utc::now(),

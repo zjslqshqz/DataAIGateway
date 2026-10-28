@@ -123,6 +123,12 @@ impl Role {
     pub fn can_manage_settings(&self) -> bool {
         matches!(self, Role::Admin)
     }
+    /// Execute privileged write statements (§20). Admin only: this is the one
+    /// capability that escapes the platform's read-only guarantee, so it can
+    /// never come from a role — only an explicit `operation` grant extends it.
+    pub fn can_execute_write(&self) -> bool {
+        matches!(self, Role::Admin)
+    }
     pub fn can_manage_tenants(&self) -> bool {
         matches!(self, Role::Admin)
     }

@@ -234,6 +234,218 @@ impl Visitor for Guard<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Privileged write guard (interfaces.md section 20.4)
+// ---------------------------------------------------------------------------
+
+/// Host-capability statements that are refused no matter what the data source
+/// allows: they reach the filesystem or spawn processes instead of touching
+/// database rows (section 20.4 #5). Word-matched on comment-stripped SQL.
+const DENIED_WORDS: &[(&str, &str)] = &[
+    ("PROGRAM", "COPY ... PROGRAM is not allowed"),
+    ("OUTFILE", "INTO OUTFILE is not allowed"),
+    ("DUMPFILE", "INTO DUMPFILE is not allowed"),
+    ("INFILE", "LOAD DATA INFILE is not allowed"),
+    ("ATTACH", "ATTACH is not allowed"),
+    ("DETACH", "DETACH is not allowed"),
+];
+
+/// Statement classes reported back to the caller (section 20.4 #2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementKind {
+    Dml,
+    Ddl,
+    Tcl,
+    Call,
+    Other,
+}
+
+impl StatementKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StatementKind::Dml => "dml",
+            StatementKind::Ddl => "ddl",
+            StatementKind::Tcl => "tcl",
+            StatementKind::Call => "call",
+            StatementKind::Other => "other",
+        }
+    }
+}
+
+/// One vetted statement from a privileged call.
+#[derive(Debug, Clone)]
+pub struct VettedStatement {
+    pub sql: String,
+    pub kind: StatementKind,
+    pub expect_rows: bool,
+}
+
+fn classify(statement: &Statement) -> StatementKind {
+    match head_of(statement).as_str() {
+        "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "TRUNCATE" | "REPLACE" => StatementKind::Dml,
+        "CREATE" | "ALTER" | "DROP" | "RENAME" | "COMMENT" => StatementKind::Ddl,
+        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" => StatementKind::Tcl,
+        "CALL" | "DO" | "EXECUTE" => StatementKind::Call,
+        _ => StatementKind::Other,
+    }
+}
+
+/// Split a privileged statement string into vetted statements (section 20.4).
+///
+/// Refuses: empty input, transaction control (P1), host-capability statements,
+/// forbidden functions, and relations outside the schema allow-list. The whole
+/// call is rejected when any statement fails, so nothing runs partially.
+pub fn guard_statements(
+    db: DatabaseType,
+    sql: &str,
+    allowed_schemas: &[String],
+) -> Result<Vec<VettedStatement>, PlatformError> {
+    let trimmed = sql.trim();
+    if trimmed.is_empty() {
+        return Err(PlatformError::SqlRejected("empty statement".into()));
+    }
+    let statements = Parser::parse_sql(dialect_for(db).as_ref(), trimmed)
+        .map_err(|e| PlatformError::SqlParseError(e.to_string()))?;
+    if statements.is_empty() {
+        return Err(PlatformError::SqlRejected("empty statement".into()));
+    }
+
+    let text = strip_comments(trimmed).to_ascii_uppercase();
+    for (word, reason) in DENIED_WORDS {
+        if contains_word(&text, word) {
+            return Err(PlatformError::SqlRejected((*reason).to_string()));
+        }
+    }
+    if text.contains("VACUUM INTO") {
+        return Err(PlatformError::SqlRejected(
+            "VACUUM INTO is not allowed".into(),
+        ));
+    }
+
+    let mut vetted = Vec::with_capacity(statements.len());
+    for statement in &statements {
+        let kind = classify(statement);
+        if kind == StatementKind::Tcl {
+            // Deliberately unsupported until the P2 session work lands: a
+            // half-implemented transaction would be worse than none (20.5 #4).
+            return Err(PlatformError::BadRequest(
+                "TransactionControlUnsupported: transaction control needs the P2 session work; \
+                 send statements individually"
+                    .into(),
+            ));
+        }
+        let mut guard = WriteGuard {
+            db,
+            allowed_schemas,
+            violation: None,
+        };
+        let _ = statement.visit(&mut guard);
+        if let Some(reason) = guard.violation {
+            return Err(PlatformError::SqlRejected(reason));
+        }
+        let rendered = statement.to_string();
+        let expect_rows =
+            kind == StatementKind::Call || rendered.to_ascii_uppercase().contains(" RETURNING ");
+        vetted.push(VettedStatement {
+            sql: rendered,
+            kind,
+            expect_rows,
+        });
+    }
+    Ok(vetted)
+}
+
+/// Drop line comments and block comments before the denylist scan.
+fn strip_comments(sql: &str) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            i = (i + 2).min(chars.len());
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Whole-word match: INFILE must not match a column called infile_notes.
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    let hay = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() || needle.len() > hay.len() {
+        return false;
+    }
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    for start in 0..=hay.len() - needle.len() {
+        if &hay[start..start + needle.len()] == needle {
+            let before_ok = start == 0 || !ident(hay[start - 1]);
+            let after = start + needle.len();
+            let after_ok = after == hay.len() || !ident(hay[after]);
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Schema + function checks for the write path. Unlike the read-only Guard it
+/// does not require read-only statements: the caller has already established
+/// the four write gates.
+struct WriteGuard<'a> {
+    db: DatabaseType,
+    allowed_schemas: &'a [String],
+    violation: Option<String>,
+}
+
+impl WriteGuard<'_> {
+    fn schema_allowed(&self, schema: &str) -> bool {
+        if self.allowed_schemas.iter().any(|s| s == schema) {
+            return true;
+        }
+        self.allowed_schemas.is_empty()
+            && !system_schemas(self.db)
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(schema))
+    }
+}
+
+impl Visitor for WriteGuard<'_> {
+    type Break = ();
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        if let Some(schema) = relation_schema(relation) {
+            if !self.schema_allowed(schema) {
+                self.violation = Some(format!("schema [{schema}] is not allowed"));
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        if let Expr::Function(function) = expr {
+            let name = function_name(function);
+            if FORBIDDEN_FUNCTIONS.contains(&name.as_str()) {
+                self.violation = Some(format!("function [{name}] is not allowed"));
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,5 +627,27 @@ mod tests {
             check("NOT SQL AT ALL"),
             Err(PlatformError::SqlParseError(_))
         ));
+    }
+    #[test]
+    fn write_guard_denies_host_capabilities_and_splits_statements() {
+        let none: Vec<String> = Vec::new();
+        assert!(
+            guard_statements(DatabaseType::Postgres, "COPY t FROM PROGRAM 'id'", &none).is_err()
+        );
+        assert!(guard_statements(
+            DatabaseType::Postgres,
+            "SELECT pg_read_file('/etc/passwd')",
+            &none
+        )
+        .is_err());
+
+        let vetted = guard_statements(
+            DatabaseType::Postgres,
+            "INSERT INTO t VALUES (1); UPDATE t SET a = 2;",
+            &none,
+        )
+        .expect("plain DML is allowed");
+        assert_eq!(vetted.len(), 2);
+        assert!(vetted.iter().all(|s| s.kind == StatementKind::Dml));
     }
 }

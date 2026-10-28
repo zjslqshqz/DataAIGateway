@@ -36,6 +36,10 @@ pub struct DataSourceRecord {
     /// Opaque pool configuration JSON.
     pub pool_config: serde_json::Value,
     pub readonly: bool,
+    /// Whether the privileged write tool may target this source (§20.2).
+    /// Always `false` while the global switch is off, whatever the row says.
+    #[serde(default)]
+    pub write_enabled: bool,
     pub allowed_schemas: Vec<String>,
     pub status: DataSourceStatus,
     pub created_at: DateTime<Utc>,
@@ -65,6 +69,7 @@ struct DataSourceRow {
     key_version: Option<i32>,
     pool_config: serde_json::Value,
     readonly: bool,
+    write_enabled: bool,
     allowed_schemas: Json<Vec<String>>,
     status: String,
     created_at: DateTime<Utc>,
@@ -87,6 +92,7 @@ impl DataSourceRow {
             key_version: self.key_version,
             pool_config: self.pool_config,
             readonly: self.readonly,
+            write_enabled: self.write_enabled,
             allowed_schemas: self.allowed_schemas.0,
             status: self.status.parse()?,
             created_at: self.created_at,
@@ -96,8 +102,8 @@ impl DataSourceRow {
 }
 
 const COLUMNS: &str = "id, tenant_id, name, db_type, host, port, database, username, \
-     credential_ref, credential_enc, key_version, pool_config, readonly, allowed_schemas, \
-     status, created_at, updated_at";
+     credential_ref, credential_enc, key_version, pool_config, readonly, write_enabled, \
+     allowed_schemas, status, created_at, updated_at";
 
 /// Whitelisted sort columns for `GET /api/v1/datasources`
 /// (`docs/interfaces.md` §2.1).
@@ -156,14 +162,16 @@ impl DataSourceRepo {
         sqlx::query(
             "INSERT INTO datasources \
              (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
-              credential_enc, key_version, pool_config, readonly, allowed_schemas, status) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
+              credential_enc, key_version, pool_config, readonly, write_enabled, allowed_schemas, \
+              status) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
              ON CONFLICT (id) DO UPDATE SET \
               tenant_id = EXCLUDED.tenant_id, name = EXCLUDED.name, db_type = EXCLUDED.db_type, \
               host = EXCLUDED.host, port = EXCLUDED.port, database = EXCLUDED.database, \
               username = EXCLUDED.username, credential_ref = EXCLUDED.credential_ref, \
               credential_enc = EXCLUDED.credential_enc, key_version = EXCLUDED.key_version, \
               pool_config = EXCLUDED.pool_config, readonly = EXCLUDED.readonly, \
+              write_enabled = EXCLUDED.write_enabled, \
               allowed_schemas = EXCLUDED.allowed_schemas, status = EXCLUDED.status, \
               updated_at = NOW()",
         )
@@ -180,6 +188,7 @@ impl DataSourceRepo {
         .bind(ds.key_version)
         .bind(&ds.pool_config)
         .bind(ds.readonly)
+        .bind(ds.write_enabled)
         .bind(Json(&ds.allowed_schemas))
         .bind(ds.status.as_str())
         .execute(&self.pool)
@@ -260,8 +269,8 @@ impl DataSourceRepo {
         let res = sqlx::query(
             "UPDATE datasources SET name = $2, db_type = $3, host = $4, port = $5, \
              database = $6, username = $7, credential_ref = $8, credential_enc = $9, \
-             key_version = $10, pool_config = $11, readonly = $12, allowed_schemas = $13, \
-             status = $14, updated_at = NOW() \
+             key_version = $10, pool_config = $11, readonly = $12, write_enabled = $13, \
+             allowed_schemas = $14, status = $15, updated_at = NOW() \
              WHERE id = $1",
         )
         .bind(&ds.id)
@@ -276,6 +285,7 @@ impl DataSourceRepo {
         .bind(ds.key_version)
         .bind(&ds.pool_config)
         .bind(ds.readonly)
+        .bind(ds.write_enabled)
         .bind(Json(&ds.allowed_schemas))
         .bind(ds.status.as_str())
         .execute(&self.pool)

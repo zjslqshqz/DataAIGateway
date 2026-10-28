@@ -35,6 +35,10 @@ pub fn install() -> PrometheusHandle {
         "1 when a data source is healthy, 0 otherwise."
     );
     metrics::describe_counter!(
+        "platform_privileged_statements_total",
+        "Privileged statements by db_type, kind and outcome (interfaces.md section 20.6)."
+    );
+    metrics::describe_counter!(
         "platform_audit_purged_total",
         "Audit rows deleted by the retention task or `platform-cli audit purge`."
     );

@@ -37,6 +37,9 @@ pub struct DataSourceSpec {
     pub credential_ref: CredentialRef,
     pub pool: PoolConfig,
     pub readonly: bool,
+    /// Whether the privileged write tool may target this source (§20.2).
+    /// Requires `readonly = false`; validated at construction.
+    pub write_enabled: bool,
     pub allowed_schemas: Vec<String>,
     pub statement_timeout_secs: u64,
 }
@@ -61,6 +64,7 @@ impl DataSourceSpec {
             credential_ref,
             pool: PoolConfig::default(),
             readonly: true,
+            write_enabled: false,
             allowed_schemas: Vec::new(),
             statement_timeout_secs: 15,
         }
@@ -103,6 +107,14 @@ impl DataSourceSpec {
                 }
             }
         }
+        // §20.2: a writable source cannot also be a read-only one — the write
+        // pool would inherit the read-only session default and fail obscurely.
+        if self.write_enabled && self.readonly {
+            return Err(PlatformError::Config(format!(
+                "data source `{}` has write_enabled without disabling readonly",
+                self.id
+            )));
+        }
         if self.pool.max_connections == 0 {
             return Err(PlatformError::Config(format!(
                 "data source `{}` max_connections must be > 0",
@@ -137,6 +149,7 @@ pub fn fingerprint(spec: &DataSourceSpec, key_version: Option<i32>) -> String {
         "username": &spec.username,
         "pool": spec.pool,
         "readonly": spec.readonly,
+        "write_enabled": spec.write_enabled,
         "allowed_schemas": schemas,
     })
     .to_string()

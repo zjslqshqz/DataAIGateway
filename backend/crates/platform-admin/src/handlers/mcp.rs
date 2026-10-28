@@ -9,7 +9,7 @@ use axum::extract::{Extension, Path, State};
 use axum::Json;
 use platform_core::{DatabaseType, Permission, PlatformError, TenantContext};
 use platform_gateway::resolve_tool_name;
-use platform_mcp_server::{guard_sql, PromptBody, ResourceBody, BASE_TOOLS};
+use platform_mcp_server::{guard_sql, PromptBody, ResourceBody, BASE_TOOLS, WRITE_TOOL};
 use platform_storage::{DataSourceFilter, ExternalTarget, NewExternalTarget, NewToolPolicy};
 use serde_json::Value;
 use uuid::Uuid;
@@ -221,7 +221,8 @@ async fn resolve_qualified(
     // A name that is both (only possible when a data source was registered after
     // a target of the same name) routes to the data source in `dispatch`, so it
     // is validated as one here too.
-    if datasource_ids.contains(&target) && !BASE_TOOLS.contains(&qualified.tool.as_str()) {
+    let known_tool = BASE_TOOLS.contains(&qualified.tool.as_str()) || qualified.tool == WRITE_TOOL;
+    if datasource_ids.contains(&target) && !known_tool {
         return Err(ApiError::bad_request(format!(
             "unknown tool `{}` (expected one of: {})",
             qualified.tool,

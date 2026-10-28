@@ -78,6 +78,7 @@ pub async fn create(
 ) -> ApiResult<DataSourceDto> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref(state.allow_inline_credentials)?;
+    req.validate_write_enabled()?;
 
     // `save` is an upsert keyed on `id`: refuse to clobber a row owned by another
     // tenant (which would also silently move it between tenants).
@@ -115,6 +116,7 @@ pub async fn update(
 ) -> ApiResult<DataSourceDto> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref(state.allow_inline_credentials)?;
+    req.validate_write_enabled()?;
     if req.id != id {
         return Err(ApiError::bad_request("path id does not match body id"));
     }
@@ -348,6 +350,7 @@ fn build_record(
         key_version,
         pool_config: req.pool_config.unwrap_or_else(|| json!({})),
         readonly: req.readonly,
+        write_enabled: req.write_enabled,
         allowed_schemas: req.allowed_schemas,
         status,
         created_at: now,
@@ -432,6 +435,7 @@ mod tests {
             password: password.map(str::to_string),
             pool_config: None,
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
         }
     }
@@ -451,6 +455,7 @@ mod tests {
             key_version: Some(1),
             pool_config: serde_json::json!({}),
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
             status: DataSourceStatus::Enabled,
             created_at: Utc::now(),
