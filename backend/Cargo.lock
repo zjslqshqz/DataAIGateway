@@ -3269,6 +3269,7 @@ dependencies = [
  "hashicorp_vault",
  "k8s-openapi",
  "kube",
+ "metrics",
  "platform-core",
  "ring",
  "secrecy",

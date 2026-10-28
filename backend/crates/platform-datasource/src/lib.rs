@@ -9,7 +9,7 @@ pub mod crypto;
 pub mod registry;
 pub mod spec;
 
-pub use adapter::{DatabaseAdapter, StatementOutcome};
+pub use adapter::{DatabaseAdapter, QueryLimits, StatementOutcome, ROWS_DROPPED_METRIC};
 pub use credential::{
     parse_credential_ref, CompositeResolver, CredentialRef, CredentialResolver, EncryptedResolver,
     EnvResolver, K8sSecretResolver, VaultResolver,

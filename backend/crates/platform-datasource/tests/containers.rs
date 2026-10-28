@@ -12,7 +12,7 @@ mod support;
 
 use platform_core::{DatabaseType, HealthStatus, PlatformError};
 use platform_datasource::{
-    CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver, PoolConfig,
+    CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver, PoolConfig, QueryLimits,
 };
 use support::{host_of, with_optional_port};
 use testcontainers_modules::mysql::Mysql;
@@ -134,6 +134,54 @@ async fn postgres_builds_pool_and_lists_tables() {
         Err(PlatformError::Forbidden)
     ));
 
+    // B2 (`docs/interfaces.md` §19.1): a capped read stops at the cap and
+    // says so, while an exact fit is reported as complete — the control half
+    // keeps `truncated` from being vacuously true.
+    let capped = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT g FROM generate_series(1, 1000) AS g",
+            QueryLimits {
+                max_rows: 5,
+                max_bytes: 5 * 1024 * 1024,
+            },
+        )
+        .await
+        .expect("capped read");
+    assert_eq!(capped.row_count, 5);
+    assert!(capped.truncated, "capped read was not flagged");
+
+    let exact = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT g FROM generate_series(1, 5) AS g",
+            QueryLimits {
+                max_rows: 5,
+                max_bytes: 5 * 1024 * 1024,
+            },
+        )
+        .await
+        .expect("exact read");
+    assert_eq!(exact.row_count, 5);
+    assert!(!exact.truncated, "exact fit was flagged as truncated");
+
+    let byte_capped = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT repeat('x', 100) FROM generate_series(1, 50)",
+            QueryLimits {
+                max_rows: 1000,
+                max_bytes: 300,
+            },
+        )
+        .await
+        .expect("byte-capped read");
+    assert!(byte_capped.truncated, "byte cap was not flagged");
+    let serialized = serde_json::to_string(&byte_capped.rows)
+        .expect("serialize rows")
+        .len();
+    assert!(serialized <= 300, "{serialized} > 300");
+
     let report = registry.health_check("pg").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
     assert!(report.latency_ms.is_some());
@@ -164,6 +212,14 @@ async fn mysql_builds_pool_and_lists_tables() {
         .execute(&pool)
         .await
         .expect("create table");
+    for id in 0..100 {
+        sqlx::query("INSERT INTO seeded (id, name) VALUES (?, ?)")
+            .bind(id)
+            .bind(format!("row-{id}"))
+            .execute(&pool)
+            .await
+            .expect("seed rows");
+    }
 
     std::env::set_var("DS_TEST_MYSQL_PW", "");
     let registry = DataSourceRegistry::new();
@@ -196,6 +252,21 @@ async fn mysql_builds_pool_and_lists_tables() {
         tables.iter().any(|t| t.name == "seeded"),
         "seeded table missing"
     );
+
+    // B2 (§19.1): the derived-table wrapper still streams and stops at the cap.
+    let capped = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT id FROM seeded ORDER BY id",
+            QueryLimits {
+                max_rows: 3,
+                max_bytes: 5 * 1024 * 1024,
+            },
+        )
+        .await
+        .expect("capped read");
+    assert_eq!(capped.row_count, 3);
+    assert!(capped.truncated, "capped read was not flagged");
 
     let report = registry.health_check("mysql").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);

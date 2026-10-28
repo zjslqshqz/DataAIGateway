@@ -35,6 +35,10 @@ pub fn install() -> PrometheusHandle {
         "1 when a data source is healthy, 0 otherwise."
     );
     metrics::describe_counter!(
+        "platform_query_rows_dropped_total",
+        "Reads stopped by the row/byte budget, labelled by db_type (interfaces.md section 19.1)."
+    );
+    metrics::describe_counter!(
         "platform_privileged_statements_total",
         "Privileged statements by db_type, kind and outcome (interfaces.md section 20.6)."
     );

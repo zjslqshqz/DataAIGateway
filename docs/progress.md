@@ -380,6 +380,17 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向验证**：把 `pre_visit_relation` 改成恒 `Continue` → `system_schemas_are_denied_by_default` / `allow_list_rejects_other_qualified_schemas` / `mysql_three_part_names_check_the_second_to_last_part` 三个用例 FAILED；把 `schema_visible` 改成恒 `true` → `sqlite_schema_allow_list_filters_discovery` FAILED；把预检改回 `&[]` → `precheck_honours_the_datasource_schema_allow_list` FAILED（`left: true, right: false`）。恢复后全部转绿。
     - **未覆盖**：MySQL `SHOW … FROM <schema>` 的 scope 名在 AST 中不是 relation，本批不检查（已写入 §8.3）；`information_schema` 若需在 `execute_query` 中查询，须显式加入白名单（对空白名单数据源是行为变化）。
 
+19. **M11 B2：结果集读取期截断（2026-10-28）**：按 `interfaces.md §19.1`（已冻结，本批未改契约）把三方言的取数从「`fetch_all` 全量物化后裁剪」改为**流式读取、到上限即停**。
+    - **API**：`platform-datasource` 新增 `QueryLimits { max_rows, max_bytes }`（`Default` = 1000 / 5 MiB，与 `mcp.max_result_*` 默认一致），`DatabaseAdapter::execute_readonly(&self, sql: &str, limits: QueryLimits)` 取代原来的 `limit: usize`；行上限再夹到 `HARD_FETCH_CAP`(10000)。`platform-mcp-server` 的调用点显式传「策略合成后的 `max_rows` / `max_bytes`」，`enforce_byte_limit` 保留为二次保险。
+    - **语义**：收集满 `max_rows` 后再取到一行即标 `truncated = true` 并停止拉取（「多取一行」用于区分「恰好等于上限」与「还有更多」）；字节按 `rows` 数组的 JSON 长度累计（与 `enforce_byte_limit` 同口径），首行即超限时仍返回该行并标截断，不读第二行。**不改写调用方 SQL**（不注入 `LIMIT`）。
+    - **可观测**：新增 counter `platform_query_rows_dropped_total{db_type}`（`platform-datasource::ROWS_DROPPED_METRIC`，`metrics.rs` 已 describe），每发生一次因上限停读 +1。
+    - **样例工具**：`sample_data` 仍把行数写进 SQL `LIMIT`，改用 `QueryLimits { max_rows: limit, max_bytes: 默认 5 MiB }`，行语义不变（§19.1 #7）。
+    - **顺带修掉一个真 bug（本批新用例暴露）**：MySQL 只读数据源的 `fetch` 一直用 `sqlx::query("START TRANSACTION READ ONLY")`，该语句**不支持预处理协议**（服务端 1295 `This command is not supported in the prepared statement protocol yet`），故 `readonly = true`（默认值）的 MySQL 数据源**任何查询都失败**——此前 MySQL 容器用例只跑 `list_tables`，从未走到取数路径。改为 `sqlx::raw_sql`（简单协议）后转绿。
+    - **验证**：`cargo fmt --all --check`、`clippy --workspace --all-targets -- -D warnings`、`check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿（`platform-datasource --lib` 30 例，新增 4 例：`rows_exceeding_max_rows_stop_reading` / `result_exactly_at_the_limit_is_not_truncated` / `bytes_exceeding_max_bytes_stop_reading` / `oversized_first_row_is_returned_once`）；**真库**：`platform-datasource --test containers -- --ignored` 2/2 通过（PG 用 `generate_series(1,1000)` 断言 cap=5 截断 + 恰好 5 行不截断 + 300 字节上限；MySQL 对 100 行表断言 cap=3 截断）。
+    - **反向用例**：把上限判定改回「忽略调用方 cap、全量读」后 `rows_exceeding_max_rows_stop_reading` 立即 FAILED（`left: 500, right: 10`），恢复后转绿。
+    - **未覆盖**：MySQL `SHOW` 走「派生表失败 → 原样重跑」分支的行为仍由 B3 处理，本批只有编译期保证；容器夹具沿用既有 testcontainers 默认 `postgres:11-alpine`（未改 tag，PG16 口径由 `db-tests` 的 storage 用例覆盖）；`platform_query_rows_dropped_total` 未做端到端抓取断言。
+    - **下一波**：`interfaces.md §19.2` C2（迁移回滚守卫 + `db status`），再 §19.3 A4、§19.4 D2。
+
 20. **M12 特权写操作（`execute_statement`）契约冻结（2026-10-28）**：用户要求「让 Agent 能操作数据源的全部能力」，按仓库规矩**契约先行**——`docs/interfaces.md §20` 已冻结；P1 实现另开 PR。
     - **形态**：新增第 7 个工具 `<datasource_id>_execute_statement`（`BASE_TOOLS` 六个只读工具不变），独立**读写连接池**，`sqlparser` 拆分多语句在同一连接顺序执行（不用数据库原生多语句协议）。
     - **四重门**：全局 `mcp.privileged_write_enabled`（缺省 false）→ 数据源 `write_enabled`（新列，缺省 false，且要求 `readonly=false`）→ 新权限点 `db:write`（`Permission` 6→7，回退矩阵仅 admin）→ 该工具**必须显式配置策略且 enabled**（对 §10「未配置策略行为不变」的唯一例外）。任一门不满足即从 `tools/list` 消失、直调 404。
