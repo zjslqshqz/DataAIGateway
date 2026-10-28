@@ -276,7 +276,7 @@ impl DatabaseTools {
                 if self.write_tool_allowed(ctx, &handle) {
                     tools.push(ToolSpec {
                         name: format!("{id}_{WRITE_TOOL}"),
-                        description: format!("{} (data source {id})", describe_base(WRITE_TOOL)),
+                        description: format!("{} (data source `{id}`)", describe_base(WRITE_TOOL)),
                         input_schema: schema_for(WRITE_TOOL),
                         output_schema: output_schema_for(WRITE_TOOL),
                     });
