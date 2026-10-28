@@ -60,7 +60,18 @@ docker compose config && docker compose -f docker-compose.dev.yml config
 
 > 派单方（lead / 集成 owner）与接单方（开发 agent）都按本节执行；本节是 §1–§5 在并行场景下的细化，冲突时以本节为准。
 
-1. **先算预算再派人**：按 `team-collaboration.md §9` 的权重核算 `uptime` / `free -h` / `docker stats`，累计不超过 80%（约 12.8C / 25.6 GiB）。**重型任务（全量编译 / 镜像 / 真 PG / e2e）同时最多 1 个**，与其它重型串行。
+**第 0 步（阻塞）：先判并行度，再算预算，再派人。** 接到任务先花 5 分钟评估，结论只有三档：`串行` / `分波并行(波次)` / `全并行(N)`。**四项硬条件任一不满足即不得并行**：
+
+- ① 各 agent 的**写文件集合两两不相交**（且不含共享文件：`Cargo.toml`、`Cargo.lock`、`dto.rs`、`locales/*.ts`、`config/**`、`docs/**`、`.cnb.yml`）；
+- ② 依赖的**契约 / 类型 / trait 签名已冻结且有出处**（`interfaces.md` 小节或已合并代码）；
+- ③ 任务里「已就绪 / 已完成」的前置产物经 `grep` / `ls` **核实为真**（§14.1 #10）；
+- ④ **无人依赖他人中间产物**（有先后依赖 ⇒ 只能分波：波内并行、波间串行）。
+
+**否决项**（命中即串行，来自本仓实测）：改动 ≲300 行 / 写文件 ≤5 个 / 只有一个 keystone 改动（一处 trait 变更牵动全部下游）/ 只有一个 owner 能跑验证。满足任一 ⇒ 协调成本高于并行收益，1 人做完。
+
+结论写在派单**第一行** `[并行度]`，并在 PR「变更」里保留一行；判定细则与「重判点」见 `team-collaboration.md §14.4`。
+
+1. **再按预算派人**（并行度已由上一步判定）：按 `team-collaboration.md §9` 的权重核算 `uptime` / `free -h` / `docker stats`，累计不超过 80%（约 12.8C / 25.6 GiB）。**重型任务（全量编译 / 镜像 / 真 PG / e2e）同时最多 1 个**，与其它重型串行。
 2. **开发 agent 只写源码**：不跑 `cargo` / `docker` / `pnpm` / 镜像构建；自检限 `git diff --check`、读代码、语法与静态检查。集成 owner 在合并前一次性跑 §3 矩阵，避免多份构建互相污染 `target/`。
 3. **一文件一 owner**：派单必须写明文件范围（到目录或文件），越界即回退。共享文件（`Cargo.toml`、`Cargo.lock`、`dto.rs`、`locales/*.ts`、`.cnb.yml`、`docs/**`）串行改，或合并时由集成 owner 做 3-way merge，不得互相覆盖。
 4. **各自工作区**：每个 agent 一个 `git worktree` + 独立分支，**禁改 `/workspace` 主检出**；交付 = 推分支（PR 由 lead 开，一 PR 一主题），不代合并。
