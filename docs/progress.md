@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-28 · 对应 `main`（**M10 第一波**：`20b9071` 租户硬边界（P0-1，PR #70）、`e2b0649` API Key 全链路后端（P0-2，PR #71）、`13b26bf` Agent 密钥页（PR #73）、`2653cd9` 契约 §18；**PR #64**：迁移拆成独立 Job + Helm chart 与 HPA（CI5b-3）；**PR #63**：供应链门禁转阻断 + 发布产出 SBOM；`ae20950`：**M9 第二波**「服务端排序 / k8s 生产化 / promtool」已并入；`a748644`：**M9 第一波**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-28 · 对应 `main`（**M10 第二波**：P0-3 外部 MCP 联邦接线（§18.3，见 §7 #14）；**M10 第一波**：`20b9071` 租户硬边界（P0-1，PR #70）、`e2b0649` API Key 全链路后端（P0-2，PR #71）、`13b26bf` Agent 密钥页（PR #73）、`2653cd9` 契约 §18；**PR #64**：迁移拆成独立 Job + Helm chart 与 HPA（CI5b-3）；**PR #63**：供应链门禁转阻断 + 发布产出 SBOM；`ae20950`：**M9 第二波**「服务端排序 / k8s 生产化 / promtool」已并入；`a748644`：**M9 第一波**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -288,6 +288,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **Helm/HPA + 迁移 Job 验证（2026-10-27，Docker + PG16）** | ✅ `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 全绿；真 PG16 端到端四步：① 未迁移 + `PLATFORM_SKIP_MIGRATE=1` **拒绝启动**并打印 pending 版本；② `platform-cli db migrate` 成功且**重复执行幂等**；③ 已迁移 + skip ⇒ 正常起服务、`/api/v1/health` 200、日志确认跳过迁移；④ 不带 skip（默认行为）同样正常。`helm lint` + `helm template` 三种形态（默认 / HPA+RWX / 精简）与 1 个反向用例（HPA+RWO 必须渲染失败）通过。**未验证**：真集群 `kubectl --dry-run=server` / Pod Ready / HPA 实际扩缩 |
 | **供应链门禁 + SBOM 代码级验证（2026-10-27，Docker 29.6 + 真镜像）** | ✅ 依赖升级后 `cargo check --workspace --all-targets` 全绿；`pnpm install --frozen-lockfile` + `pnpm build` 通过；`cargo audit` 由 18 条降至 **0 条未登记**（10 条已登记 ignore，2 条 unmaintained 仅告警）；`trivy fs` 有白名单 **exit 0**、去掉白名单 **exit 1**；本地构建 allinone 镜像 `trivy image --ignore-unfixed` **0 个可修 HIGH/CRITICAL**；CycloneDX SBOM 实测 1.6 / 115 components。**未验证**：CNB 实跑、arm64 构建 |
 | **M9 第二波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #57–#59 全绿：FE1 排序 `cargo fmt/clippy` 通过，真实 PG repos 22 / tenant_api 11，`pnpm verify` 通过；CI5b-2 的 8 个 k8s YAML 解析 + 30 项跨文件断言通过，image-build 5m1s；promtool 本地 config/rules 通过（6 条），CNB security-ci 实跑通过 |
+| **M10 P0-3 联邦接线代码级验证（2026-10-28，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿（干净库）；`gateway` federation **9/9**、`storage` external_target_unique **2/2**、`storage` repos **24/24**（`--test-threads=1`）；前端 `pnpm verify` 通过。**反向验证**：①把 `list_tools` 的租户判定改回 `\|\| role == Admin` 后隔离用例必红（契约 §18.3 DoD，实现方自述已覆盖）；②删除 `uq_external_targets_name` 后并发同名用例变红（本批实测：输家不再 409、行数为 2）。**未验证**：`15-api-keys.spec.ts` 等 e2e 实跑（需完整栈）、CNB 流水线、真集群；`repos` 有两个**既有** retention 用例在默认并行下 flaky（main 基线同样 2/2 失败，见 §7 #15） |
 
 ---
 
@@ -332,7 +333,7 @@ docker compose up -d          # 界面 http://<host>:8080
       - **验证**：本地 `cargo fmt/clippy`、`cargo test -p platform-gateway --lib`（95）、`platform-admin --lib`（50）、`platform-storage`（24）；**反向验证**——把 `ensure_role_ceiling` 改成恒 `Ok(())` 后「operator 签发 admin key」用例 FAILED，恢复后通过。前端 `pnpm verify` 全绿（首跑 Prettier 2 处格式问题 → `pnpm format` → 复跑绿）。CI：backend 2m55s、e2e 2m10s、frontend 45.9s 全绿。
     - **契约**：`interfaces.md §18`（PR #69，2026-10-28 冻结）。**本期不做 `expires_at`**（表无过期列，需迁移 + 索引 + 清理任务，已写入 §18.2 说明）。
     - **遗留（下一波）**：
-      - **P0-3 外部 MCP 联邦接线**（v4 §2.3）未开始：`FederationBackend` 仍未装配，登记目标后 `tools/list` 不变。
+      - ~~**P0-3 外部 MCP 联邦接线**（v4 §2.3）~~：✅ **已交付**（2026-10-28，见 §7 #14）。
       - 租户硬边界目前只有**双租户 SQLite** 用例；**真 PG 双租户**用例待补（走 `db-tests` 门禁）。
       - API Key 的 HTTP 级 201/403/400/404 全链路用例待补；`/api-keys` 无 e2e spec。
 13. **Agent 开工门禁（2026-10-28，`chore/agent-conventions`）**：把「开工前读规范」从口头要求变成随仓库分发的机制（新会话 / 子 agent / worktree 都覆盖）。
@@ -342,6 +343,21 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`bash .codebuddy/hooks/selftest.sh` = **16 passed / 0 failed**（正反两面：main 上 commit 被拦、特性分支 commit 放行、refspec 推 main 被拦、强推/force-with-lease 被拦、`git -C` 形式同样生效、PR 带/不带「验证」小节分别放行/拦截、逃生开关放行）；`python3 -m json.tool .codebuddy/settings.json` 通过。
     - **反向验证**：把 `current_branch` 改回只用 `rev-parse --abbrev-ref HEAD` 时，「main 上提交被拦」用例立即 FAIL（unborn 分支返回 `HEAD`），修复为 `symbolic-ref` 优先后转绿。
     - **`.gitignore`**：由「整个 `.codebuddy/` 忽略」改为只放行 `settings.json` / `hooks/` / `rules/` / `CODEBUDDY.md`；`settings.local.json`、`skills/`、`agents/` 仍忽略。
+
+14. **M10 P0-3 外部 MCP 联邦接线已交付（2026-10-28）**：契约先冻结（`interfaces.md §18.3`，12 个冻结点：命名/唯一性/租户隔离/刷新/降级/`auth_ref`/预算/错误码/装配边界/兼容性/DoD），再接线。
+    - **装配**：`platform-server/src/main.rs` 在数据源 backend 之后 `add_backend(federation)`，启动 refresh（失败仅 `warn!`）+ 30s 对账；`governor`/`grants` 沿用 router 上的同一份，联邦未另装（避免 QPS/配额双计）。
+    - **实现**（`platform-gateway/src/federation.rs`）：快照整体替换（无 `clear()` 空窗）、租户判定在建连之前（跨租户 404 而非 403，admin 亦不跨租户）、`auth_ref` 经 `CredentialResolver` 解析后以 `Bearer` 出站（`encrypted` 拒收、`inline` 受 `PLATFORM_ALLOW_INLINE_CREDENTIALS` 控制）、连接 5s / 请求 `mcp.query_timeout_secs` / 结果超 `mcp.max_result_bytes` 报错不截断、失败丢会话不重试、`platform_federation_refresh_total{outcome}` 六值。
+    - **迁移** `009_external_target_name_unique.sql`：`UNIQUE (name)` 全平台唯一；**存量重名时迁移主动失败并保留数据**（不自动改名/删除）——升级前须先人工消歧。
+    - **管理面**：`POST/DELETE /api/v1/mcp/external` 写成功后同步刷新；`name` 正则 `^[a-z0-9][a-z0-9_-]{0,63}$`、`stdio`→400、与 `datasources.id` 或他租户目标重名→409；`GET`/`POST` 响应中 `inline` 的 `value` 替换为 `***`。
+    - **验证**：见 §6「M10 P0-3 联邦接线代码级验证」行（fmt/clippy/check/workspace test/真 PG16/前端 verify 全绿 + 两条反向用例）。
+    - **本批未收口（下一波）**：
+      - 策略端点只做了一半：`GET/PUT /api/v1/mcp/tools/{name}/policy` 的 `resolve_qualified` 仍只认数据源 id 且只允许 `BASE_TOOLS`，联邦工具的 policy 端点仍 400；**执行侧**已按「target 名 + 裸工具名」查 `tool_policies`（契约 §18.3「策略维度」）。
+      - 原生替换的「无空窗」只有结构性保证（单次 swap），未写成可断言用例（微秒级采样会 flaky）。
+      - `/mcp-external` 页仅删了 `stdio` 选项，表单类型仍是 `'http' | 'stdio'`；无该页 e2e。
+
+15. **（既有，非本批引入）`platform-storage/tests/repos.rs` 两个 retention 用例在默认并行下不稳定**：`retention_global_pass_excludes_overridden_tenants`（`:1029` 断言全局 `deleted==1`）与 `count_expired_for_tenant_previews_one_tenant`（`:1090` 断言全局 `==3`）用**全表计数**，而 `lock_audit_table()` 只是**进程内** `tokio::Mutex`，其它并行用例插入的过期审计行会被计入。
+    - **证据（2026-10-28）**：`main@42e3c5c` 在**全新库**上连跑两次分别 23/24、22/24 失败；同一份二进制换 `--test-threads=1` 则 24/24 通过；单独跑该用例通过。P0-3 分支同样现象（**非本批回归**）。
+    - **建议修法**：两例改为「按本用例插入的 tenant/id 计数」，或让所有会插入过期行的用例统一持锁；修好前 `db-tests` 对 repos 建议加 `--test-threads=1`。
 
 
 
