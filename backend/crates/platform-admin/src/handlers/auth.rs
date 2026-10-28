@@ -1,10 +1,11 @@
 //! `POST /api/v1/auth/login` (public) and `GET /api/v1/auth/userinfo` (authed).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Extension, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use chrono::Utc;
 use dashmap::DashMap;
@@ -94,6 +95,39 @@ fn too_many_requests() -> ApiError {
     }
 }
 
+/// Environment switch for trusting a reverse proxy (§19.3b): `1` / `true`.
+fn trust_proxy() -> bool {
+    matches!(
+        std::env::var("PLATFORM_TRUST_PROXY").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
+/// IP half of the rate-limit key (§4.1 / §19.3b).
+///
+/// With a trusted proxy the left-most parseable `X-Forwarded-For` hop is used
+/// (port 0: the key must be stable across connections from the same client);
+/// a missing or fully malformed header falls back to the socket peer. Without
+/// the switch the peer address is used verbatim, so a client cannot spoof the
+/// key by sending the header itself.
+fn client_ip(peer: SocketAddr, headers: &HeaderMap, trust_proxy: bool) -> SocketAddr {
+    if !trust_proxy {
+        return peer;
+    }
+    let Some(value) = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+    else {
+        return peer;
+    };
+    value
+        .split(',')
+        .filter_map(|hop| hop.trim().parse::<IpAddr>().ok())
+        .next()
+        .map(|ip| SocketAddr::new(ip, 0))
+        .unwrap_or(peer)
+}
+
 /// The process-wide login limiter (§4.1): at most `LOGIN_ATTEMPT_LIMIT`
 /// attempts per window per `(client IP, username)`.
 static LOGIN_LIMITER: LazyLock<LoginRateLimiter> =
@@ -115,10 +149,12 @@ pub async fn login(
     // (`into_make_service_with_connect_info`, `platform-server`); the IP is
     // half of the rate-limit key (§4.1).
     Extension(ConnectInfo(addr)): Extension<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> ApiResult<LoginResponse> {
     // Brute-force guard first (§4.1) — before any database work.
-    LOGIN_LIMITER.check(addr, req.username.trim())?;
+    let client = client_ip(addr, &headers, trust_proxy());
+    LOGIN_LIMITER.check(client, req.username.trim())?;
 
     let tenant = match req.tenant.as_deref().map(str::trim) {
         Some(tenant) if !tenant.is_empty() => tenant,
@@ -143,7 +179,7 @@ pub async fn login(
     )?;
     let expires_at = Utc::now().timestamp() + state.auth.ttl_secs() as i64;
 
-    LOGIN_LIMITER.record_success(addr, req.username.trim());
+    LOGIN_LIMITER.record_success(client, req.username.trim());
 
     Ok(Json(ApiResponse::ok(LoginResponse {
         token,
@@ -185,6 +221,45 @@ mod tests {
 
     fn ip(last: u8) -> SocketAddr {
         SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, last), 5000))
+    }
+
+    fn forwarded(value: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", value.parse().unwrap());
+        headers
+    }
+
+    #[test]
+    fn login_rate_limit_uses_leftmost_forwarded_ip() {
+        let peer = ip(1);
+        let headers = forwarded("203.0.113.9, 10.0.0.1");
+        assert_eq!(
+            client_ip(peer, &headers, true),
+            "203.0.113.9:0".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn leftmost_parseable_hop_wins() {
+        let headers = forwarded("unknown, 198.51.100.7, 10.0.0.1");
+        assert_eq!(
+            client_ip(ip(1), &headers, true),
+            "198.51.100.7:0".parse().unwrap()
+        );
+    }
+
+    #[test]
+    fn untrusted_proxy_ignores_the_forwarded_header() {
+        let peer = ip(1);
+        let headers = forwarded("203.0.113.9");
+        assert_eq!(client_ip(peer, &headers, false), peer);
+    }
+
+    #[test]
+    fn malformed_or_missing_forwarded_header_falls_back_to_the_peer() {
+        let peer = ip(1);
+        assert_eq!(client_ip(peer, &forwarded("nonsense"), true), peer);
+        assert_eq!(client_ip(peer, &HeaderMap::new(), true), peer);
     }
 
     fn limiter(limit: u32) -> LoginRateLimiter {

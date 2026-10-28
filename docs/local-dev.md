@@ -58,7 +58,7 @@ sed -i "s|^MASTER_KEY=.*|MASTER_KEY=$(openssl rand -base64 32)|" .env
 ```
 
 > ⚠️ `platform-server` **不会自动读取 `.env`**：`cargo run` 时必须把密钥导入进程环境；只有 docker compose 会从 `.env` 注入。
-> `MASTER_KEY` 必须是 base64 解码后恰好 32 字节，否则后端 fail-fast 拒绝启动。
+> `MASTER_KEY` 必须是 base64 解码后恰好 32 字节，否则后端 fail-fast 拒绝启动；`JWT_SECRET` 少于 16 字符或命中占位词同样拒绝启动（`interfaces.md §19.3a`）。
 
 ## 4. 后端
 
@@ -142,7 +142,7 @@ docker stop dataai-pg                     # 停 PostgreSQL（保留容器与数�
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 后端启动即 `invalid configuration` 并退出 | `PLATFORM_JWT_SECRET` / `PLATFORM_MASTER_KEY` 缺失、base64 非法或解码 ≠ 32B（fail-fast） |
+| 后端启动即 `invalid configuration` 并退出 | `PLATFORM_JWT_SECRET` / `PLATFORM_MASTER_KEY` 缺失、JWT 密钥少于 16 字符或为占位词、base64 非法或解码 ≠ 32B（fail-fast） |
 | 改了后端代码不生效 | 后端无热重载，需重编译重启；用 §4.3 watch 模式 |
 | 前端报 `Blocked request ... not allowed` | Vite Host 校验；按 §6 放行 `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` |
 | 登录无账号 | 用 §5 建号 |

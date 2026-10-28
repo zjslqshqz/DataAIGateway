@@ -26,7 +26,7 @@
 部署只需两个文件：`docker-compose.yml` 与 `.env.example`（复制为 `.env`）：
 
 ```bash
-cp .env.example .env          # 必填：JWT_SECRET 与 MASTER_KEY；按需改 APP_IMAGE/APP_TAG
+cp .env.example .env          # 必填：JWT_SECRET（≥16 字符，openssl rand -hex 32）与 MASTER_KEY；按需改 APP_IMAGE/APP_TAG
 docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL）
 ```
 
@@ -143,7 +143,7 @@ pnpm dev
 
 | 现象 | 原因 / 处理 |
 |---|---|
-| 后端启动即 `invalid configuration` 并退出 | `PLATFORM_JWT_SECRET` / `PLATFORM_MASTER_KEY` 缺失、base64 非法或解码 ≠ 32B（fail-fast，见上方主密钥小节） |
+| 后端启动即 `invalid configuration` 并退出 | `PLATFORM_JWT_SECRET` / `PLATFORM_MASTER_KEY` 缺失、**JWT 密钥少于 16 字符或为占位词**、base64 非法或解码 ≠ 32B（fail-fast，见上方主密钥小节与 `docs/interfaces.md §19.3a`） |
 | 前端报 `Blocked request ... not allowed` | Vite Host 校验；按 B.5 放行 |
 | 登录无账号 | 用 `platform-cli user add` 建号（§A 末尾） |
 | 数据源连不上 | 前端数据源列表点「测试连接」看失败原因，或看后端日志 |

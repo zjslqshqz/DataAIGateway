@@ -140,7 +140,7 @@ mcp:
         let path = dir.path().join("good.yaml");
         std::fs::write(
             &path,
-            "database:\n  url: \"postgres://x\"\n  max_connections: 5\n  acquire_timeout_secs: 5\nauth:\n  jwt_secret: \"s\"\nmcp:\n  max_result_rows: 42\n",
+            "database:\n  url: \"postgres://x\"\n  max_connections: 5\n  acquire_timeout_secs: 5\nauth:\n  jwt_secret: \"unit-test-secret\"\nmcp:\n  max_result_rows: 42\n",
         )
         .unwrap();
         hot.reload_from_file(&path).unwrap();
