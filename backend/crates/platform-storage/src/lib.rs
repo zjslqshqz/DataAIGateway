@@ -148,7 +148,16 @@ impl Storage {
     ///
     /// The list is sorted so callers (and logs) see it in migration order.
     pub async fn pending_migrations(&self) -> Result<Vec<i64>, PlatformError> {
-        let applied: Vec<i64> =
+        let applied = self.applied_migrations().await?;
+        Ok(pending_versions(&applied.into_iter().collect()))
+    }
+
+    /// Versions the database has applied successfully, ascending.
+    ///
+    /// Read-only; a missing `_sqlx_migrations` table (fresh database) yields an
+    /// empty list, mirroring the pending check above.
+    pub async fn applied_migrations(&self) -> Result<Vec<i64>, PlatformError> {
+        let mut applied: Vec<i64> =
             match sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
                 .fetch_all(&self.pool)
                 .await
@@ -164,10 +173,31 @@ impl Storage {
                     )))
                 }
             };
-
-        let applied: std::collections::HashSet<i64> = applied.into_iter().collect();
-        Ok(pending_versions(&applied))
+        applied.sort_unstable();
+        Ok(applied)
     }
+
+    /// Versions the database has applied that **this build does not know about**,
+    /// ascending (`interfaces.md` section 19.2).
+    ///
+    /// A non-empty list means the schema is newer than the binary — a rollback
+    /// deployment. The server refuses to start on this instead of failing later
+    /// on the first write to a column it cannot see.
+    pub async fn unexpected_applied(&self) -> Result<Vec<i64>, PlatformError> {
+        let applied: std::collections::HashSet<i64> =
+            self.applied_migrations().await?.into_iter().collect();
+        Ok(unexpected_versions(&applied))
+    }
+}
+
+/// Latest version embedded in this build. `platform-cli db status` prints it
+/// next to what the database has actually applied.
+pub fn embedded_latest() -> i64 {
+    migrator()
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .expect("at least one embedded migration")
 }
 
 /// Versions embedded in this build that are absent from `applied`, ascending.
@@ -182,6 +212,24 @@ fn pending_versions(applied: &std::collections::HashSet<i64>) -> Vec<i64> {
         .collect();
     pending.sort_unstable();
     pending
+}
+
+/// Versions in `applied` that this build has no migration for, ascending.
+///
+/// Split out from [`Storage::unexpected_applied`] so the arithmetic can be
+/// unit-tested without a database.
+fn unexpected_versions(applied: &std::collections::HashSet<i64>) -> Vec<i64> {
+    let embedded: std::collections::HashSet<i64> = migrator()
+        .iter()
+        .map(|migration| migration.version)
+        .collect();
+    let mut unexpected: Vec<i64> = applied
+        .iter()
+        .copied()
+        .filter(|version| !embedded.contains(version))
+        .collect();
+    unexpected.sort_unstable();
+    unexpected
 }
 
 #[cfg(test)]
@@ -209,5 +257,34 @@ mod pending_tests {
     fn fully_migrated_database_has_nothing_pending() {
         let applied: HashSet<i64> = migrator().iter().map(|m| m.version).collect();
         assert!(pending_versions(&applied).is_empty());
+    }
+
+    #[test]
+    fn versions_from_a_newer_build_are_unexpected() {
+        let mut applied: HashSet<i64> = migrator().iter().map(|m| m.version).collect();
+        applied.insert(999);
+        applied.insert(42);
+        assert_eq!(unexpected_versions(&applied), vec![42, 999]);
+    }
+
+    #[test]
+    fn embedded_versions_are_never_unexpected() {
+        let applied: HashSet<i64> = migrator().iter().map(|m| m.version).collect();
+        assert!(unexpected_versions(&applied).is_empty());
+    }
+
+    #[test]
+    fn a_fresh_database_has_nothing_unexpected() {
+        assert!(unexpected_versions(&HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn embedded_latest_is_the_highest_embedded_version() {
+        let highest = migrator()
+            .iter()
+            .map(|m| m.version)
+            .max()
+            .expect("at least one migration");
+        assert_eq!(embedded_latest(), highest);
     }
 }

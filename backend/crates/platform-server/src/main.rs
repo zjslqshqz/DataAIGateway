@@ -76,6 +76,28 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("failed to connect to the platform database")?;
     let storage = Storage::new(pool);
+    // A database **ahead** of this build means a rollback deployment: the
+    // binary would run against tables/columns it does not know about and only
+    // fail on the first write. Refuse to start instead (interfaces §19.2).
+    // Both startup branches go through this check: skipping the migration Job
+    // says nothing about the schema being *older* than this build.
+    let unexpected = storage
+        .unexpected_applied()
+        .await
+        .context("could not read the applied migration history")?;
+    if !unexpected.is_empty() {
+        let message = format!(
+            "database schema is ahead of this build: {} migration(s) not in this binary: {:?}; \
+             deploy a newer build or restore a backup",
+            unexpected.len(),
+            unexpected
+        );
+        if allow_schema_ahead() {
+            warn!("{message} (PLATFORM_ALLOW_SCHEMA_AHEAD is set → continuing)");
+        } else {
+            anyhow::bail!("{message}");
+        }
+    }
     // PLATFORM_SKIP_MIGRATE=1 → the schema is prepared out-of-band by the
     // migration Job (`platform-cli db migrate`), which is what lets several
     // replicas start concurrently (docs/interfaces.md §7, deploy/helm).
@@ -389,6 +411,15 @@ async fn shutdown_signal() {
 fn skip_migrate() -> bool {
     matches!(
         std::env::var("PLATFORM_SKIP_MIGRATE").as_deref(),
+        Ok("1") | Ok("true")
+    )
+}
+
+/// `PLATFORM_ALLOW_SCHEMA_AHEAD` — truthy values are `1` and `true`, matching
+/// `skip_migrate`; any other value counts as unset (interfaces §19.2 #3).
+fn allow_schema_ahead() -> bool {
+    matches!(
+        std::env::var("PLATFORM_ALLOW_SCHEMA_AHEAD").as_deref(),
         Ok("1") | Ok("true")
     )
 }
