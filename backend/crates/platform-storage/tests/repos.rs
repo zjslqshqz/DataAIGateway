@@ -119,12 +119,15 @@ async fn seed_tenant_rows(pool: &PgPool, tenant: &str) {
         .execute(pool)
         .await
         .expect("seed api key");
+    // `name` is globally unique since migration 009 (§18.3), so it cannot be a
+    // constant even in a seed: every tenant in these tests would collide on it.
     sqlx::query(
         "INSERT INTO external_mcp_targets (id, tenant_id, name, url, transport) \
-         VALUES ($1, $2, 't', 'http://example.test', 'http')",
+         VALUES ($1, $2, $3, 'http://example.test', 'http')",
     )
     .bind(uid())
     .bind(tenant)
+    .bind(format!("t-{tag}"))
     .execute(pool)
     .await
     .expect("seed external target");

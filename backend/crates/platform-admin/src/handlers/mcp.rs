@@ -61,15 +61,36 @@ pub async fn call_tool(
     Ok(Json(ApiResponse::ok(result)))
 }
 
+/// Redact an inline credential before it leaves the process (§18.3):
+/// `inline` is only accepted under `PLATFORM_ALLOW_INLINE_CREDENTIALS` for local
+/// tests, and its plaintext must never be echoed back.
+fn redact_auth_ref(mut target: ExternalTarget) -> ExternalTarget {
+    if let Some(Value::Object(map)) = target.auth_ref.as_mut() {
+        if map.get("type").and_then(Value::as_str) == Some("inline") {
+            map.insert("value".to_string(), Value::String("***".to_string()));
+        }
+    }
+    target
+}
+
 /// `GET /api/v1/mcp/external` — list federated external MCP targets.
+///
+/// This is the registration view: a target that the federation backend has
+/// degraded (unreachable / bad credential) still shows up here — only
+/// `tools/list` and `tools/call` hide it (§18.3).
 pub async fn list_external(
     State(state): State<AdminState>,
     Extension(ctx): Extension<TenantContext>,
 ) -> ApiResult<Vec<ExternalTarget>> {
     state.authorize(&ctx, Permission::DatasourceRead)?;
-    Ok(Json(ApiResponse::ok(
-        state.external.list_by_tenant(&ctx.tenant_id).await?,
-    )))
+    let targets = state
+        .external
+        .list_by_tenant(&ctx.tenant_id)
+        .await?
+        .into_iter()
+        .map(redact_auth_ref)
+        .collect();
+    Ok(Json(ApiResponse::ok(targets)))
 }
 
 /// `POST /api/v1/mcp/external` — register an external MCP target.
@@ -79,6 +100,28 @@ pub async fn create_external(
     Json(req): Json<ExternalTargetRequest>,
 ) -> ApiResult<ExternalTarget> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
+    // §18.3 entry checks: stdio, name regex, url scheme, auth_ref shape — all
+    // 400 before anything is written.
+    req.validate(state.allow_inline_credentials)?;
+
+    // Friendly 409 before the insert. The unique index (migration 009) is what
+    // actually guarantees uniqueness under concurrency; `save` maps a lost race
+    // to the same 409.
+    let taken = state.external.name_taken(&req.name).await?;
+    if taken.external_target {
+        return Err(PlatformError::Conflict(format!(
+            "external target name `{}` already exists",
+            req.name
+        ))
+        .into());
+    }
+    if taken.data_source {
+        return Err(PlatformError::Conflict(format!(
+            "name `{}` is already used by a data source",
+            req.name
+        ))
+        .into());
+    }
 
     let id = Uuid::new_v4().to_string();
     let target = NewExternalTarget {
@@ -92,12 +135,16 @@ pub async fn create_external(
     };
     state.external.save(&target).await?;
 
+    // §18.3: the new tools must be visible when this response returns. A
+    // refresh failure is logged only — the row is committed.
+    state.refresh_federation().await;
+
     let saved = state
         .external
         .get(&id)
         .await?
         .ok_or_else(|| PlatformError::Internal("external target vanished after save".into()))?;
-    Ok(Json(ApiResponse::ok(saved)))
+    Ok(Json(ApiResponse::ok(redact_auth_ref(saved))))
 }
 
 /// `DELETE /api/v1/mcp/external/:id`.
@@ -115,6 +162,9 @@ pub async fn delete_external(
     if !state.external.delete(&id).await? {
         return Err(PlatformError::ToolNotFound(id).into());
     }
+    // §18.3: the deleted target's tools must be gone when this response
+    // returns; a refresh failure must not turn the successful delete into a 5xx.
+    state.refresh_federation().await;
     Ok(Json(ApiResponse::ok(())))
 }
 
