@@ -32,6 +32,8 @@ export interface DataSource {
   credential_ref: CredentialRef
   pool_config: PoolConfig
   readonly: boolean
+  /** 允许特权写工具 `execute_statement`（interfaces.md §20.2；要求 `readonly = false`）。 */
+  write_enabled?: boolean
   allowed_schemas: string[]
   status: DataSourceStatus
   /** 见 v2 §9.3：响应永不回传明文密码，仅标识是否已设置 */

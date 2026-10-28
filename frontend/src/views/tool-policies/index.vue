@@ -38,11 +38,19 @@
         <template #message>
           <div>{{ $t('toolPolicy.hint') }}</div>
           <div>{{ $t('toolPolicy.dailyQuotaHint') }}</div>
+          <div>{{ $t('toolPolicy.writeToolHint') }}</div>
         </template>
       </a-alert>
     </template>
 
-    <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" :sorter="byString('tool')" />
+    <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" :sorter="byString('tool')">
+      <template #default="{ record }">
+        <span>{{ record.tool }}</span>
+        <a-tag v-if="record.tool === WRITE_TOOL" color="red" style="margin-left: 6px">
+          {{ $t('mcp.writeToolBadge') }}
+        </a-tag>
+      </template>
+    </a-table-column>
     <a-table-column key="enabled" :title="$t('toolPolicy.enabled')" :width="90">
       <template #default="{ record }">
         <a-switch v-model:checked="record.enabled" />
@@ -153,7 +161,7 @@ import { errorMessage } from '@/utils/errorMessage'
 import type { DataSource } from '@/types/datasource'
 import type { ToolPolicy, ToolPolicyPayload } from '@/types/mcp'
 import { byNumber, byString } from '@/composables/useTableQuery'
-import { BASE_TOOLS, qualifiedToolName } from '@/utils/mcpTools'
+import { DATA_SOURCE_TOOLS, WRITE_TOOL, qualifiedToolName } from '@/utils/mcpTools'
 
 /** 一行的可编辑状态（限额 `null` = 继承全局默认）。 */
 interface PolicyRow {
@@ -171,7 +179,7 @@ interface PolicyRow {
 
 const { t } = useI18n()
 
-// 每个数据源固定 6 个工具（BASE_TOOLS），行数有界，无需分页。
+// 每个数据源固定 7 个工具（6 个只读 + 特权写），行数有界，无需分页。
 const sources = ref<DataSource[]>([])
 const loadingSources = ref(false)
 const datasourceId = ref<string | undefined>()
@@ -268,30 +276,41 @@ async function loadSources() {
   }
 }
 
+/**
+ * 每次加载自增；只有最后一次的结果可以落表。挂载时的首轮加载与用户切换数据源
+ * 触发的加载会并行，旧请求回来晚一步就会把新选的数据源行覆盖掉（表格重渲染 ⇒
+ * 正在编辑的输入被重置、保存按钮变灰）。
+ */
+let loadSeq = 0
+
 async function loadPolicies() {
   if (!datasourceId.value) {
     rows.value = []
     return
   }
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    // The list endpoint hides disabled tools, so the six names are derived from
-    // the data source id instead — otherwise a disabled tool could never be
-    // shown (nor re-enabled) here.
+    // The list endpoint hides disabled tools, so the names are derived from the
+    // data source id instead — otherwise a disabled tool could never be shown
+    // (nor re-enabled) here. The privileged write tool is always included: it
+    // stays hidden until a policy row exists (§20.1 #2), so this page is the
+    // only place it can be enabled.
     const id = datasourceId.value
     const policies = await Promise.all(
-      BASE_TOOLS.map((base) => mcpApi.getToolPolicy(qualifiedToolName(id, base))),
+      DATA_SOURCE_TOOLS.map((base) => mcpApi.getToolPolicy(qualifiedToolName(id, base))),
     )
+    if (seq !== loadSeq) return
     rows.value = policies.map((policy) => {
       const row = toRow(policy)
       baseline[row.name] = snapshot(row)
       return row
     })
   } catch (e) {
-    error.value = errorMessage(e)
+    if (seq === loadSeq) error.value = errorMessage(e)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

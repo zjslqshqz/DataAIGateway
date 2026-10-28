@@ -23,7 +23,11 @@
                 @keydown.enter.prevent="selected = tool"
                 @keydown.space.prevent="selected = tool"
               >
-                {{ tool.name }}
+                <span>{{ tool.name }}</span>
+                <!-- §20.7 #3：写工具危险标记，避免误当作只读工具调用 -->
+                <a-tag v-if="isWriteTool(tool.name)" color="red" class="danger-tag">
+                  {{ $t('mcp.writeToolBadge') }}
+                </a-tag>
               </div>
             </a-collapse-panel>
           </a-collapse>
@@ -57,7 +61,7 @@ import ToolInvoker from './components/ToolInvoker/index.vue'
 import SchemaBrowser from './components/SchemaBrowser/index.vue'
 import { useMcpStore } from '@/stores/mcp'
 import type { McpTool } from '@/types/mcp'
-import { datasourceOf } from '@/utils/mcpTools'
+import { datasourceOf, isWriteTool } from '@/utils/mcpTools'
 
 const route = useRoute()
 const store = useMcpStore()
@@ -158,5 +162,9 @@ function parseArgs(raw: unknown): Record<string, unknown> | null {
 .time {
   font-size: 12px;
   color: var(--app-text-tertiary);
+}
+
+.danger-tag {
+  margin-left: 6px;
 }
 </style>

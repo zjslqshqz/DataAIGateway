@@ -3,6 +3,18 @@
     <template v-if="tool">
       <p v-if="tool.description" class="desc">{{ tool.description }}</p>
 
+      <!-- §20.7 #3：写工具的危险提示与 kind 说明（只读工具的调用面板不变） -->
+      <a-alert
+        v-if="isWrite"
+        class="write-alert"
+        type="error"
+        show-icon
+        data-testid="mcp-write-hint"
+        :message="$t('mcp.writeToolAlert')"
+      >
+        <template #description>{{ $t('mcp.writeToolAdvice') }}</template>
+      </a-alert>
+
       <template v-if="templates.length">
         <div class="template-bar">
           <a-select
@@ -38,7 +50,7 @@
                 :placeholder="$t('mcp.sqlPlaceholder')"
                 data-testid="sql-input"
               />
-              <div class="precheck" data-testid="sql-precheck">
+              <div v-if="!isWrite" class="precheck" data-testid="sql-precheck">
                 <a-spin v-if="precheck.loading" size="small" />
                 <a-tag v-else-if="precheck.allowed === true" color="green">
                   {{ $t('mcp.precheck.ok') }}
@@ -48,6 +60,8 @@
                 </a-tag>
                 <span v-if="precheck.reason" class="precheck-reason">{{ precheck.reason }}</span>
               </div>
+              <!-- 只读预检只看 SELECT/SHOW/EXPLAIN，对写工具必然「拒绝」，故不显示 -->
+              <div v-else class="hint">{{ $t('mcp.writeNoPrecheck') }}</div>
             </template>
             <!-- boolean → Switch -->
             <a-switch v-else-if="prop.type === 'boolean'" v-model:checked="model[String(key)]" />
@@ -170,7 +184,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as mcpApi from '@/api/mcp'
 import { useMcpStore } from '@/stores/mcp'
-import { datasourceOf } from '@/utils/mcpTools'
+import { datasourceOf, isWriteTool } from '@/utils/mcpTools'
 import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
 import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
 import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
@@ -200,6 +214,9 @@ const precheck = reactive<{ loading: boolean; allowed: boolean | null; reason: s
   reason: '',
 })
 let precheckTimer: ReturnType<typeof setTimeout> | undefined
+
+/** 特权写工具（§20.1）：跳过只读预检，并给出高危提示。 */
+const isWrite = computed(() => (props.tool ? isWriteTool(props.tool.name) : false))
 
 const properties = computed<Record<string, JsonSchemaProperty>>(
   () => props.tool?.input_schema?.properties ?? {},
@@ -296,6 +313,7 @@ watch(
     if (typeof sql !== 'string') return
     if (precheckTimer) clearTimeout(precheckTimer)
     resetPrecheck()
+    if (isWrite.value) return
     const dsId = props.tool ? datasourceOf(props.tool.name) : undefined
     if (!dsId || !sql.trim()) return
     precheckTimer = setTimeout(() => runPrecheck(dsId, sql), 400)
@@ -402,6 +420,10 @@ function csvCell(value: unknown): string {
 <style scoped>
 .desc {
   color: var(--app-text-secondary);
+}
+
+.write-alert {
+  margin-bottom: 12px;
 }
 
 .hint {
