@@ -10,7 +10,10 @@
             <a-form-item :label="$t('settings.globalQps')">
               <a-input-number v-model:value="globalQps" :min="1" />
             </a-form-item>
-            <a-form-item :label="$t('settings.perDatasourceQps')" :extra="$t('settings.perDatasourceQpsHint')">
+            <a-form-item
+              :label="$t('settings.perDatasourceQps')"
+              :extra="$t('settings.perDatasourceQpsHint')"
+            >
               <a-input-number
                 v-model:value="perDsQps"
                 :min="0"
