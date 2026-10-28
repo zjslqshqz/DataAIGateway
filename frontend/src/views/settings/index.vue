@@ -10,13 +10,23 @@
             <a-form-item :label="$t('settings.globalQps')">
               <a-input-number v-model:value="globalQps" :min="1" />
             </a-form-item>
-            <a-form-item :label="$t('settings.perDatasourceQps')">
-              <a-input-number v-model:value="perDsQps" :min="1" />
+            <a-form-item :label="$t('settings.perDatasourceQps')" :extra="$t('settings.perDatasourceQpsHint')">
+              <a-input-number
+                v-model:value="perDsQps"
+                :min="0"
+                :precision="0"
+                data-testid="settings-per-ds-qps"
+              />
             </a-form-item>
             <a-form-item :label="$t('settings.auditEnabled')">
               <a-switch v-model:checked="auditEnabled" />
             </a-form-item>
-            <a-button type="primary" :loading="saving" @click="onSaveRateLimit">
+            <a-button
+              type="primary"
+              :loading="saving"
+              data-testid="settings-save-rate-limit"
+              @click="onSaveRateLimit"
+            >
               {{ $t('common.save') }}
             </a-button>
           </a-form>

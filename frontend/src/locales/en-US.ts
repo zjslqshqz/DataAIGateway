@@ -237,6 +237,10 @@ export default {
     maxBytes: 'Max bytes',
     timeout: 'Timeout (s)',
     qps: 'QPS',
+    dailyQuota: 'Daily quota',
+    dailyQuotaHint:
+      'Daily quota caps calls per tool per day; leave it empty for no limit. 0 is not allowed (calls over the cap return 429).',
+    dailyQuotaInvalid: 'Daily quota must be greater than 0; leave it empty for no limit',
     confirm: 'Confirmation',
     reset: 'Reset to default',
     resetConfirm: 'Reset tool {tool} to the default policy? Unsaved local edits will be discarded.',
@@ -438,6 +442,8 @@ export default {
     dark: 'Dark',
     globalQps: 'Global QPS',
     perDatasourceQps: 'Per-datasource QPS',
+    perDatasourceQpsHint:
+      'Set 0 to disable per-datasource rate limiting (the global QPS limit still applies).',
     auditEnabled: 'Enable audit',
     saved: 'Settings saved',
   },
