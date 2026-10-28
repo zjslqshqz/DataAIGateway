@@ -115,7 +115,7 @@
 - `username` 在**租户内唯一**（`users` 表 `UNIQUE(tenant_id, username)`，迁移 001）。
 
 **授权与隔离**
-- **admin only**：判定走 §11 的单一来源 `GrantStore::authorize`，本批**沿用 `settings:manage`**（当前仅 admin 拥有；不新增 `user:manage` 词表项，如需独立权限点须另开契约）。
+- **admin only**：判定走 §11 的单一来源 `GrantStore::authorize`；**权限点为 `user:manage`**（A2，2026-10-28 起；本批此前沿用 `settings:manage` 的约定已由 §21.1 取代）。回退矩阵仅 admin 拥有。
 - 所有读写**限定在 `ctx.tenant_id`**：`{id}` 不属于调用者租户时按 **404** 处理（不泄露跨租户存在性，与 §15.1 同法）。
 
 **业务规则 / 错误码**
@@ -560,9 +560,11 @@ CREATE TABLE tool_usage_daily (
                 { "kind": "operation",  "target": "audit:read", "allow": false } ] }
   ```
   空数组即清空，行为回到默认矩阵。
-- **`operation` 的 target 词表**（与 `Permission` 的 `Display` 一致，共 6 个）：
-  `datasource:read`、`datasource:write`、`tool:call`、`audit:read`、`settings:manage`、`tenant:manage`。
+- **`operation` 的 target 词表**（与 `Permission` 的 `Display` 一致，共 **9** 个）：
+  `datasource:read`、`datasource:write`、`tool:call`、`audit:read`、`settings:manage`、`user:manage`、`role:manage`、`tenant:manage`、`db:write`。
   - `tenant:manage`（BE2，2026-10-17 冻结）：租户管理端点（§5.4）专用权限点；回退矩阵仅 admin 拥有。
+  - `db:write`（M12，§20.3）：特权写工具专用；回退矩阵仅 admin。
+  - `user:manage` / `role:manage`（M12 A2，2026-10-28，§21）：用户管理 / 角色授权专用；回退矩阵仅 admin。
 - **`tool` 的 target**：**裸工具名**（`execute_query` 等 6 个之一），跨数据源生效。`datasource` 与 `tool` 是两层正交的判定。
 - **判定入口**：`platform-core` 的 `GrantStore::authorize(ctx, kind, target) -> bool`；并额外提供 `authorize_operation(ctx, Permission)` 以便 handler 用枚举表达。
 - **回退语义（保证向后兼容）**——`(tenant, role, kind, target)` 无显式记录时按既有矩阵回退：
@@ -574,7 +576,7 @@ CREATE TABLE tool_usage_daily (
   
   ⇒ **未配置任何授权的租户，行为与实现前完全一致**（有专门的穷举测试锁住这一点）。
 - **admin 自身不可被改写**：`PUT /api/v1/roles/admin/grants` 返回 **400**。否则一旦把 `settings:manage` 从 admin 摘掉，将没有任何界面能改回来（自锁死）。如需放开需另配恢复通道。
-- **端点权限**：`GET`/`PUT` 均需 `settings:manage`（admin）。
+- **端点权限**：`GET`/`PUT` 均需 `role:manage`（A2，2026-10-28 起；此前为 `settings:manage`，见 §21.1）。
 - 授权表**启动时加载进内存**（`GrantStore`，ArcSwap），`PUT` 成功后即时刷新，请求路径不查库。
 - `Permission` 由 `platform-auth` 迁至 `platform-core`（`platform-auth` 继续 re-export，路径不变）；原先无人调用的 `platform_auth::authorize(role, permission)` 保留为薄封装。
 
@@ -1444,3 +1446,46 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - **P1（本契约首个实现 PR）**：四重门 + 读写池 + 多语句自动提交（DML/DDL/CALL/other）+ denylist + 逐语句审计 + 指标 + 管理面/前端开关。TCL 恒 400。
 - **P2a（2026-10-28 交付）**：存储过程多结果集——只回第一个结果集到 `columns` / `rows`，其余记在 `statements[*].additional_result_sets` 计数。实际能产生多结果集的只有 MySQL `CALL`（PG 的 `CALL` 不返回结果集），PG / SQLite 恒 `0`。
 - **P2b（待做，独立 PR）**：显式事务句柄（§20.5，2026-10-28 订正：不依赖 `Mcp-Session-Id`，改为平台签发 `transaction_id`）。**非目标**（不在本 PR 范围）：单次调用内跑完 `BEGIN…COMMIT`、跨副本分享事务状态、显式隔离级别控制、连接池级事务复用。
+
+## 21. M12 A2 权限点拆分 + 防自提权（2026-10-28 冻结）
+
+> 依据 `docs/dev-plan-v4.md` §4 A2。目标：把「用户管理 / 角色授权 / 系统设置」从一个 `settings:manage` 拆开，并堵住两条自提权路径。本节为**冻结**段落，实现方不得自创词表项或错误码。
+
+### 21.1 权限点（词表 7 → 9）
+
+- 新增 **`user:manage`** 与 **`role:manage`**；`Permission::ALL` 顺序固定为：`datasource:read` / `datasource:write` / `tool:call` / `audit:read` / `settings:manage` / `user:manage` / `role:manage` / `tenant:manage` / `db:write`。
+- **回退矩阵**：两者均仅 **admin** 拥有（与 `settings:manage` 相同）。空 `role_grants` 时租户行为不变。
+- **端点映射**（单一来源仍是 `GrantStore::authorize_operation`）：
+
+| 端点 | 权限点（本批后） | 本批前 |
+|---|---|---|
+| `/api/v1/users*`（列表 / 创建 / 改角色 / 删除） | `user:manage` | `settings:manage` |
+| `/api/v1/roles/{role}/grants`（GET / PUT） | `role:manage` | `settings:manage` |
+| `/api/v1/settings*` | `settings:manage` | 不变 |
+| `/api/v1/api-keys*`、`/api/v1/mcp/tools/{name}/policy` | `settings:manage` | 不变（本批不拆） |
+
+### 21.2 防自提权
+
+1. **改自己的角色**：`PATCH /api/v1/users/{id}/role` 且 `{id}` == 调用者 `ctx.user_id` ⇒ **409**，消息 `you cannot change your own role`。判定**先于**任何存储调用；即使目标角色与当前相同也拒绝（规则简单、无歧义）。
+2. **改自己角色的授权**：`PUT /api/v1/roles/{role}/grants` 且 `{role}` == 调用者 `ctx.role` ⇒ **409**，消息 `you cannot edit grants for your own role`。判定顺序：**先**既有「admin 不可改写」400，**再**本规则。
+   理由：只拆权限点不够——一个被授予 `role:manage` 的 operator 仍可给自己的角色加 `settings:manage` / `db:write`，等于绕过拆分。
+3. 既有规则保持不变：删除自己 ⇒ 409；最后一个 admin 的降级 / 删除 ⇒ 409（§5.3）。
+
+### 21.3 兼容性
+
+- **空授权表**：admin 三条都由 admin 持有 ⇒ 端点行为与拆分前一致；operator / viewer 仍全部 403。
+- **有意的收紧（1 处）**：已显式给非 admin 角色授予 `settings:manage` 的租户，升级后该角色**不再**能管理用户 / 角色授权，需改授 `user:manage` / `role:manage`。`settings:manage` 自身语义（系统设置、API Key、工具策略）不变。
+- 无数据库迁移：`role_grants.target` 是自由文本，`operation` 目标在校验时对照 `Permission::ALL`（§11.1）。
+- wire 形状与错误码族（400/403/404/409）不变。
+
+### 21.4 前端
+
+- `/roles` 的 operation 词表（`frontend/src/types/roles.ts::OPERATIONS`）增加 `user:manage` / `role:manage`，与 `Permission::ALL` 保持一致。
+- 不新增页面、不改路由；按钮可见性仍以服务端 403 为准。
+
+### 21.5 验收与反向用例（去掉改动就变红）
+
+- `users_endpoints_require_user_manage_not_settings_manage`：仅持 `settings:manage` 的 operator 调 `GET /users` ⇒ **403**；把映射改回 `settings:manage` ⇒ 该用例变红（200）。
+- `admin_cannot_change_their_own_role`：去掉自改守卫 ⇒ 用例变红（200 / 落库）。
+- `role_grants_cannot_be_self_edited`：去掉自改守卫 ⇒ 用例变红（写入成功）。
+- `an_empty_store_reproduces_the_legacy_matrix`：穷举 `Permission::ALL`，新增两个词表项自动覆盖。

@@ -1,7 +1,7 @@
 //! User management handlers (`/api/v1/users*`, `docs/interfaces.md` §5.3).
 //!
 //! Admin-only, enforced through the shared [`AdminState::authorize`] rule
-//! (`settings:manage`, §11). Every read and write is scoped to the caller's
+//! (`user:manage`, §21). Every read and write is scoped to the caller's
 //! tenant; a cross-tenant or unknown `{id}` is reported as `404` so existence
 //! never leaks (§15.1). `password` is inbound-only and hashed with Argon2id
 //! before storage, mirroring the CLI path (§3.7).
@@ -50,7 +50,7 @@ pub async fn list(
     Extension(ctx): Extension<TenantContext>,
     Query(params): Query<UserListQuery>,
 ) -> ApiResult<PageResult<UserDto>> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    state.authorize(&ctx, Permission::UserManage)?;
     let (page, page_size, offset) = normalize_paging(params.page, params.page_size);
     let sort = parse_sort(
         params.sort_by.as_deref(),
@@ -78,7 +78,7 @@ pub async fn create(
     Extension(ctx): Extension<TenantContext>,
     Json(req): Json<CreateUserRequest>,
 ) -> ApiResult<UserDto> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    state.authorize(&ctx, Permission::UserManage)?;
 
     let username = req.username.trim();
     if username.is_empty() || req.password.is_empty() {
@@ -128,7 +128,12 @@ pub async fn update_role(
     Path(id): Path<String>,
     Json(req): Json<UpdateUserRoleRequest>,
 ) -> ApiResult<UserDto> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    state.authorize(&ctx, Permission::UserManage)?;
+    // §21.2 #1: no self-escalation (or accidental self-demotion). Checked
+    // before any storage work, and even when the target role is unchanged.
+    if ctx.user_id.as_deref() == Some(id.as_str()) {
+        return Err(conflict("you cannot change your own role"));
+    }
     let role = parse_role(&req.role)?;
 
     match state.users.update_role(&ctx.tenant_id, &id, role).await? {
@@ -155,7 +160,7 @@ pub async fn delete(
     Extension(ctx): Extension<TenantContext>,
     Path(id): Path<String>,
 ) -> ApiResult<()> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    state.authorize(&ctx, Permission::UserManage)?;
 
     if ctx.user_id.as_deref() == Some(id.as_str()) {
         return Err(conflict("you cannot delete your own account"));

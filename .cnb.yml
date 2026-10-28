@@ -159,6 +159,9 @@ main:
               cargo test -p platform-admin --test audit_sink -- --test-threads=1
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-admin --test sql_precheck_http -- --test-threads=1
+            # A2（interfaces §21）：users/roles 权限点拆分 + 两条自提权守卫。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test user_role_http -- --test-threads=1
             # C2：库比二进制新时启动即拒（interfaces §19.2）。用例自建/自删临时库，
             # 另起真 platform-server 进程核对退出码与日志，故与其它用例串行。
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \

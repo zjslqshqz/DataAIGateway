@@ -28,6 +28,8 @@ export const OPERATIONS = [
   'tool:call',
   'audit:read',
   'settings:manage',
+  'user:manage',
+  'role:manage',
   'tenant:manage',
   // 特权写（interfaces.md §20.3）：默认仅 admin；可显式授予 operator / viewer。
   'db:write',

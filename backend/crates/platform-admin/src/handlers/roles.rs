@@ -1,6 +1,6 @@
 //! Role-grant handlers (`/api/v1/roles/{role}/grants`, interfaces v2 §11).
 //!
-//! Reading and writing grants is admin-only (`settings:manage`). A successful
+//! Reading and writing grants requires `role:manage` (§21.1). A successful
 //! `PUT` refreshes the shared `GrantStore`, so the new rule applies to the very
 //! next request — including MCP tool calls, which read the same store.
 
@@ -9,7 +9,7 @@ use std::str::FromStr;
 
 use axum::extract::{Extension, Path, State};
 use axum::Json;
-use platform_core::{Permission, Role, TenantContext};
+use platform_core::{Permission, PlatformError, Role, TenantContext};
 
 use crate::dto::{GrantDto, RoleGrantsDto, RoleGrantsRequest};
 use crate::response::{ApiError, ApiResponse, ApiResult};
@@ -20,6 +20,11 @@ async fn refresh_grants(state: &AdminState) -> Result<(), ApiError> {
     let table = state.role_grants.load_table().await?;
     state.grants.replace(table);
     Ok(())
+}
+
+/// A `409` for the self-escalation guard (§21.2 #2), mirroring `handlers::users`.
+fn conflict(message: impl Into<String>) -> ApiError {
+    PlatformError::Conflict(message.into()).into()
 }
 
 fn parse_role(role: &str) -> Result<Role, ApiError> {
@@ -48,7 +53,7 @@ pub async fn get_grants(
     Extension(ctx): Extension<TenantContext>,
     Path(role): Path<String>,
 ) -> ApiResult<RoleGrantsDto> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    state.authorize(&ctx, Permission::RoleManage)?;
     let role = parse_role(&role)?;
 
     Ok(Json(ApiResponse::ok(RoleGrantsDto {
@@ -64,15 +69,22 @@ pub async fn put_grants(
     Path(role): Path<String>,
     Json(req): Json<RoleGrantsRequest>,
 ) -> ApiResult<RoleGrantsDto> {
-    state.authorize(&ctx, Permission::SettingsManage)?;
+    state.authorize(&ctx, Permission::RoleManage)?;
     let role = parse_role(&role)?;
 
-    // Narrowing admin could revoke `settings:manage` from the only role that can
+    // Narrowing admin could revoke `role:manage` from the only role that can
     // edit grants — an unrecoverable lockout with no UI path back.
     if role == Role::Admin {
         return Err(ApiError::bad_request(
             "the `admin` role cannot be narrowed: revoking its grants could lock every administrator out",
         ));
+    }
+
+    // §21.2 #2: a caller holding `role:manage` must not widen their own role
+    // (that would let an operator grant itself `settings:manage` / `db:write`,
+    // defeating the §21 split). Admin was already rejected above.
+    if ctx.role == role {
+        return Err(conflict("you cannot edit grants for your own role"));
     }
 
     // A duplicate (kind, target) would violate the table's primary key; reject it
