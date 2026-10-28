@@ -51,6 +51,25 @@ check "git -C 形式同样生效"           2 "$TMP/feat-repo" "git -C . push or
 check "PR 无 body 被拦"               2 "$TMP/feat-repo" "cnb pulls post-pull --repo o/r --title t"
 check "PR body 无验证小节被拦"        2 "$TMP/feat-repo" "cnb pulls post-pull --repo o/r --title t --body-file $TMP/body-bad.md"
 check "PR body 带验证小节放行"        0 "$TMP/feat-repo" "cnb pulls post-pull --repo o/r --title t --body-file $TMP/body-ok.md"
+# worktree / cd 场景（2026-10-28 修复）：hook 看到的 cwd 是工具的固定工作目录，
+# 不会随命令里的 `cd` 变化。并行 worktree 里提交曾被误判成「在主检出提交」。
+git -C "$TMP/main-repo" -c commit.gpgsign=false -c user.email=guard@example.test \
+  -c user.name=guard commit -q --allow-empty -m init
+git -C "$TMP/main-repo" worktree add -q -b feat-wt "$TMP/wt-feat"
+# 守卫：worktree 没建起来时后续用例会「因目录不存在而回退到主检出」假放行，
+# 所以这里直接判定 Setup 失败，不允许静默降级。
+wt_branch="$(git -C "$TMP/wt-feat" symbolic-ref --short HEAD 2>/dev/null || echo MISSING)"
+if [ "$wt_branch" != "feat-wt" ]; then
+  fail=$((fail + 1))
+  printf 'FAIL  %-46s worktree setup failed (branch=%s)\n' "worktree 场景前置条件" "$wt_branch"
+fi
+check "cd 到特性分支目录后提交放行"    0 "$TMP/main-repo" "cd $TMP/feat-repo && git commit -m x"
+check "git -C 指向特性分支放行"        0 "$TMP/main-repo" "git -C $TMP/feat-repo commit -m x"
+check "worktree(特性分支)内提交放行"   0 "$TMP/main-repo" "cd $TMP/wt-feat && git commit -m x"
+check "worktree 内 git -C 提交放行"    0 "$TMP/main-repo" "git -C $TMP/wt-feat commit -m x"
+check "cd 回 main 目录提交仍被拦"      2 "$TMP/feat-repo" "cd $TMP/main-repo && git commit -m x"
+check "cd 到特性目录仍拦 push main"    2 "$TMP/main-repo" "cd $TMP/feat-repo && git push origin main"
+
 check "逃生开关放行"                  0 "$TMP/main-repo" "git push origin main" skip
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
