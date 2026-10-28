@@ -22,6 +22,7 @@ import {
   FileTextOutlined,
   FolderOpenOutlined,
   GlobalOutlined,
+  HistoryOutlined,
   KeyOutlined,
   MessageOutlined,
   SafetyOutlined,
@@ -47,6 +48,7 @@ const ICONS: Record<string, Component> = {
   UserOutlined,
   ClusterOutlined,
   GlobalOutlined,
+  HistoryOutlined,
   KeyOutlined,
 }
 

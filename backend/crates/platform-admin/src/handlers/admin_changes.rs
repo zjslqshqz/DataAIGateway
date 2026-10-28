@@ -125,6 +125,25 @@ pub async fn rollback(
                 }
             }
         }
+        "settings.update" => {
+            state.authorize(&ctx, Permission::SettingsManage)?;
+            let before: std::collections::BTreeMap<String, serde_json::Value> =
+                serde_json::from_value(change.before.clone().unwrap_or_else(|| json!({})))
+                    .map_err(|_| bad_request("stored change has malformed settings"))?;
+            let mut restored = std::collections::BTreeMap::new();
+            for (key, value) in &before {
+                if value.is_null() {
+                    // The key did not exist before the change: delete it again.
+                    state.settings.delete(&ctx.tenant_id, key).await?;
+                } else {
+                    state.settings.set(&ctx.tenant_id, key, value).await?;
+                    restored.insert(key.clone(), value.clone());
+                }
+            }
+            if !restored.is_empty() {
+                crate::handlers::settings::apply_to_hot(&state, &restored)?;
+            }
+        }
         "role_grants.replace" => {
             state.authorize(&ctx, Permission::RoleManage)?;
             let role = Role::from_str(&target)

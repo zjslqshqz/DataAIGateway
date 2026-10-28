@@ -299,3 +299,67 @@ async fn non_reversible_change_cannot_be_rolled_back() {
     .await;
     assert_eq!(status.as_u16(), 400, "create is not reversible: {envelope}");
 }
+
+#[tokio::test]
+async fn settings_change_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    // Baseline 50, then change to 60.
+    let (status, _) = call(
+        &harness.app,
+        "PUT",
+        "/api/v1/settings",
+        Some(&admin),
+        Some(json!({ "settings": { "rate_limit.global_qps": 50 } })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+    let (status, envelope) = call(
+        &harness.app,
+        "PUT",
+        "/api/v1/settings",
+        Some(&admin),
+        Some(json!({ "settings": { "rate_limit.global_qps": 60 } })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "put settings: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=settings.update&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "settings.update", "settings")
+        .unwrap_or_else(|| panic!("no settings.update change: {envelope}"));
+    assert_eq!(change["before"]["rate_limit.global_qps"], 50, "{change}");
+    assert_eq!(change["after"]["rate_limit.global_qps"], 60, "{change}");
+    let change_id = change["id"].as_i64().expect("change id");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{change_id}/rollback"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) =
+        call(&harness.app, "GET", "/api/v1/settings", Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(
+        envelope["data"]["rate_limit.global_qps"],
+        json!(50),
+        "rollback restored the previous value"
+    );
+}

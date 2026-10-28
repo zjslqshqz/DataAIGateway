@@ -1492,7 +1492,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ## 22. M12 A1 管理员变更审计 + 回滚（2026-10-28 冻结；v1 范围）
 
-> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。v1 **只覆盖权限相关写操作**（用户、角色授权）；系统设置 / 数据源 / 租户 / API Key / 外部目标 / 工具策略的变更与前端页面列入 v2，不在本批。
+> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。**v1**（本日）覆盖用户与角色授权；**v2**（2026-10-28 增补）增加 `settings.update` 与前端页面 `/admin-changes`。数据源 / 租户 / API Key / 外部目标 / 工具策略的变更记录仍列入 v3。
 
 ### 22.1 存储与动作
 
@@ -1521,6 +1521,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 | `user.role` | 用户 id | `{role}` → `{role}` | **是** |
 | `user.delete` | 用户 id | `{username, role}` → `null` | 否（凭证不可复原） |
 | `role_grants.replace` | 角色名 | `[{kind,target,allow}]` → `[{kind,target,allow}]` | **是** |
+| `settings.update` | `settings` | 本次请求涉及的键：值或 `null`（此前不存在）→ 新值 | **是**（v2） |
 | `admin_change.rollback` | 被回滚的 change id | `{consumed_change}` → `{action,target}` | 否 |
 
 ### 22.2 写入时序
@@ -1536,7 +1537,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 ### 22.4 回滚
 
-- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**。
+- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**；`settings.update` → **`settings:manage`**（v2）。
 - **404**：id 不存在 / 跨租户（不泄露存在性）；**400**：不可回滚（`reversible=false` 或未知动作）；**409**：已回滚过、或触发原端点守卫（最后一个 admin、改自己角色、admin 角色不可收窄、改自己角色的授权）。
 - 先应用 `before`，成功后再 `rolled_back_at = NOW()`；重复回滚幂等（同一 `before`）且败者 409。
 - 回滚本身追加一条 `admin_change.rollback`（不可再回滚）。
@@ -1545,7 +1546,8 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 - 纯新增表与端点；既有响应、错误码、授权矩阵不变。
 - 记录失败仅 `warn!`（`could not record admin change`, 带 `action`）。
-- **非目标（v1）**：`settings` / `datasource` / `tenant` / `api-key` / `mcp-external` / `tool-policy` 变更；前端页面（下一批）；跨租户汇总视图。
+- **非目标（v3）**：`datasource` / `tenant` / `api-key` / `mcp-external` / `tool-policy` 的变更记录；跨租户汇总视图。
+- **settings 回滚细节（v2）**：`before` 为 `null` 的键表示此前不存在，回滚时**删除该键**而不是写入 null；这类键的运行时热配置不会自动回退（重启 / 下次热加载生效）。
 
 ### 22.6 验收与反向用例
 
@@ -1553,3 +1555,5 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `role_grants_change_is_recorded_and_rolled_back`：授权替换 → 记录 → 回滚恢复为空。
 - `rollback_requires_the_matching_permission`：operator 可读列表、回滚 403。去掉回滚鉴权 ⇒ 变红。
 - `non_reversible_change_cannot_be_rolled_back`：`user.create` 回滚 400。
+- `settings_change_is_recorded_and_rolled_back`（v2）：改 `rate_limit.global_qps` 50→60 → 记录 before/after → 回滚恢复 50。去掉记录调用 ⇒ 变红。
+- 前端 `/admin-changes`：列表 + action 筛选 + 详情（before/after）+ 可回滚项的确认按钮；`pnpm verify` 通过。

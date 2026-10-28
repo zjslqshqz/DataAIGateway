@@ -8,11 +8,12 @@
 use axum::extract::{Extension, State};
 use axum::Json;
 use platform_core::{Permission, TenantContext};
-use platform_storage::is_managed_key;
+use platform_storage::{is_managed_key, NewAdminChange};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
 use crate::dto::SettingsUpdateRequest;
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
 
@@ -44,10 +45,37 @@ pub async fn update(
         }
     }
 
+    // Snapshot the touched keys for the change log (A1): a key that did not
+    // exist yet is recorded as `null` so a rollback can delete it again.
+    let mut before: BTreeMap<String, Value> = BTreeMap::new();
+    for key in req.settings.keys() {
+        before.insert(
+            key.clone(),
+            state
+                .settings
+                .get(&ctx.tenant_id, key)
+                .await?
+                .unwrap_or(Value::Null),
+        );
+    }
+
     for (key, value) in &req.settings {
         state.settings.set(&ctx.tenant_id, key, value).await?;
     }
     apply_to_hot(&state, &req.settings)?;
+
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "settings.update")
+            .with_actor(ctx.user_id.clone())
+            .with_target("settings")
+            .with_before(serde_json::to_value(&before).unwrap_or_else(|_| serde_json::json!({})))
+            .with_after(
+                serde_json::to_value(&req.settings).unwrap_or_else(|_| serde_json::json!({})),
+            )
+            .reversible(true),
+    )
+    .await;
 
     Ok(Json(ApiResponse::ok(
         state.settings.get_all(&ctx.tenant_id).await?,
@@ -56,7 +84,10 @@ pub async fn update(
 
 /// Copy the subset of settings that map onto `AppConfig` into the hot-reload
 /// handle. `rate_limit.global_qps` must remain > 0 (`AppConfig::validate`).
-fn apply_to_hot(state: &AdminState, settings: &BTreeMap<String, Value>) -> Result<(), ApiError> {
+pub(crate) fn apply_to_hot(
+    state: &AdminState,
+    settings: &BTreeMap<String, Value>,
+) -> Result<(), ApiError> {
     let mut cfg = (*state.hot.current()).clone();
     let mut changed = false;
 
