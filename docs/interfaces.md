@@ -76,6 +76,7 @@
 - **登录面限速（防爆破）**：在 `platform-admin` 登录 handler 内以 `DashMap` 令牌桶实现，键为 `(客户端 IP, username)`，建议 ≤10 次/分钟，超限 **429**；登录成功重置该键计数。判定放 admin 而非 gateway：gateway 的 `ToolGovernor` 只覆盖 MCP 路径，登录端点归 admin（实现时在代码注释写明此理由）。
 - **前端**：登录页增加可选「租户」输入框（placeholder 提示缺省 `default`，走 i18n，zh-CN/en-US 同步）；现有「账号 + 密码」流程与响应处理不变。
 - **`default` 租户解析**：继续用 `AdminState.default_tenant`（既有字段，**非硬编码字符串**）；`tenant` 缺省时取该值。
+- **受信代理下的客户端 IP（A4，2026-10-28 冻结）**：限速键里的「客户端 IP」默认取 TCP 对端地址（`ConnectInfo`）。`PLATFORM_TRUST_PROXY=1` 时改取 `X-Forwarded-For` **最左**一个可解析的 IP（头缺失 / 全非法则回退对端地址），见 §7 与 §19.3(b)。限速键形状 `(IP, username)` 与 429 语义不变。
 
 ## 5. 端点归属
 
@@ -279,6 +280,8 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 
 | 环境变量 | 取值 | 说明 |
 |---|---|---|
+| `PLATFORM_ALLOW_SCHEMA_AHEAD` | `1` / `true`（缺省关闭，C2，2026-10-28） | 库中已应用、但本二进制**没有**的迁移版本默认会让启动**失败**（回滚部署守卫，§19.2）；置位时只 `warn!` 并继续。其它取值视为未设置。 |
+| `PLATFORM_TRUST_PROXY` | `1` / `true`（缺省关闭，A4，2026-10-28） | 登录限速取 `X-Forwarded-For` 最左合法 IP 而非 TCP 对端地址（§4.1 / §19.3(b)）。**仅在确有受信反向代理时开启**，否则客户端可伪造 IP 绕过限速。 |
 | `PLATFORM_SKIP_MIGRATE` | `1` / `true`（缺省关闭） | 跳过启动时的迁移与「默认租户」种子，改为由 `platform-cli db migrate`（Kubernetes 里是 Helm `pre-install/pre-upgrade` Job）前置完成 —— 这是多副本 / HPA 的前提。**跳过不等于信任**：启动时仍比对 `_sqlx_migrations`，有未应用的迁移就拒绝启动（宁可 CrashLoop，也不带着旧表结构对外服务）。`ensure_bootstrap_admin` 不受影响（幂等，未设环境变量时只有一次 SELECT）。 |
 
 ## 8. platform-datasource / platform-mcp-server 契约（v1，2026-10-14 冻结）
@@ -1162,4 +1165,90 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - `auth_ref`：`env` 指向未设置的变量 → 该 target 降级 + `outcome="auth_failed"`；`inline` 且开关关闭 → `POST` 400；`GET` 响应中 `inline.value == "***"`；日志中无 secret。
 - 预算：远端 sleep 超过 `mcp.query_timeout_secs` → 调用失败且远端**只收到 1 次**请求（echo server 计数断言，证明不重试）；结果大于 `mcp.max_result_bytes` → 报错且不返回截断内容。
 - 回归：未登记任何目标时 `tools/list` 与现状一致；本地数据源工具在联邦刷新失败期间照常可用。
+
+---
+
+## 19. M11 第二批契约（2026-10-28 冻结：B2 / C2 / A4 / D2）
+
+> 依据 `docs/dev-plan-v4.md` §3（治理纵深）与 §7（DoD）。本节为**冻结**段落：实现方按此形状动码，**不得自创字段名 / 错误码 / 环境变量**；发现缺口回报 docs owner，不得边写边改契约。
+> 排序：B2 与 B3 触同一批文件（adapter + guard），仍**串行**；C3 与 C2 同触 `platform-server/src/main.rs`，**串行**（C2 先，C3 下一波）。
+
+### 19.1 B2 结果集治理：读取期截断（`platform-datasource`）
+
+**现状（2026-10-28 核对）**：三方言 `execute_query` 一律 `fetch_all` 全量物化，`max_rows` / `max_bytes` 只在 `platform-mcp-server` 拿回整份结果后裁剪（`tools.rs::enforce_byte_limit` 与 `truncate`）。超大结果先吃满内存再丢弃。
+
+**冻结语义**
+
+1. 三方言的取数路径（`PgAdapter/MySqlAdapter/SqliteAdapter` 的 `fetch`）由 `fetch_all` 改为**流式读取**（`sqlx::query(...).fetch(...)`）：收集到第 `max_rows` 行后，若流里**还有下一行**，即标 `truncated = true` 并停止拉取（不把剩余行读进内存）；字节上限同理。**不注入 / 不改写调用方 SQL**（不自动追加 `LIMIT`）。
+2. 结果形状不变（§15.1）：`{columns, rows, row_count, truncated, duration_ms}`。`row_count` = 实际返回行数。`truncated = true` **当且仅当**「流里还有数据但被上限截住」；整份结果本就不超限时为 `false`（沿用既有 `truncated = rows.len() > limit` 的对外语义，只是判定从「取全后比长度」改为「多取一行即停」）。
+3. 上限来源 = 策略合成后的 `max_rows` / `max_bytes`（§10 生效顺序：策略 > 全局默认），**由调用方传入**；adapter 不读配置、不读策略、不查库。
+4. 签名扩展（§8.1 兼容性变更，**只此一处**）：`DatabaseAdapter::execute_readonly(&self, sql: &str, limits: QueryLimits)`（原第二参 `limit: usize` 由 `limits` 取代）；`QueryLimits { max_rows: usize, max_bytes: usize }` 的 `Default` = `1000` / `5 MiB`（= `mcp.max_result_rows` / `max_result_bytes` 的默认值）。既有调用点必须显式传值，**不得**留 `usize::MAX`「无上限」直通。`HARD_FETCH_CAP`（10000）保留为**硬上限兜底**：`max_rows` 取 `min(limits.max_rows, HARD_FETCH_CAP)`。
+5. 字节口径与 `enforce_byte_limit` 一致（**行数组**的 JSON 序列化长度，不含外层对象）。单行本身超上限时**允许**返回该行并标 `truncated = true`（至少一行可观测），但**不得**继续读第二行。
+6. `platform-mcp-server` 的 `enforce_byte_limit` **保留**为二次保险（防御上限被绕过），不重复计数。
+7. 不变：MySQL 派生表包裹与失败重跑逻辑（B3 处理）；`sample_data` / `list_tables` 等其余工具的行数上限沿用各自实现。
+8. 可观测：新增 `platform_query_rows_dropped_total{db_type}`（counter），每次因上限停读 `+1`；前缀 `platform_`（§6）。
+
+**兼容性**：对调用方表现为「同样的 `truncated` 语义、更早停读」，无 HTTP/DTO 变化，`QueryResult` 无新增必填字段。策略里 `max_rows = 0` 的旧数据按默认值处理（§10.1 已规定 PUT 拒绝 0）。
+
+### 19.2 C2 迁移回滚守卫 + `db status`
+
+**现状**：`Storage::pending_migrations()` 只算「库落后于二进制」；库**比二进制新**（回滚部署）时返回空 → 静默启动，写不存在的列才报错（`progress §7` #11 所述 v4 §1 #8）。
+
+**冻结语义**
+
+1. `Storage::unexpected_applied() -> Result<Vec<i64>, PlatformError>`：`_sqlx_migrations WHERE success` 中**不在本二进制 embedded 集合**的版本，升序。无 `_sqlx_migrations` 表（42P01）⇒ 空，与 `pending_migrations` 一致。
+2. 启动顺序（`platform-server`）：**先** `unexpected_applied()`，非空 ⇒ 拒绝启动，消息形如
+   `database schema is ahead of this build: 3 migration(s) not in this binary: [10, 11, 12]; deploy a newer build or restore a backup`；
+   **再**走既有 `PLATFORM_SKIP_MIGRATE` 分支（pending 判定）。两个分支都执行该检查。
+3. 逃生开关 `PLATFORM_ALLOW_SCHEMA_AHEAD=1`（缺省关闭，见 §7）：置位 ⇒ 只 `warn!` 并继续；其它取值视为未设置。
+4. CLI `platform-cli db status [--json]`：
+   - `--json`：`{"pending":[..],"unexpected":[..],"embedded_latest":<i64>,"applied_latest":<i64|null>}`（`applied_latest` = 库中最大成功版本，空库为 `null`）。
+   - 人类可读：逐行 `pending: 10, 11` / `unexpected: -` / `embedded_latest: 12` / `applied_latest: 9`。
+   - 退出码：无问题 **0**；有 pending 或 unexpected **2**；连接/查询失败 **1**（错误进 stderr）。**只读**：不迁移、不写库。
+5. `pending_migrations()` 语义与门槛**不变**（§7 与 Helm 迁移 Job 依赖）。
+
+### 19.3 A4 入口硬化 bundle
+
+**(a) 弱密钥拒绝（`AppConfig::validate()`）**
+
+- `auth.jwt_secret.trim()` 满足任一 ⇒ `Config` 错误、启动失败：长度 **< 16**；或（大小写不敏感、去首尾空白）命中占位集合 `change-me` / `changeme` / `change_me` / `secret` / `password` / `dev-secret` / `test-secret` / `xxx`。
+- 错误消息**不得回显密钥内容**，只报规则（如 `auth.jwt_secret must be at least 16 characters and must not be a placeholder`）。
+- 同批必须改掉的夹具：`config.rs` / `hot_reload.rs` 单测中的短 secret；`.env.example`（改为空值 + 注释 `openssl rand -hex 32`）；`README.md` / `docs/local-dev.md` 示例。`.cnb.yml` 的 `ci-only-not-a-real-secret` / `e2e-only-not-a-real-secret`（≥16 且非占位）**不改**。
+- 兼容性（**有意的破坏性收紧**）：升级时若仍用占位密钥会直接起不来（fail-fast 优于带弱密钥对外服务）。`.env.example` 的 `change-me` 由「能跑」变「起不来」，README 首跑命令本来就要求替换。
+
+**(b) 受信代理下的登录限速键（§4.1 补充）**
+
+- 新增 `PLATFORM_TRUST_PROXY=1`（缺省关闭，见 §7）。
+- 开启 ⇒ 限速键的 IP 取 `X-Forwarded-For` **最左**一个可 `IpAddr` 解析的段；头缺失 / 全非法 ⇒ 回退 `ConnectInfo` 对端地址。关闭 ⇒ 恒用对端地址（现状）。
+- 键仍是 `(client IP, username)`，窗口阈值与 429 语义、401 统一失败语义**均不变**。
+
+**(c) 响应安全头（`deploy/nginx.allinone.conf` 与 `frontend/nginx.conf`）**
+
+- 恒发：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: geolocation=(), microphone=(), camera=()`。
+- `Content-Security-Policy`：`default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'`（Vite 产物 + antd 内联样式，故保留 `style-src 'unsafe-inline'`；**禁止** `unsafe-eval`）。
+- `Strict-Transport-Security` **默认不发**（容器内是 http，误发会被浏览器缓存），TLS 终止方自行添加；本节不提供开关。
+- 兼容性：只增响应头；`/mcp` 的 SSE 长连接不受影响（头加在 `server` 块，不影响 `proxy_buffering off`）。
+
+### 19.4 D2 审计可读性
+
+**冻结语义**
+
+1. 迁移 `010_audit_error_reason.sql`：`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS error_reason TEXT NULL;`（只增列，不回填、不改索引）。
+2. 写入：`status` ∈ {`error`, `denied`, `rejected`} 时允许带失败原因（纯文本，**截断到 512 字符且落在 char 边界**）；`ok` 恒 `NULL`。原因文本沿用 §10 的脱敏口径，**不得**包含凭证。
+3. `GET /api/v1/audit/logs` 的 `items[*]` 新增：
+   - `username: string | null`：`user_id` 在**本租户** `users` 表对应的 `username`；查不到（历史行 / 已删用户 / `user_id` 为空）⇒ `null`。
+   - `error_reason: string | null`。
+   - 其余字段与 `{items,total,page,page_size}` 形状不变（§2）。
+4. 新增筛选 `datasource_id`（精确匹配，可选）；`tool` / `status` / `from` / `to` / `sort_by` 白名单与默认顺序**不变**（§2.1）。CSV 导出与 §17.2 归档列序**冻结不动**（新增列不进 CSV）。
+5. 前端 `/audit`：新增「用户」列（`username` 优先，否则 `—` 且 `title` 显示 `user_id`）、失败原因（`error_reason`，hover 显示全文）、数据源筛选（下拉取 `GET /api/v1/datasources`）；i18n `zh-CN` / `en-US` 同步。
+6. 性能：username **批量**解析（一次 `WHERE id = ANY($1)` 或 SQL `LEFT JOIN users`），禁止逐行查询；`user_id` 非 UUID 文本时不得报错（按查不到处理）。
+7. 兼容性：纯增量字段；老前端忽略新字段；`tool_policies` 与审计归档不受影响。
+
+**反向用例（本节四块都必须有「去掉改动就变红」）**
+
+- B2：停读判定改回恒 `false`（全量 `fetch_all`）后，`rows_exceeding_max_rows_stop_reading` 变红。
+- C2：`unexpected_applied()` 改成恒返空后，`schema_ahead_refuses_to_start` 变红。
+- A4：去掉占位符检查后 `rejects_placeholder_jwt_secret` 变红；去掉 `TRUST_PROXY` 分支后 `login_rate_limit_uses_leftmost_forwarded_ip` 变红。
+- D2：去掉 `error_reason` 写入后 `failed_call_records_reason` 变红；去掉 username 解析后 `audit_rows_expose_username` 变红。
+
 
