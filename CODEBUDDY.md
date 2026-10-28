@@ -55,3 +55,17 @@ docker compose config && docker compose -f docker-compose.dev.yml config
 - `PreToolUse(Bash)`：阻断 **直推 main**、**强推**、**`--no-verify`**、**缺「验证」小节的 PR 创建**。
 - 自测：`bash .codebuddy/hooks/selftest.sh`。
 - 临时关闭：`CODEBUDDY_SKIP_GUARD=1`（仅限知情的一次性操作，PR 里写明原因）。
+
+## 6. 并行开发默认规则（多 agent，2026-10-28）
+
+> 派单方（lead / 集成 owner）与接单方（开发 agent）都按本节执行；本节是 §1–§5 在并行场景下的细化，冲突时以本节为准。
+
+1. **先算预算再派人**：按 `team-collaboration.md §9` 的权重核算 `uptime` / `free -h` / `docker stats`，累计不超过 80%（约 12.8C / 25.6 GiB）。**重型任务（全量编译 / 镜像 / 真 PG / e2e）同时最多 1 个**，与其它重型串行。
+2. **开发 agent 只写源码**：不跑 `cargo` / `docker` / `pnpm` / 镜像构建；自检限 `git diff --check`、读代码、语法与静态检查。集成 owner 在合并前一次性跑 §3 矩阵，避免多份构建互相污染 `target/`。
+3. **一文件一 owner**：派单必须写明文件范围（到目录或文件），越界即回退。共享文件（`Cargo.toml`、`Cargo.lock`、`dto.rs`、`locales/*.ts`、`.cnb.yml`、`docs/**`）串行改，或合并时由集成 owner 做 3-way merge，不得互相覆盖。
+4. **各自工作区**：每个 agent 一个 `git worktree` + 独立分支，**禁改 `/workspace` 主检出**；交付 = 推分支（PR 由 lead 开，一 PR 一主题），不代合并。
+5. **状态节奏**：开工先回报「已读 + 3 条硬约束 + 文件范围」；每完成子步骤或 **≤20 分钟**报一次；阻塞**立即**上报，禁止静默空转（§2 / §7）。
+6. **等待固定 30s**：轮询与等待一律固定 30s，且有上限次数与超时退出（§14.1 #16）。
+7. **验收口径不变**：阻断 / 过滤 / 校验类改动必须有「去掉改动就变红」的用例；租户 / SQL / 凭证类用例进 `db-tests`（真 PG16）；PR body 必带「验证」小节（门禁会拦）。
+8. **契约先行**：改 `interfaces.md` 冻结小节先冻结再动码；发现契约缺口回报 docs owner，**不得自创字段 / 错误码**。
+9. **收工清理**：删除临时 worktree（`git worktree remove`）与测试容器，`git worktree prune`；不在共享树留未提交改动。
