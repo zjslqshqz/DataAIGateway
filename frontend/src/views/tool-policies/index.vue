@@ -17,6 +17,7 @@
             style="width: 260px"
             :placeholder="$t('toolPolicy.pickDatasource')"
             :loading="loadingSources"
+            data-testid="policy-datasource"
             @change="loadPolicies"
           >
             <a-select-option v-for="ds in sources" :key="ds.id" :value="ds.id">
@@ -33,7 +34,12 @@
     </template>
 
     <template #prepend>
-      <a-alert class="hint" type="info" show-icon :message="$t('toolPolicy.hint')" />
+      <a-alert class="hint" type="info" show-icon>
+        <template #message>
+          <div>{{ $t('toolPolicy.hint') }}</div>
+          <div>{{ $t('toolPolicy.dailyQuotaHint') }}</div>
+        </template>
+      </a-alert>
     </template>
 
     <a-table-column key="tool" :title="$t('toolPolicy.tool')" data-index="tool" :sorter="byString('tool')" />
@@ -87,6 +93,23 @@
         />
       </template>
     </a-table-column>
+    <a-table-column
+      key="daily_quota"
+      :title="$t('toolPolicy.dailyQuota')"
+      :width="140"
+      :sorter="byNumber('daily_quota')"
+    >
+      <template #default="{ record }">
+        <a-input-number
+          v-model:value="record.daily_quota"
+          :min="0"
+          :precision="0"
+          :placeholder="$t('toolPolicy.inherit')"
+          :data-testid="`policy-daily-quota-${record.tool}`"
+          style="width: 100%"
+        />
+      </template>
+    </a-table-column>
     <a-table-column key="confirm_required" :title="$t('toolPolicy.confirm')" :width="110">
       <template #default="{ record }">
         <a-switch v-model:checked="record.confirm_required" />
@@ -99,6 +122,7 @@
           type="primary"
           :disabled="!isDirty(record)"
           :loading="saving[record.name]"
+          :data-testid="`policy-save-${record.tool}`"
           @click="save(record)"
         >
           {{ $t('common.save') }}
@@ -140,6 +164,8 @@ interface PolicyRow {
   max_bytes: number | null
   timeout_secs: number | null
   qps: number | null
+  /** 每工具日调用配额；null = 不限额（interfaces.md §10.2）。 */
+  daily_quota: number | null
   confirm_required: boolean
 }
 
@@ -165,6 +191,7 @@ function toRow(policy: ToolPolicy): PolicyRow {
     max_bytes: policy.max_bytes ?? null,
     timeout_secs: policy.timeout_secs ?? null,
     qps: policy.qps ?? null,
+    daily_quota: policy.daily_quota ?? null,
     confirm_required: policy.confirm_required,
   }
 }
@@ -176,6 +203,7 @@ function snapshot(row: PolicyRow): string {
     row.max_bytes ?? null,
     row.timeout_secs ?? null,
     row.qps ?? null,
+    row.daily_quota ?? null,
     row.confirm_required,
   ])
 }
@@ -191,7 +219,8 @@ function isDefault(row: PolicyRow): boolean {
     row.max_rows == null &&
     row.max_bytes == null &&
     row.timeout_secs == null &&
-    row.qps == null
+    row.qps == null &&
+    row.daily_quota == null
   )
 }
 
@@ -207,6 +236,7 @@ function toPayload(row: PolicyRow): ToolPolicyPayload {
     max_bytes: positive(row.max_bytes),
     timeout_secs: positive(row.timeout_secs),
     qps: positive(row.qps),
+    daily_quota: positive(row.daily_quota),
     confirm_required: row.confirm_required,
   }
 }
@@ -218,6 +248,7 @@ function defaultPayload(): ToolPolicyPayload {
     max_bytes: null,
     timeout_secs: null,
     qps: null,
+    daily_quota: null,
     confirm_required: false,
   }
 }
@@ -285,7 +316,20 @@ async function put(row: PolicyRow, payload: ToolPolicyPayload) {
   }
 }
 
+/**
+ * 日配额显式填 0 是非法值（后端 PUT 会 400，见 interfaces.md §10.1/§10.2），
+ * 前端先拦一层并提示；留空才表示「不限额」。其它限额沿用 positive() 的
+ * 0/空 → null 语义，不受影响。
+ */
+function invalidQuota(row: PolicyRow): boolean {
+  return row.daily_quota != null && row.daily_quota <= 0
+}
+
 function save(row: PolicyRow) {
+  if (invalidQuota(row)) {
+    message.error(t('toolPolicy.dailyQuotaInvalid'))
+    return Promise.resolve()
+  }
   return put(row, toPayload(row))
 }
 

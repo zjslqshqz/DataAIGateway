@@ -79,6 +79,8 @@ export interface ToolPolicy {
   timeout_secs?: number | null
   confirm_required: boolean
   qps?: number | null
+  /** 每工具日调用配额；`null` = 不限额（interfaces.md §10.2）。 */
+  daily_quota?: number | null
 }
 
 /** `PUT` 请求体：整条覆盖；限额传 `null` 表示回落全局默认。 */
@@ -89,6 +91,8 @@ export interface ToolPolicyPayload {
   timeout_secs?: number | null
   confirm_required: boolean
   qps?: number | null
+  /** 省略或 `null` = 不限额；显式 `0` 会被后端 400 拒绝（前端先行拦截）。 */
+  daily_quota?: number | null
 }
 
 /**
