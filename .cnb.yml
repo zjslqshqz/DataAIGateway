@@ -634,11 +634,26 @@ main:
             docker run -d --name e2e-pg \
               -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform \
               -p 5432:5432 postgres:16
-            for i in $(seq 1 30); do
-              if docker exec e2e-pg pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            # 等 TCP 就绪。⚠️ 必须带 -h 127.0.0.1 强制走 TCP：不带 -h 时 pg_isready
+            # 走容器内 Unix socket，而官方镜像初始化阶段会先起一个只监听 socket 的
+            # 临时实例 → 探测提前成功，紧接着临时实例关闭、正式实例未起；这里原来
+            # 循环后还有一行不带 -h 的裸探测，正好撞进这个空窗，整段以
+            # "/var/run/postgresql:5432 - no response" 判红（PR #81 的 e2e-ci）。
+            # 与 db-tests（同文件 §db-tests）保持同一套探测口径与失败诊断。
+            ready=0
+            for i in $(seq 1 60); do
+              if docker exec e2e-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
               sleep 1
             done
-            docker exec e2e-pg pg_isready -U postgres
+            if [ "$ready" -ne 1 ]; then
+              echo "PostgreSQL 未在 60s 内就绪（TCP 127.0.0.1:5432）" >&2
+              docker logs --tail 50 e2e-pg || true
+              exit 1
+            fi
+            echo "PostgreSQL 就绪（TCP 127.0.0.1:5432）"
 
             # 2) 后端（config/default.yaml 的 database.url 即 localhost:5432/platform）
             cd backend
