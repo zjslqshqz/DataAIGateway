@@ -225,6 +225,7 @@ mod tests {
             > {
                 if raw_key == "pk_valid" {
                     Ok(Some(crate::middleware::api_key::ApiKeyPrincipal {
+                        key_id: "key-api".into(),
                         tenant_id: "t-api".into(),
                         role: Role::Operator,
                         datasource_ids: vec![],

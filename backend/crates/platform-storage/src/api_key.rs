@@ -148,6 +148,21 @@ impl ApiKeyRepo {
         Ok(res.rows_affected() > 0)
     }
 
+    /// Revoke a key **owned by `tenant_id`**. Idempotent: an already-revoked
+    /// key still reports `true`, so the API answers `204`; only an unknown or
+    /// cross-tenant id is `false` (`404` at the API layer, §18.2).
+    pub async fn revoke_in_tenant(&self, tenant_id: &str, id: &str) -> Result<bool, PlatformError> {
+        let res = sqlx::query(
+            "UPDATE api_keys SET enabled = FALSE, revoked_at = COALESCE(revoked_at, NOW()) \
+             WHERE id = $1 AND tenant_id = $2",
+        )
+        .bind(id)
+        .bind(tenant_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn list_by_tenant(&self, tenant_id: &str) -> Result<Vec<ApiKey>, PlatformError> {
         let rows = sqlx::query_as::<_, ApiKeyRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC"

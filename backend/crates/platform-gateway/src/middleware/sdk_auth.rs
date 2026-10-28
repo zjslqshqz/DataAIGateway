@@ -11,6 +11,7 @@
 //! [`ServerHandler`]: rust_mcp_sdk::mcp_server::ServerHandler
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -20,6 +21,8 @@ use serde_json::{Map, Value};
 
 use platform_auth::AuthService;
 use platform_core::Role;
+
+use crate::middleware::api_key::ApiKeyVerifier;
 
 /// Key under which the platform tenant id is stored in `AuthInfo.extra`.
 pub const EXTRA_TENANT_ID: &str = "platform_tenant_id";
@@ -151,6 +154,98 @@ impl AuthProvider for JwtSdkAuthProvider {
     }
 }
 
+/// Prefix of every API-key plaintext (see ApiKeyRepo::create).
+pub const API_KEY_PREFIX: &str = "pk_";
+
+/// Routes "Authorization: Bearer pk_..." to API keys and everything else to the
+/// platform JWT verifier (interfaces 18.2). Both branches produce the same
+/// AuthInfo shape, so the handler rebuilds an identical TenantContext.
+///
+/// API keys are looked up on **every** request (no TTL cache): revocation takes
+/// effect immediately, which is the whole point of giving agents their own
+/// credential.
+#[derive(Clone)]
+pub struct CompositeSdkAuthProvider {
+    jwt: JwtSdkAuthProvider,
+    api_keys: Arc<dyn ApiKeyVerifier>,
+}
+
+impl CompositeSdkAuthProvider {
+    pub fn new(jwt: JwtSdkAuthProvider, api_keys: Arc<dyn ApiKeyVerifier>) -> Self {
+        Self { jwt, api_keys }
+    }
+}
+
+#[async_trait]
+impl AuthProvider for CompositeSdkAuthProvider {
+    async fn verify_token(&self, access_token: String) -> Result<AuthInfo, AuthenticationError> {
+        if !access_token.starts_with(API_KEY_PREFIX) {
+            return self.jwt.verify_token(access_token).await;
+        }
+
+        let principal = self
+            .api_keys
+            .verify(&access_token)
+            .await
+            .map_err(|_| {
+                AuthenticationError::InvalidOrExpiredToken("api key lookup failed".into())
+            })?
+            .ok_or_else(|| {
+                AuthenticationError::InvalidOrExpiredToken("unknown or revoked api key".into())
+            })?;
+
+        let mut extra = Map::new();
+        extra.insert(
+            EXTRA_TENANT_ID.into(),
+            Value::String(principal.tenant_id.clone()),
+        );
+        extra.insert(
+            EXTRA_ROLE.into(),
+            Value::String(principal.role.as_str().to_string()),
+        );
+        extra.insert(
+            EXTRA_DATASOURCE_IDS.into(),
+            Value::Array(
+                principal
+                    .datasource_ids
+                    .iter()
+                    .map(|id| Value::String(id.clone()))
+                    .collect(),
+            ),
+        );
+
+        Ok(AuthInfo {
+            token_unique_id: principal.key_id.clone(),
+            client_id: None,
+            // An API key is not a person: user_id stays empty so audit rows
+            // never attribute an agent's call to a human account.
+            user_id: None,
+            scopes: Some(vec![principal.role.as_str().to_string()]),
+            expires_at: None,
+            audience: None,
+            extra: Some(extra),
+        })
+    }
+
+    fn auth_endpoints(&self) -> Option<&HashMap<String, OauthEndpoint>> {
+        None
+    }
+
+    async fn handle_request(
+        &self,
+        _request: http::Request<&str>,
+        _state: std::sync::Arc<McpAppState>,
+    ) -> Result<http::Response<GenericBody>, McpHttpError> {
+        Err(McpHttpError::HttpError(
+            "OAuth endpoints are not served by this provider".into(),
+        ))
+    }
+
+    fn protected_resource_metadata_url(&self) -> Option<&str> {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +278,59 @@ mod tests {
     async fn invalid_token_is_rejected() {
         let provider = JwtSdkAuthProvider::new(service());
         assert!(provider.verify_token("garbage".into()).await.is_err());
+    }
+
+    struct StaticKeys;
+
+    #[async_trait]
+    impl crate::middleware::api_key::ApiKeyVerifier for StaticKeys {
+        async fn verify(
+            &self,
+            raw_key: &str,
+        ) -> Result<Option<crate::middleware::api_key::ApiKeyPrincipal>, platform_core::PlatformError>
+        {
+            if raw_key == "pk_live" {
+                Ok(Some(crate::middleware::api_key::ApiKeyPrincipal {
+                    key_id: "key-9".into(),
+                    tenant_id: "t-api".into(),
+                    role: Role::Operator,
+                    datasource_ids: vec!["ds-a".into()],
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    fn composite() -> CompositeSdkAuthProvider {
+        CompositeSdkAuthProvider::new(JwtSdkAuthProvider::new(service()), Arc::new(StaticKeys))
+    }
+
+    /// §18.2: a `pk_` token authenticates as an agent, not as a person.
+    #[tokio::test]
+    async fn api_key_token_yields_agent_context() {
+        let info = composite().verify_token("pk_live".into()).await.unwrap();
+        assert_eq!(info.token_unique_id, "key-9");
+        assert!(
+            info.user_id.is_none(),
+            "an API key must not impersonate a user"
+        );
+        let parts = JwtSdkAuthProvider::tenant_from_auth_info(&info).unwrap();
+        assert_eq!(parts.tenant_id, "t-api");
+        assert_eq!(parts.role, Role::Operator);
+        assert_eq!(parts.datasource_ids, vec!["ds-a".to_string()]);
+    }
+
+    /// Revoked / unknown keys fail closed; JWTs still go through the JWT branch.
+    #[tokio::test]
+    async fn unknown_key_is_rejected_and_jwt_still_works() {
+        assert!(composite().verify_token("pk_revoked".into()).await.is_err());
+
+        let token = service()
+            .issue_token("alice", "t1", Role::Viewer, Vec::new())
+            .unwrap();
+        let info = composite().verify_token(token).await.unwrap();
+        assert_eq!(info.user_id.as_deref(), Some("alice"));
     }
 
     #[test]

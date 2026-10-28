@@ -16,6 +16,9 @@ use crate::error::GatewayError;
 /// The identity a verified API key resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiKeyPrincipal {
+    /// Id of the key row — surfaced as `AuthInfo.token_unique_id` so audit and
+    /// logs can tell two agents of the same tenant apart.
+    pub key_id: String,
     pub tenant_id: String,
     pub role: platform_core::Role,
     pub datasource_ids: Vec<String>,
@@ -81,6 +84,7 @@ impl StorageApiKeyVerifier {
 impl ApiKeyVerifier for StorageApiKeyVerifier {
     async fn verify(&self, raw_key: &str) -> Result<Option<ApiKeyPrincipal>, PlatformError> {
         Ok(self.repo.verify(raw_key).await?.map(|key| ApiKeyPrincipal {
+            key_id: key.id,
             tenant_id: key.tenant_id,
             role: key.role,
             datasource_ids: key.datasource_ids,
@@ -110,6 +114,7 @@ mod tests {
         keys.insert(
             "pk_valid".to_string(),
             ApiKeyPrincipal {
+                key_id: "key-1".into(),
                 tenant_id: "t1".into(),
                 role: Role::Operator,
                 datasource_ids: vec!["ds-a".into()],

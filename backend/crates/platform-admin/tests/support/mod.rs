@@ -144,6 +144,7 @@ pub fn build_state(pool: PgPool, grants: GrantStore) -> Harness {
         ExternalTargetRepo::new(pool.clone()),
         UserRepo::new(pool.clone()),
         TenantRepo::new(pool.clone()),
+        platform_storage::ApiKeyRepo::new(pool.clone()),
         auth.clone(),
         mcp,
         catalog,

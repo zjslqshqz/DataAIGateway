@@ -16,4 +16,4 @@ pub use composite_auth::{ApiKeyProvider, AuthHeaders, AuthMethod, CompositeAuth,
 pub use governance::ToolGovernor;
 pub use oauth2::{HttpJwksSource, JwksSource, OAuth2Auth};
 pub use rate_limit::RateLimiter;
-pub use sdk_auth::{JwtSdkAuthProvider, TenantParts};
+pub use sdk_auth::{CompositeSdkAuthProvider, JwtSdkAuthProvider, TenantParts};

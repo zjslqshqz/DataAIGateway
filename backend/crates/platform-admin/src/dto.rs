@@ -9,7 +9,7 @@ use platform_core::{
     DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, Role, ToolPolicy,
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
-use platform_storage::{DataSourceRecord, SortDirection, SortSpec, User};
+use platform_storage::{ApiKey, DataSourceRecord, SortDirection, SortSpec, User};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -228,6 +228,56 @@ pub fn is_valid_tenant_id(id: &str) -> bool {
 /// reporting an unknown value as `400`.
 pub fn parse_role(raw: &str) -> Result<Role, ApiError> {
     Role::from_str(raw.trim()).map_err(|_| ApiError::bad_request(format!("unknown role: `{raw}`")))
+}
+
+// ---------------------------------------------------------------------------
+// API keys (interfaces §18.2)
+// ---------------------------------------------------------------------------
+
+/// `POST /api/v1/api-keys` body. `role` defaults to `viewer`; an empty
+/// `datasource_ids` means "every data source in the tenant" (§18.1).
+#[derive(Debug, Deserialize)]
+pub struct CreateApiKeyRequest {
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub datasource_ids: Option<Vec<String>>,
+}
+
+/// One key as the API exposes it — never the hash, never the plaintext.
+#[derive(Debug, Serialize)]
+pub struct ApiKeyDto {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub datasource_ids: Vec<String>,
+    pub enabled: bool,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl ApiKeyDto {
+    pub fn from_key(key: ApiKey) -> Self {
+        Self {
+            id: key.id,
+            name: key.name,
+            role: key.role.as_str().to_string(),
+            datasource_ids: key.datasource_ids,
+            enabled: key.enabled,
+            revoked_at: key.revoked_at,
+            last_used_at: key.last_used_at,
+            created_at: key.created_at,
+        }
+    }
+}
+
+/// `201` body of `POST /api/v1/api-keys`: the plaintext appears **once** here.
+#[derive(Debug, Serialize)]
+pub struct CreatedApiKey {
+    pub key: ApiKeyDto,
+    pub raw_key: String,
 }
 
 // ---------------------------------------------------------------------------

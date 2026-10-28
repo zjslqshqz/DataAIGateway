@@ -27,6 +27,7 @@ use platform_core::{DatabaseType, Role};
 use platform_storage::Storage;
 use sqlx::postgres::PgPoolOptions;
 
+mod api_key;
 mod audit;
 mod config_cmd;
 mod credential;
@@ -59,6 +60,11 @@ enum Command {
     User {
         #[command(subcommand)]
         cmd: UserCmd,
+    },
+    /// Manage agent API keys (interfaces §18.2).
+    ApiKey {
+        #[command(subcommand)]
+        cmd: ApiKeyCmd,
     },
     /// Rotate the credential master key.
     Credential {
@@ -203,6 +209,45 @@ impl From<RoleArg> for Role {
 }
 
 #[derive(Subcommand)]
+enum ApiKeyCmd {
+    /// Issue a key; the plaintext is printed exactly once.
+    Issue(ApiKeyIssueArgs),
+    /// Revoke a key (idempotent).
+    Revoke(ApiKeyRevokeArgs),
+    /// List a tenant's keys (never the plaintext).
+    List(ApiKeyListArgs),
+}
+
+#[derive(Args)]
+pub struct ApiKeyIssueArgs {
+    /// Owning tenant. Must already exist.
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+    /// Human-readable label.
+    #[arg(long)]
+    pub name: String,
+    #[arg(long, value_enum, default_value = "viewer")]
+    pub role: RoleArg,
+    /// Restrict the key to one data source; repeatable. Omitted = whole tenant.
+    #[arg(long = "datasource")]
+    pub datasource: Vec<String>,
+}
+
+#[derive(Args)]
+pub struct ApiKeyRevokeArgs {
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+    #[arg(long)]
+    pub id: String,
+}
+
+#[derive(Args)]
+pub struct ApiKeyListArgs {
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+}
+
+#[derive(Subcommand)]
 enum ConfigCmd {
     /// Validate a configuration YAML file. Exits non-zero when invalid.
     Validate {
@@ -292,6 +337,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             match cmd {
                 UserCmd::Add(args) => user::add(&storage, args).await,
                 UserCmd::List(args) => user::list(&storage, &args.tenant).await,
+            }
+        }
+        Command::ApiKey { cmd } => {
+            let storage = connect(&require_db_url(cli.database_url)?).await?;
+            match cmd {
+                ApiKeyCmd::Issue(args) => api_key::issue(&storage, args).await,
+                ApiKeyCmd::Revoke(args) => api_key::revoke(&storage, args).await,
+                ApiKeyCmd::List(args) => api_key::list(&storage, &args.tenant).await,
             }
         }
         Command::Credential { cmd } => {

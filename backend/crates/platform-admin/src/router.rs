@@ -28,6 +28,11 @@ pub fn build_router(state: AdminState) -> Router {
                 .delete(handlers::datasource::delete),
         )
         .route(
+            "/api/v1/api-keys",
+            get(handlers::api_keys::list).post(handlers::api_keys::create),
+        )
+        .route("/api/v1/api-keys/{id}", delete(handlers::api_keys::revoke))
+        .route(
             "/api/v1/datasources/test",
             post(handlers::datasource::test_unsaved),
         )
@@ -105,6 +110,9 @@ pub fn build_router(state: AdminState) -> Router {
 pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/auth/login"),
     ("GET", "/api/v1/auth/userinfo"),
+    ("GET", "/api/v1/api-keys"),
+    ("POST", "/api/v1/api-keys"),
+    ("DELETE", "/api/v1/api-keys/{id}"),
     ("GET", "/api/v1/datasources"),
     ("POST", "/api/v1/datasources"),
     ("GET", "/api/v1/datasources/{id}"),

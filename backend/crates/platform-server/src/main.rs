@@ -28,8 +28,9 @@ use platform_datasource::{
     EnvResolver,
 };
 use platform_gateway::{
-    serve_http, server_details, DatasourceToolBackend, GatewayServerHandler, HttpServeOptions,
-    JwtSdkAuthProvider, McpRouter, ToolBackend, ToolGovernor,
+    serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend,
+    GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter, StorageApiKeyVerifier,
+    ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
 use platform_storage::{run_retention_loop, NewUser, Storage};
@@ -225,6 +226,7 @@ async fn main() -> anyhow::Result<()> {
         storage.external_targets(),
         storage.users(),
         storage.tenants(),
+        storage.api_keys(),
         auth.clone(),
         mcp.clone(),
         catalog.clone(),
@@ -264,8 +266,14 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("failed to bind metrics on {metrics_addr}"))?;
 
     // --- MCP Streamable HTTP (BE-05) on its own port ---------------------
-    // Bearer-token (platform JWT) auth, per `docs/interfaces.md` §6.
-    let mcp_auth = Arc::new(JwtSdkAuthProvider::new(auth));
+    // Bearer-token auth on the MCP port: platform JWTs **and** agent API keys
+    // (`Authorization: Bearer pk_...`, interfaces §18.2). The composite provider
+    // routes by prefix; the key is re-verified against the database on every
+    // request so revocation is immediate.
+    let mcp_auth = Arc::new(CompositeSdkAuthProvider::new(
+        JwtSdkAuthProvider::new(auth),
+        Arc::new(StorageApiKeyVerifier::new(storage.api_keys())),
+    ));
     let mcp_server = tokio::spawn({
         let handler = GatewayServerHandler::new(mcp).with_catalog(catalog);
         let details = server_details("dataaigateway-mcp", env!("CARGO_PKG_VERSION"));

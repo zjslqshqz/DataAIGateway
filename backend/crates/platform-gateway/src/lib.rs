@@ -28,9 +28,9 @@ pub use federation::FederationBackend;
 pub use handler::GatewayServerHandler;
 pub use middleware::{
     status, ApiKeyAuth, ApiKeyPrincipal, ApiKeyProvider, ApiKeyVerifier, AuditRecord, AuditSink,
-    AuthHeaders, AuthMethod, CompositeAuth, HttpJwksSource, JwksSource, JwtAuth, JwtProvider,
-    JwtSdkAuthProvider, NoopAuditSink, OAuth2Auth, RateLimiter, StorageApiKeyVerifier, TenantParts,
-    ToolGovernor,
+    AuthHeaders, AuthMethod, CompositeAuth, CompositeSdkAuthProvider, HttpJwksSource, JwksSource,
+    JwtAuth, JwtProvider, JwtSdkAuthProvider, NoopAuditSink, OAuth2Auth, RateLimiter,
+    StorageApiKeyVerifier, TenantParts, ToolGovernor,
 };
 // The MCP HTTP transport's bearer-token hook, re-exported under a distinct name
 // so it can't be confused with the platform's own `AuthMethod` chain link.
