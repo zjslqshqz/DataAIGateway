@@ -14,8 +14,8 @@ use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegist
 use platform_gateway::{FederationBackend, McpRouter};
 use platform_mcp_server::McpCatalog;
 use platform_storage::{
-    ApiKeyRepo, AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo,
-    TenantRepo, ToolPolicyRepo, UserRepo,
+    AdminChangeRepo, ApiKeyRepo, AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo,
+    SettingsRepo, TenantRepo, ToolPolicyRepo, UserRepo,
 };
 
 use crate::response::ApiError;
@@ -54,6 +54,8 @@ pub struct AdminState {
     pub policies: PolicyStore,
     /// Persisted role grants (interfaces v2 §11).
     pub role_grants: RoleGrantRepo,
+    /// Append-only log of permission-changing admin writes (A1, §22).
+    pub admin_changes: AdminChangeRepo,
     /// **The** authorization rule (§11) — shared with `platform-gateway`.
     pub grants: GrantStore,
     /// Tenant the login endpoint resolves usernames against when the request
@@ -88,6 +90,7 @@ impl AdminState {
         tool_policies: ToolPolicyRepo,
         policies: PolicyStore,
         role_grants: RoleGrantRepo,
+        admin_changes: AdminChangeRepo,
         grants: GrantStore,
         default_tenant: impl Into<String>,
         allow_inline_credentials: bool,
@@ -110,6 +113,7 @@ impl AdminState {
             tool_policies,
             policies,
             role_grants,
+            admin_changes,
             grants,
             default_tenant: default_tenant.into(),
             allow_inline_credentials,

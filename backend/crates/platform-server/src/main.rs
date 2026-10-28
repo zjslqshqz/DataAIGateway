@@ -291,6 +291,7 @@ async fn main() -> anyhow::Result<()> {
         storage.tool_policies(),
         policies,
         storage.role_grants(),
+        storage.admin_changes(),
         grants,
         DEFAULT_TENANT,
         cfg.mcp.allow_inline_credentials,

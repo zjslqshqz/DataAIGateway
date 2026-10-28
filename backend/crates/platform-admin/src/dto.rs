@@ -652,6 +652,18 @@ pub struct AuditQueryParams {
     pub order: Option<String>,
 }
 
+/// `GET /api/v1/admin-changes` query string (interfaces §22.3).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AdminChangeQueryParams {
+    /// Exact action filter, e.g. `user.role`.
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub page_size: Option<u32>,
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------

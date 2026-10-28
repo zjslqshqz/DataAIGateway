@@ -11,12 +11,13 @@ use axum::Json;
 use platform_auth::hash_password;
 use platform_core::{Permission, PlatformError, TenantContext};
 use platform_storage::user::UserMutation;
-use platform_storage::{NewUser, UserSort};
+use platform_storage::{NewAdminChange, NewUser, UserSort};
 
 use crate::dto::{
     normalize_paging, parse_role, parse_sort, CreateUserRequest, UpdateUserRoleRequest, UserDto,
     UserListQuery,
 };
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
 
@@ -118,6 +119,18 @@ pub async fn create(
         Err(err) => return Err(err.into()),
     };
 
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "user.create")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&user.id)
+            .with_after(serde_json::json!({
+                "username": user.username,
+                "role": user.role.as_str(),
+            })),
+    )
+    .await;
+
     Ok(Json(ApiResponse::ok(UserDto::from_user(user))))
 }
 
@@ -135,6 +148,11 @@ pub async fn update_role(
         return Err(conflict("you cannot change your own role"));
     }
     let role = parse_role(&req.role)?;
+    let previous_role = state
+        .users
+        .get_scoped(&ctx.tenant_id, &id)
+        .await?
+        .map(|user| user.role.as_str().to_string());
 
     match state.users.update_role(&ctx.tenant_id, &id, role).await? {
         UserMutation::Applied => {}
@@ -151,6 +169,20 @@ pub async fn update_role(
         .get_scoped(&ctx.tenant_id, &id)
         .await?
         .ok_or_else(|| not_found(format!("user `{id}` not found")))?;
+
+    if let Some(previous) = previous_role {
+        record_change(
+            &state,
+            NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "user.role")
+                .with_actor(ctx.user_id.clone())
+                .with_target(&id)
+                .with_before(serde_json::json!({ "role": previous }))
+                .with_after(serde_json::json!({ "role": user.role.as_str() }))
+                .reversible(true),
+        )
+        .await;
+    }
+
     Ok(Json(ApiResponse::ok(UserDto::from_user(user))))
 }
 
@@ -166,8 +198,25 @@ pub async fn delete(
         return Err(conflict("you cannot delete your own account"));
     }
 
+    let existing = state.users.get_scoped(&ctx.tenant_id, &id).await?;
+
     match state.users.delete(&ctx.tenant_id, &id).await? {
-        UserMutation::Applied => Ok(Json(ApiResponse::ok(()))),
+        UserMutation::Applied => {
+            if let Some(user) = existing {
+                record_change(
+                    &state,
+                    NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "user.delete")
+                        .with_actor(ctx.user_id.clone())
+                        .with_target(&id)
+                        .with_before(serde_json::json!({
+                            "username": user.username,
+                            "role": user.role.as_str(),
+                        })),
+                )
+                .await;
+            }
+            Ok(Json(ApiResponse::ok(())))
+        }
         UserMutation::NotFound => Err(not_found(format!("user `{id}` not found"))),
         UserMutation::LastAdmin => Err(conflict("cannot delete the tenant's last admin")),
     }

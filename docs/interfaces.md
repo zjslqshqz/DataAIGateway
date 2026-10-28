@@ -1489,3 +1489,67 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - `admin_cannot_change_their_own_role`：去掉自改守卫 ⇒ 用例变红（200 / 落库）。
 - `role_grants_cannot_be_self_edited`：去掉自改守卫 ⇒ 用例变红（写入成功）。
 - `an_empty_store_reproduces_the_legacy_matrix`：穷举 `Permission::ALL`，新增两个词表项自动覆盖。
+
+## 22. M12 A1 管理员变更审计 + 回滚（2026-10-28 冻结；v1 范围）
+
+> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。v1 **只覆盖权限相关写操作**（用户、角色授权）；系统设置 / 数据源 / 租户 / API Key / 外部目标 / 工具策略的变更与前端页面列入 v2，不在本批。
+
+### 22.1 存储与动作
+
+迁移 `012_admin_changes.sql`：
+
+```sql
+CREATE TABLE admin_changes (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    actor_user_id TEXT,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT,
+    before JSONB,
+    after JSONB,
+    reversible BOOLEAN NOT NULL DEFAULT FALSE,
+    rolled_back_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_at DESC, id DESC);
+```
+
+| action | target | before / after | reversible |
+|---|---|---|---|
+| `user.create` | 新用户 id | `before = null`；`after = {username, role}` | 否 |
+| `user.role` | 用户 id | `{role}` → `{role}` | **是** |
+| `user.delete` | 用户 id | `{username, role}` → `null` | 否（凭证不可复原） |
+| `role_grants.replace` | 角色名 | `[{kind,target,allow}]` → `[{kind,target,allow}]` | **是** |
+| `admin_change.rollback` | 被回滚的 change id | `{consumed_change}` → `{action,target}` | 否 |
+
+### 22.2 写入时序
+
+- 在原写操作**成功提交之后**记录；一条写操作一条记录。
+- 记录失败只 `warn!`（含 `action`），**不回滚业务写**、不改变响应状态——与 §17 审计同口径；告警看该日志（§22.5）。
+- `actor_user_id` = `ctx.user_id`（API Key 为空），`actor_role` = `ctx.role`，`tenant_id` = `ctx.tenant_id`。
+
+### 22.3 读取
+
+- `GET /api/v1/admin-changes?action=&page=&page_size=`，权限 **`audit:read`**；仅本租户；`created_at DESC, id DESC`；返回 `{items,total,page,page_size}`，条目字段即 §22.1 的列。
+- `action` 为精确匹配、可选；非法分页沿用 §2 的收敛规则。
+
+### 22.4 回滚
+
+- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**。
+- **404**：id 不存在 / 跨租户（不泄露存在性）；**400**：不可回滚（`reversible=false` 或未知动作）；**409**：已回滚过、或触发原端点守卫（最后一个 admin、改自己角色、admin 角色不可收窄、改自己角色的授权）。
+- 先应用 `before`，成功后再 `rolled_back_at = NOW()`；重复回滚幂等（同一 `before`）且败者 409。
+- 回滚本身追加一条 `admin_change.rollback`（不可再回滚）。
+
+### 22.5 兼容性与观测
+
+- 纯新增表与端点；既有响应、错误码、授权矩阵不变。
+- 记录失败仅 `warn!`（`could not record admin change`, 带 `action`）。
+- **非目标（v1）**：`settings` / `datasource` / `tenant` / `api-key` / `mcp-external` / `tool-policy` 变更；前端页面（下一批）；跨租户汇总视图。
+
+### 22.6 验收与反向用例
+
+- `role_change_is_recorded_and_rolled_back`：改角色 → 列表出现 `user.role`（before/after 正确）→ 回滚恢复 → 二次回滚 409。去掉记录调用 ⇒ 变红。
+- `role_grants_change_is_recorded_and_rolled_back`：授权替换 → 记录 → 回滚恢复为空。
+- `rollback_requires_the_matching_permission`：operator 可读列表、回滚 403。去掉回滚鉴权 ⇒ 变红。
+- `non_reversible_change_cannot_be_rolled_back`：`user.create` 回滚 400。
