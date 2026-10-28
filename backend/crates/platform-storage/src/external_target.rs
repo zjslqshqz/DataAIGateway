@@ -9,7 +9,6 @@ use std::str::FromStr;
 use chrono::{DateTime, Utc};
 use platform_core::PlatformError;
 use serde::{Deserialize, Serialize};
-use sqlx::error::DatabaseError;
 use sqlx::PgPool;
 
 /// Transport of an external MCP target.
@@ -193,10 +192,11 @@ impl ExternalTargetRepo {
     /// until the collision is resolved — creating the data source is not
     /// blocked.
     pub async fn data_source_id_taken(&self, name: &str) -> Result<bool, PlatformError> {
-        let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM datasources WHERE id = $1)")
-            .bind(name)
-            .fetch_one(&self.pool)
-            .await?;
+        let taken: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM datasources WHERE id = $1)")
+                .bind(name)
+                .fetch_one(&self.pool)
+                .await?;
         Ok(taken)
     }
 

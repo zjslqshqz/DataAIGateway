@@ -28,9 +28,9 @@ use platform_datasource::{
     EnvResolver,
 };
 use platform_gateway::{
-    serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend,
-    FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter,
-    StorageApiKeyVerifier, ToolBackend, ToolGovernor,
+    serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend, FederationBackend,
+    GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter, StorageApiKeyVerifier,
+    ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
 use platform_storage::{run_retention_loop, NewUser, Storage};

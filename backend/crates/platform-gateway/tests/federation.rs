@@ -199,7 +199,11 @@ async fn refreshes_merges_and_forwards_to_external_target() {
 
     // tools/list merges the remote tool with a prefix.
     let tenant = ctx("t1", Role::Viewer);
-    let names: Vec<String> = fed.list_tools(&tenant).into_iter().map(|d| d.name).collect();
+    let names: Vec<String> = fed
+        .list_tools(&tenant)
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
     assert_eq!(names, vec!["ext_ds-a_echo"], "tools not merged/prefixed");
     assert_eq!(fed.targets(), vec!["ext"]);
 
@@ -289,7 +293,11 @@ async fn cross_tenant_call_is_not_found_not_forbidden() {
         .await
         .expect_err("foreign tenant must not reach the target");
 
-    assert_eq!(err.http_status(), 404, "cross-tenant calls are 404, not 403");
+    assert_eq!(
+        err.http_status(),
+        404,
+        "cross-tenant calls are 404, not 403"
+    );
     assert_eq!(
         calls.load(Ordering::SeqCst),
         0,

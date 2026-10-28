@@ -383,9 +383,7 @@ impl FederationBackend {
             )));
         }
         if !(target.url.starts_with("http://") || target.url.starts_with("https://")) {
-            return Err(TargetError::Invalid(
-                "url must use http or https".into(),
-            ));
+            return Err(TargetError::Invalid("url must use http or https".into()));
         }
 
         let entry = CachedTarget {
@@ -398,8 +396,11 @@ impl FederationBackend {
         let token = self.auth_token(&entry).await?;
 
         let client = self.connect(&target.url, token.as_deref()).await?;
-        let listed = match tokio::time::timeout(self.request_timeout, client.request_tool_list(None))
-            .await
+        let listed = match tokio::time::timeout(
+            self.request_timeout,
+            client.request_tool_list(None),
+        )
+        .await
         {
             Err(_) => {
                 let _ = client.shut_down().await;
@@ -516,10 +517,7 @@ impl FederationBackend {
         }
         // A target that changed URL must not keep its old connection.
         for (name, entry) in self.snapshot().iter() {
-            if previous
-                .get(name)
-                .is_some_and(|old| old.url != entry.url)
-            {
+            if previous.get(name).is_some_and(|old| old.url != entry.url) {
                 self.drop_connection(name).await;
             }
         }
@@ -593,7 +591,9 @@ impl ToolBackend for FederationBackend {
         // Tenant ownership is decided here, before any credential lookup or
         // outbound request: a foreign caller must not be able to tell a
         // reachable target from an unreachable one (404 either way, no wait).
-        let entry = self.cached(&target_name).ok_or_else(|| not_found(tool_name))?;
+        let entry = self
+            .cached(&target_name)
+            .ok_or_else(|| not_found(tool_name))?;
         if entry.tenant_id != ctx.tenant_id {
             return Err(not_found(tool_name));
         }
@@ -625,8 +625,11 @@ impl ToolBackend for FederationBackend {
             request_state: None,
         };
         // Exactly one attempt: no retry (section 18.3).
-        let result = match tokio::time::timeout(self.request_timeout, client.request_tool_call(params))
-            .await
+        let result = match tokio::time::timeout(
+            self.request_timeout,
+            client.request_tool_call(params),
+        )
+        .await
         {
             Err(_) => {
                 self.drop_connection(&target_name).await;
@@ -678,13 +681,7 @@ mod tests {
         seed_at(backend, name, tenant, tools, "http://127.0.0.1:1/mcp");
     }
 
-    fn seed_at(
-        backend: &FederationBackend,
-        name: &str,
-        tenant: &str,
-        tools: &[&str],
-        url: &str,
-    ) {
+    fn seed_at(backend: &FederationBackend, name: &str, tenant: &str, tools: &[&str], url: &str) {
         let mut snapshot = (*backend.snapshot()).clone();
         snapshot.insert(
             name.to_string(),
@@ -849,7 +846,14 @@ mod tests {
         let wire: Vec<&str> = all.iter().map(|o| o.as_str()).collect();
         assert_eq!(
             wire,
-            vec!["ok", "unreachable", "timeout", "auth_failed", "invalid", "removed"]
+            vec![
+                "ok",
+                "unreachable",
+                "timeout",
+                "auth_failed",
+                "invalid",
+                "removed"
+            ]
         );
     }
 }

@@ -583,10 +583,7 @@ impl ExternalTargetRequest {
     /// A rejected request is a 400 *before* anything is persisted, so a bad
     /// target never reaches the refresh path.
     pub fn validate(&self, allow_inline_credentials: bool) -> Result<(), ApiError> {
-        if matches!(
-            self.transport,
-            platform_storage::ExternalTransport::Stdio
-        ) {
+        if matches!(self.transport, platform_storage::ExternalTransport::Stdio) {
             return Err(ApiError::bad_request(
                 "stdio transport is not supported yet; register an http target",
             ));
@@ -1155,9 +1152,9 @@ mod tests {
                 .unwrap_err();
             assert_eq!(err.status, 400, "name {bad:?} should be rejected");
         }
-        assert!(!external_request("ext_01-a", "http://127.0.0.1:9000/mcp")
+        assert!(external_request("ext_01-a", "http://127.0.0.1:9000/mcp")
             .validate(false)
-            .is_err());
+            .is_ok());
     }
 
     #[test]
