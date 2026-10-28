@@ -1,6 +1,6 @@
 # 团队协作规范（DataAIGateway）
 
-> 版本 v1.1 · 2026-10-27（新增 §9–§11：并发上限 / 统一验证 / M9 复盘） · 维护：开发主管（docs 单一写者）
+> 版本 v1.2 · 2026-10-28（新增 §12 派单/PR 模板、§13 开工门禁：CODEBUDDY.md + hooks） · 维护：开发主管（docs 单一写者）
 > 触发起因：本批次出现「任务派发后长时间空转、口令未回、两个重名频道并行、合并遗漏」等问题，
 > 特立此规范，防止同类沟通损耗复发。
 
@@ -150,6 +150,61 @@
 | 前端首跑 Prettier 失败 | 组长未跑 pnpm，格式未收口 | §10：PR 前统一 `pnpm verify`，格式问题在集成阶段拦截 |
 
 ---
+
+---
+
+## 12. 派单模板（2026-10-28 新增）
+
+> 起因：自动记忆只覆盖「从仓库根启动」的会话；`Agent(...)` 子 agent 与 worktree 会话可能拿不到项目记忆。派单模板是第一道人工门禁，`CODEBUDDY.md` 是随仓库分发的自动门禁，两者必须同时使用。
+
+### 12.1 任务描述（lead → owner，复制即用）
+
+```text
+[任务] <一句话目标>
+[背景] <为什么做 / 关联契约 §x.y / 关联 dev-plan 编号>
+[文件范围] <明确到 crate 或文件；越界即回退>
+[首个可见产出] <PR 骨架 / 一页结论 / 通过的用例名>
+[验收] <命令 + 期望结果；阻断类改动须写明「去掉改动就变红」的反向用例>
+[时限] <检查点>
+
+第一步（阻塞）：先读 CODEBUDDY.md 并回报「已读 + 本次适用的 3 条硬约束 + 文件范围」；
+未回报前不得 Write/Edit。任务里「XX 已就绪」属待验证断言，先 `grep` / `ls` 核实（§14.1 #10）。
+```
+
+### 12.2 PR 描述模板（`cnb pulls post-pull --body-file`）
+
+```markdown
+## 变更
+- ...
+
+## 契约
+- docs/interfaces.md §x.y（无变更写「无」）
+
+## 验证
+- cargo fmt --all --check / clippy -D warnings / 相关 test（贴输出摘要与用例数）
+- 反向用例：去掉 <改动> 后 <用例名> 变红（贴前后结果）
+- 未跑项明确写「未验证」，不得用「应该没问题」代替
+
+## 风险与回滚
+- ...
+```
+
+> `PreToolUse(Bash)` 门禁会拒绝不含「验证」小节的 PR（§13）。
+
+## 13. 开工门禁（2026-10-28 新增，机械可执行）
+
+| 层 | 载体 | 行为 |
+|---|---|---|
+| 记忆 | `CODEBUDDY.md`（仓库根） | 每次会话自动注入，含 §1 开工自检与硬约束 |
+| 会话注入 | `.codebuddy/settings.json` → `SessionStart` | 新会话 / resume / clear 时把清单注入上下文 |
+| 长会话提醒 | 同上 → `UserPromptSubmit` | 同一会话每 30 分钟最多一次（`prompt-reminder.sh`） |
+| 行为阻断 | 同上 → `PreToolUse(Bash)` | 拦：main 上 commit、推 main、强推、`--no-verify`、缺「验证」的 PR（`guard_git.py`） |
+
+- **只校验可观测行为**（分支名、命令形态、PR body），不试图判断「是否读过文档」——与 §7「以产出为准」一致。
+- 临时关闭：`CODEBUDDY_SKIP_GUARD=1 <命令>`，仅限知情的一次性操作，并在 PR 里写明原因。
+- 自测（改门禁后必须跑）：`bash .codebuddy/hooks/selftest.sh`（16 例，正反两面都有）。
+- 已知边界：只拦 `Bash` 工具中出现的 git 命令；IDE 内置 git 面板、`docker exec` 内的 git 不在范围内。
+- 文件归属：`CODEBUDDY.md`、`.codebuddy/settings.json`、`.codebuddy/hooks/**` 由**流程/文档 owner** 维护，改门禁须附 `selftest.sh` 输出。
 
 ## 附录 · 本批复盘（2026-10-15）
 
