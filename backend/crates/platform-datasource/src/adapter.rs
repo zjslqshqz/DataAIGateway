@@ -76,6 +76,11 @@ fn guarded_schema<'a>(
     Ok(schema)
 }
 
+/// Whether a discovery tool may surface `schema` (§8.3 #5).
+fn schema_visible(allowed: &[String], schema: &str) -> bool {
+    allowed.is_empty() || allowed.iter().any(|s| s == schema)
+}
+
 fn truncate(
     columns: Vec<String>,
     rows: Vec<Vec<serde_json::Value>>,
@@ -226,7 +231,11 @@ impl DatabaseAdapter for PgAdapter {
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.iter().map(|r| r.get::<String, _>(0)).collect())
+        Ok(rows
+            .iter()
+            .map(|r| r.get::<String, _>(0))
+            .filter(|s| schema_visible(&self.allowed_schemas, s))
+            .collect())
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
@@ -444,6 +453,7 @@ impl DatabaseAdapter for PgAdapter {
         let lower = keyword.to_ascii_lowercase();
         Ok(rows
             .iter()
+            .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
             .map(|r| {
                 let table: String = r.get(1);
                 let column: String = r.get(2);
@@ -548,7 +558,11 @@ impl DatabaseAdapter for MySqlAdapter {
         )
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.iter().map(|r| r.get::<String, _>(0)).collect())
+        Ok(rows
+            .iter()
+            .map(|r| r.get::<String, _>(0))
+            .filter(|s| schema_visible(&self.allowed_schemas, s))
+            .collect())
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
@@ -727,6 +741,7 @@ impl DatabaseAdapter for MySqlAdapter {
         let lower = keyword.to_ascii_lowercase();
         Ok(rows
             .iter()
+            .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
             .map(|r| {
                 let table: String = r.get(1);
                 let column: String = r.get(2);
@@ -749,11 +764,22 @@ impl DatabaseAdapter for MySqlAdapter {
 pub struct SqliteAdapter {
     pool: SqlitePool,
     timeout_secs: u64,
+    /// Attached database names the data source may surface (§8.3 #5).
+    allowed_schemas: Vec<String>,
 }
 
 impl SqliteAdapter {
     pub fn new(pool: SqlitePool, timeout_secs: u64) -> Self {
-        Self { pool, timeout_secs }
+        Self {
+            pool,
+            timeout_secs,
+            allowed_schemas: Vec::new(),
+        }
+    }
+
+    pub fn with_allowed_schemas(mut self, allowed_schemas: Vec<String>) -> Self {
+        self.allowed_schemas = allowed_schemas;
+        self
     }
 
     async fn fetch(&self, sql: &str) -> Result<QueryResult, PlatformError> {
@@ -794,11 +820,15 @@ impl DatabaseAdapter for SqliteAdapter {
         let rows = sqlx::query("PRAGMA database_list")
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows.iter().map(|r| r.get::<String, _>(1)).collect())
+        Ok(rows
+            .iter()
+            .map(|r| r.get::<String, _>(1))
+            .filter(|s| schema_visible(&self.allowed_schemas, s))
+            .collect())
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
-        let schema = schema.unwrap_or("main");
+        let schema = guarded_schema(&self.allowed_schemas, schema, "main")?;
         let rows = sqlx::query(
             "SELECT name, type FROM sqlite_master \
              WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -820,7 +850,7 @@ impl DatabaseAdapter for SqliteAdapter {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
-        let schema = schema.unwrap_or("main");
+        let schema = guarded_schema(&self.allowed_schemas, schema, "main")?;
         safe_ident(table)?;
 
         let col_rows = sqlx::query(AssertSqlSafe(format!("PRAGMA table_info(\"{table}\")")))
@@ -925,7 +955,9 @@ impl DatabaseAdapter for SqliteAdapter {
         table: &str,
         limit: usize,
     ) -> Result<QueryResult, PlatformError> {
-        let _ = schema;
+        // Single-file database: the schema is always `main`, but the allow-list
+        // still applies (§8.3 #5).
+        let _ = guarded_schema(&self.allowed_schemas, schema, "main")?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM \"{table}\" LIMIT {limit}");
@@ -933,6 +965,9 @@ impl DatabaseAdapter for SqliteAdapter {
     }
 
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
+        if !schema_visible(&self.allowed_schemas, "main") {
+            return Ok(Vec::new());
+        }
         let lower = keyword.to_ascii_lowercase();
         let tables = sqlx::query(
             "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
@@ -1070,5 +1105,31 @@ mod tests {
         assert!(guarded_schema(&allowed, Some("public"), "public").is_ok());
         assert!(guarded_schema(&allowed, Some("secret"), "public").is_err());
         assert!(guarded_schema(&[], Some("anything"), "public").is_ok());
+    }
+
+    /// §8.3 #5: discovery tools must honour the allow-list. Reverse case —
+    /// before B1 these calls ignored `allowed_schemas` entirely.
+    #[tokio::test]
+    async fn sqlite_schema_allow_list_filters_discovery() {
+        let allowed =
+            SqliteAdapter::new(mem_pool().await, 5).with_allowed_schemas(vec!["main".into()]);
+        assert_eq!(allowed.list_schemas().await.unwrap(), vec!["main"]);
+        assert!(allowed.list_tables(None).await.is_ok());
+        assert!(!allowed.search_schema("user").await.unwrap().is_empty());
+
+        let denied =
+            SqliteAdapter::new(mem_pool().await, 5).with_allowed_schemas(vec!["other".into()]);
+        assert!(denied.list_schemas().await.unwrap().is_empty());
+        for result in [
+            denied.list_tables(None).await.map(|_| ()),
+            denied.describe_table(None, "users").await.map(|_| ()),
+            denied.sample_data(None, "users", 5).await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(PlatformError::Forbidden)),
+                "should be forbidden, got {result:?}"
+            );
+        }
+        assert!(denied.search_schema("user").await.unwrap().is_empty());
     }
 }
