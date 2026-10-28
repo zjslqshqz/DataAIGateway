@@ -3304,6 +3304,7 @@ dependencies = [
  "reqwest 0.11.27",
  "rust-mcp-axum",
  "rust-mcp-sdk",
+ "secrecy",
  "serde",
  "serde_json",
  "sha2 0.11.1",
