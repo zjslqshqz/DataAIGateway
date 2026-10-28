@@ -1505,3 +1505,121 @@ async fn audit_nulls_sort_last_in_both_directions() {
         "result_rows DESC：50 → 5 → NULL（关键用例：默认行为会把 NULL 顶到最前）"
     );
 }
+
+/// M10 §18.1 — the storage layer is the last line of the tenant boundary: a
+/// tenant's reads must never return another tenant's rows. Counts are asserted
+/// **exactly** (not "non-empty"), so an over-broad query fails instead of
+/// passing on a table that happens to be populated.
+///
+/// Reverse verification: dropping the tenant predicate (WHERE tenant_id = $1)
+/// from DataSourceRepo::list_by_tenant, ToolPolicyRepo::list_by_datasource or
+/// RoleGrantRepo::list_for_role makes each of B's reads also return A's rows, so
+/// the exact-count assertions below fail; restoring it turns them green again.
+#[tokio::test]
+async fn tenant_isolation_hides_other_tenants_sources_policies_and_grants() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let tenant_a = tenants
+        .create(NewTenant::new(uid(), "isolation-a"))
+        .await
+        .unwrap();
+    let tenant_b = tenants
+        .create(NewTenant::new(uid(), "isolation-b"))
+        .await
+        .unwrap();
+    seed_tenant_rows(&pool, &tenant_a.id).await;
+    seed_tenant_rows(&pool, &tenant_b.id).await;
+
+    // A-only extra rows, so isolation is proven by content as well as by count.
+    let sources = DataSourceRepo::new(pool.clone());
+    let a_extra = format!("iso-a-extra-{}", uid());
+    sources
+        .save(&sample_source(&a_extra, &tenant_a.id, "a-extra"))
+        .await
+        .unwrap();
+
+    let filter = DataSourceFilter::default();
+    let a_sources = sources.list_by_tenant(&tenant_a.id, &filter).await.unwrap();
+    let b_sources = sources.list_by_tenant(&tenant_b.id, &filter).await.unwrap();
+    assert_eq!(a_sources.len(), 2, "tenant A owns its own two sources");
+    assert_eq!(b_sources.len(), 1, "tenant B owns only its own source");
+    assert!(a_sources.iter().all(|s| s.tenant_id == tenant_a.id));
+    assert!(b_sources.iter().all(|s| s.tenant_id == tenant_b.id));
+    let a_ids: Vec<&str> = a_sources.iter().map(|s| s.id.as_str()).collect();
+    assert!(
+        b_sources.iter().all(|s| !a_ids.contains(&s.id.as_str())),
+        "tenant B must not see any of tenant A's sources"
+    );
+
+    // Tool policies: B has no rows on A's source, and the loaded table is keyed
+    // by tenant as well, so a cross-tenant lookup returns nothing.
+    let policies = ToolPolicyRepo::new(pool.clone());
+    policies
+        .upsert(&NewToolPolicy::new(
+            &tenant_a.id,
+            &a_extra,
+            "list_tables",
+            ToolPolicy::default(),
+        ))
+        .await
+        .unwrap();
+    let a_policies = policies
+        .list_by_datasource(&tenant_a.id, &a_extra)
+        .await
+        .unwrap();
+    let b_policies = policies
+        .list_by_datasource(&tenant_b.id, &a_extra)
+        .await
+        .unwrap();
+    assert_eq!(a_policies.len(), 1);
+    assert!(
+        b_policies.is_empty(),
+        "tenant B reads no policy of A's source"
+    );
+
+    let table = policies.load_table().await.unwrap();
+    assert!(table.get(&tenant_a.id, &a_extra, "list_tables").is_some());
+    assert!(
+        table.get(&tenant_b.id, &a_extra, "list_tables").is_none(),
+        "the loaded policy table is scoped by tenant"
+    );
+
+    // Role grants: A's extra audit:read allow must not show up for B, neither in
+    // the list nor through the shared authorization rule.
+    let grant_repo = RoleGrantRepo::new(pool.clone());
+    grant_repo
+        .replace_for_role(
+            &tenant_a.id,
+            Role::Viewer,
+            &[
+                Grant::new(GrantKind::Operation, "audit:read", true),
+                Grant::new(GrantKind::Tool, "execute_query", true),
+            ],
+        )
+        .await
+        .unwrap();
+    let a_grants = grant_repo
+        .list_for_role(&tenant_a.id, Role::Viewer)
+        .await
+        .unwrap();
+    let b_grants = grant_repo
+        .list_for_role(&tenant_b.id, Role::Viewer)
+        .await
+        .unwrap();
+    assert_eq!(a_grants.len(), 2);
+    assert_eq!(b_grants.len(), 1);
+    assert!(a_grants.iter().all(|g| g.tenant_id == tenant_a.id));
+    assert!(b_grants
+        .iter()
+        .all(|g| g.tenant_id == tenant_b.id && g.target != "audit:read"));
+
+    let store = GrantStore::new();
+    store.replace(grant_repo.load_table().await.unwrap());
+    let viewer_a = TenantContext::new(&tenant_a.id, Role::Viewer);
+    let viewer_b = TenantContext::new(&tenant_b.id, Role::Viewer);
+    assert!(store.authorize_operation(&viewer_a, Permission::AuditRead));
+    assert!(
+        !store.authorize_operation(&viewer_b, Permission::AuditRead),
+        "tenant A's explicit allow must not leak into tenant B"
+    );
+}

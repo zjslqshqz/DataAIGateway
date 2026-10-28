@@ -25,7 +25,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use platform_admin::{build_router, AdminState};
 use platform_auth::AuthService;
@@ -181,6 +181,45 @@ pub fn deny_tool_call(grants: &GrantStore, role: Role) {
         Grant::new(GrantKind::Operation, "tool:call", false),
     );
     grants.replace(table);
+}
+
+/// GET `path` (optionally authenticated) and return the status plus the decoded
+/// `{ code, data, message }` envelope.
+pub async fn get_json(app: &Router, path: &str, bearer: Option<&str>) -> (StatusCode, Value) {
+    send_json(app, Method::GET, path, bearer).await
+}
+
+/// DELETE `path` (optionally authenticated) and return the status plus the decoded
+/// envelope. A `204 No Content` has no body, so the envelope decodes to
+/// `Value::Null` — assert on the status alone there.
+pub async fn delete_json(app: &Router, path: &str, bearer: Option<&str>) -> (StatusCode, Value) {
+    send_json(app, Method::DELETE, path, bearer).await
+}
+
+/// Shared request builder for the two helpers above (no request body).
+async fn send_json(
+    app: &Router,
+    method: Method,
+    path: &str,
+    bearer: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(path);
+    if let Some(token) = bearer {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    let request = builder.body(Body::empty()).expect("request should build");
+
+    let response = app
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router should respond");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body should collect");
+    let envelope = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, envelope)
 }
 
 /// POST `body` as JSON, optionally authenticated, and return the status plus the

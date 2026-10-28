@@ -82,7 +82,9 @@ export default defineConfig(() => {
       strictPort: true,
       proxy: {
         // 管理 API（BE-10，Axum 监听 3000）
-        '/api': { target: apiTarget, changeOrigin: true },
+        // 正则精确匹配 /api 及其子路径：前缀写法 '/api' 会连 SPA 路由 /api-keys 一起
+        // 代理给后端（404 空页，e2e 15-api-keys 因此整页渲染不出来）。与下方 /mcp 同口径。
+        '^/api(/|$)': { target: apiTarget, changeOrigin: true },
         // MCP Streamable HTTP（BE-05，独立监听 3001；见规格书 §7）
         // 正则精确匹配 /mcp 及其子路径，避免误吞 SPA 路由 /mcp-tools
         '^/mcp(/|$)': { target: mcpTarget, changeOrigin: true },
