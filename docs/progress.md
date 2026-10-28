@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-27 · 对应 `main`（**PR #64**：迁移拆成独立 Job + Helm chart 与 HPA（CI5b-3）；**PR #63**：供应链门禁转阻断 + 发布产出 SBOM；`ae20950`：**M9 第二波**「服务端排序 / k8s 生产化 / promtool」已并入；`a748644`：**M9 第一波**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-28 · 对应 `main`（**M10 第一波**：`20b9071` 租户硬边界（P0-1，PR #70）、`e2b0649` API Key 全链路后端（P0-2，PR #71）、`13b26bf` Agent 密钥页（PR #73）、`2653cd9` 契约 §18；**PR #64**：迁移拆成独立 Job + Helm chart 与 HPA（CI5b-3）；**PR #63**：供应链门禁转阻断 + 发布产出 SBOM；`ae20950`：**M9 第二波**「服务端排序 / k8s 生产化 / promtool」已并入；`a748644`：**M9 第一波**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -58,7 +58,7 @@ config/   默认配置 default.yaml
 
 - **只读 SQL 守卫**（基于 `sqlparser` AST，非关键字黑名单）：仅放行单条只读语句（`SELECT`/`SHOW`/`EXPLAIN`），**递归检查 CTE/子查询内的写操作**，拒绝 `SELECT ... INTO`、危险函数（`pg_sleep`/`pg_read_file`/`dblink`/`load_extension` 等）。
 - **六个工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
-  对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。
+  对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。**M10 P0-1 起先做租户硬边界（`handle.tenant_id == ctx.tenant_id`）再走授权**，跨租户一律 404；`resources/*`、`prompts/get` 同规则（`interfaces.md §18.1`）。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
 - **六个工具声明 `output_schema`**（§16.2）：`tools/list` 报文携带 `outputSchema`，与真实 `structured_content` 形状一致（查询类含 `columns`/`rows`/`row_count`/`truncated`/`duration_ms`；`describe_table` 含 §15.2 新字段），便于 Agent 稳定解析。
@@ -69,7 +69,7 @@ config/   默认配置 default.yaml
 
 ### 3.3 认证与权限（platform-auth / platform-gateway）
 
-- 复合鉴权链：**JWT（HS256）→ API Key（SHA-256）→ OAuth2/JWKS**（带 TTL 缓存的 JWKS、按 `kid` 选 key、校验 `iss`/`aud`）。
+- 复合鉴权链：**JWT（HS256）→ API Key（SHA-256）→ OAuth2/JWKS**（带 TTL 缓存的 JWKS、按 `kid` 选 key、校验 `iss`/`aud`）。**M10 P0-2 起 MCP 端口（3001）接受 `Authorization: Bearer pk_...`**：`CompositeSdkAuthProvider` 按前缀分流，每请求查库（吊销即时生效），`AuthInfo.user_id` 留空（Agent 不冒充人）。密钥用 `POST /api/v1/api-keys` 或 `platform-cli api-key issue` 签发，明文仅创建时返回一次（`interfaces.md §18.2`）。
 - RBAC 三角色：`admin`（全部）、`operator`（读写数据源、看审计）、`viewer`（只读）。
 - **权限判定单一来源**（interfaces v2 §11）：`platform-core::GrantStore::authorize(ctx, kind, target)`；gateway 的 `McpRouter` 与 admin 的所有 handler（统一走 `AdminState::authorize(ctx, Permission)`）调用同一处，不再各自读 `Role::can_*`。
 - **按租户的角色授权覆盖**：表 `role_grants`，`kind ∈ {datasource, tool, operation}`；`allow = false` 可收窄单点权限。`tool` 层同时作用于 `tools/list`（工具消失）与调用（403）。**未配置任何授权的租户行为与三角色矩阵完全一致**（穷举测试锁定）。
@@ -323,6 +323,20 @@ docker compose up -d          # 界面 http://<host>:8080
       - **真集群冒烟（唯一待办）**：`kubectl --dry-run=server` / Pod Ready / NetworkPolicy 对探针影响 / HPA 实际扩缩。**静态可做的部分已补（2026-10-27）**：`security-ci` 用 kubeconform `-strict` 按 k8s 1.31 schema 校验手写清单 + chart 三种渲染形态（未知字段/类型错误在合并前拦下），并带两个反向用例证明门禁非恒真；剩下的是**运行时**行为，本沙箱无集群。**执行前提与步骤已写成 runbook：`deploy/k8s/SMOKE-TEST.md`**（集群版本 / StorageClass / metrics-server / RWX / 镜像需含 `platform-cli` / Secret 三个必需 key / CNI 探针白名单，逐项带确认命令，附判定标准、已知坑与结果记录表）。
     - **下一阶段：`docs/dev-plan-v4.md`（2026-10-27 立项）**：五视角（后端/MCP、前端、安全、运维、产品）只读分析 + 逐条复核后的结论。**P0 三条必须先修**（跨租户数据面未隔离 / Agent 无独立身份 / 外部 MCP 联邦未接线），之后才是治理纵深与可售性；每条都标了「已验证 / 待复核」与验收方式。
     - **M7 结论保留**：FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
+12. **M10 第一波已交付（2026-10-28）：三条 P0 中的前两条（地基）**。
+    - **P0-1 租户硬边界**（`20b9071`，PR #70）：`DataSourceHandle`/`DataSourceSpec` 携带 `tenant_id`，`fingerprint` 纳入租户，空租户在 `validate()` 拒绝；`tools/list|call`、`resources/*`、`prompts/get`、`/api/v1/mcp/*` 镜像统一**先判租户归属再走 §11 授权**，跨租户一律 404（admin 亦然）。**验证**：`cargo fmt/clippy -D warnings/check --workspace --all-targets` 通过；新增 2 条双租户隔离用例；**反向验证**——把 `ids_for_tenant`/`get_for_tenant` 改回 `ids()`/`get()` 后两例立即 FAILED，恢复后转绿。CI：backend 2m6s、e2e 2m42s、coverage 1m1s 全绿。
+    - **P0-2 Agent 独立身份（API Key）**：后端 `e2b0649`（PR #71）+ 前端 `13b26bf`（PR #73）。
+      - 管理端点 `GET/POST /api/v1/api-keys`、`DELETE /api/v1/api-keys/{id}`（`settings:manage`，按租户隔离；201/204）；角色上限（不得高于签发者，403）、`datasource_ids` 必须属本租户（400）、明文仅创建时返回一次。
+      - MCP 端口改用 `CompositeSdkAuthProvider`：`pk_` 前缀走 API Key，其余走 JWT；**每请求查库**，吊销即时生效；`AuthInfo.user_id` 留空。
+      - CLI `api-key issue/revoke/list`；前端 `/api-keys` 页（一次性明文弹窗 + 吊销确认 + i18n）。
+      - **验证**：本地 `cargo fmt/clippy`、`cargo test -p platform-gateway --lib`（95）、`platform-admin --lib`（50）、`platform-storage`（24）；**反向验证**——把 `ensure_role_ceiling` 改成恒 `Ok(())` 后「operator 签发 admin key」用例 FAILED，恢复后通过。前端 `pnpm verify` 全绿（首跑 Prettier 2 处格式问题 → `pnpm format` → 复跑绿）。CI：backend 2m55s、e2e 2m10s、frontend 45.9s 全绿。
+    - **契约**：`interfaces.md §18`（PR #69，2026-10-28 冻结）。**本期不做 `expires_at`**（表无过期列，需迁移 + 索引 + 清理任务，已写入 §18.2 说明）。
+    - **遗留（下一波）**：
+      - **P0-3 外部 MCP 联邦接线**（v4 §2.3）未开始：`FederationBackend` 仍未装配，登记目标后 `tools/list` 不变。
+      - 租户硬边界目前只有**双租户 SQLite** 用例；**真 PG 双租户**用例待补（走 `db-tests` 门禁）。
+      - API Key 的 HTTP 级 201/403/400/404 全链路用例待补；`/api-keys` 无 e2e spec。
+
+
 
 ---
 

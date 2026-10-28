@@ -32,6 +32,7 @@ docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL
 
 - 管理界面：`http://<host>:8080`
 - MCP 端点（Streamable HTTP）：`http://<host>:8080/mcp`
+- MCP 鉴权：`Authorization: Bearer <API Key>`（`pk_` 前缀，在「Agent 密钥」页或 `platform-cli api-key issue` 签发；明文仅创建时显示一次），也接受平台 JWT
 - 指标：`http://127.0.0.1:15020/metrics`（仅本机）
 
 镜像启动时会自动执行数据库迁移并创建默认租户。首次部署后创建一个用户即可登录：
