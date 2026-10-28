@@ -126,6 +126,15 @@ export default {
     poolConfig: 'Pool config',
     maxConnections: 'Max connections',
     acquireTimeout: 'Acquire timeout (s)',
+    writeEnabled: 'Allow writes (dangerous)',
+    writeEnabledHint:
+      'Lets agents run INSERT / UPDATE / DELETE / DDL against this source. Requires turning Read-only off, plus the global switch, the db:write permission and an explicitly enabled tool policy. Off by default.',
+    writeEnabledBadge: 'Writable',
+    writeEnabledConfirmTitle: 'Allow write operations?',
+    writeEnabledConfirmBody:
+      'Agents holding db:write will be able to modify data (including DDL) on this source. The tool stays hidden until a policy explicitly enables it.',
+    writeEnabledConfirmOk: 'Allow writes',
+    writeEnabledRequiresWritable: 'Turn Read-only off before allowing writes',
     allowedSchemas: 'Allowed schemas',
     allowedSchemasPlaceholder: 'Type and press Enter',
     testConnection: 'Test connection',
@@ -167,6 +176,11 @@ export default {
     loadSchema: 'Load schema',
     sample: 'Sample',
     sqlPlaceholder: 'SELECT … (read-only; prechecked as you type)',
+    writeToolBadge: 'Dangerous',
+    writeToolAlert: 'Privileged write tool: it modifies data directly',
+    writeToolAdvice:
+      'Hidden until all four gates pass: global switch, writable data source, db:write permission and an explicitly enabled policy. Statements run in order with auto-commit and stop at the first failure; read committed to see what was applied.',
+    writeNoPrecheck: 'No read-only precheck for the write tool; judge the outcome by committed / statements.',
     multiValue: 'Multiple values, press Enter',
     objectEmpty: 'No sub-fields',
     precheck: {
@@ -231,6 +245,8 @@ export default {
     datasource: 'Data source',
     pickDatasource: 'Select a data source',
     hint: 'Policies override the global defaults: a disabled tool disappears from the MCP tool list, confirmation makes callers pass confirm=true, and an empty limit inherits the global default.',
+    writeToolHint:
+      'The write tool (execute_statement) counts as disabled until a policy row exists; enable it here to make it appear in the MCP tool list.',
     tool: 'Tool',
     enabled: 'Enabled',
     maxRows: 'Max rows',

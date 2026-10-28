@@ -61,7 +61,7 @@
           style="width: 100%"
           :placeholder="$t('roles.pickTarget')"
         >
-          <a-select-option v-for="tool in BASE_TOOLS" :key="tool" :value="tool">
+          <a-select-option v-for="tool in DATA_SOURCE_TOOLS" :key="tool" :value="tool">
             {{ tool }}
           </a-select-option>
         </a-select>
@@ -108,7 +108,7 @@ import * as datasourceApi from '@/api/datasource'
 import * as rolesApi from '@/api/roles'
 import { errorMessage } from '@/utils/errorMessage'
 import { EDITABLE_ROLES, GRANT_KINDS, OPERATIONS, type GrantKind } from '@/types/roles'
-import { BASE_TOOLS } from '@/utils/mcpTools'
+import { DATA_SOURCE_TOOLS } from '@/utils/mcpTools'
 import { byString } from '@/composables/useTableQuery'
 
 /** A locally editable row; `_key` keeps the table's row identity stable. */

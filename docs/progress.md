@@ -401,7 +401,15 @@ docker compose up -d          # 界面 http://<host>:8080
     - 与 PR #88（B2）同改 `docs/progress.md` 尾部，合并时可能有一处**文本冲突**，按「加法合并」处理即可。
     - **P1 后端已实现（分支 `feat/m12-p1-privileged-write`，待合并；本 PR 基于契约分支）**：
       权限点 `db:write`（`Permission` 6→7，回退矩阵仅 admin）、配置 `mcp.privileged_write_enabled`（缺省 false）、迁移 `010_privileged_write.sql`（`datasources.write_enabled`，缺省 false）、`DataSourceSpec.write_enabled` + 指纹、注册表**独立写池** `write_adapter()`、`DatabaseAdapter::execute_statement`（三方言；`expect_rows` 分流「流式取结果集」与「rows_affected」）、`sql_guard::guard_statements`（多语句拆分 / TCL→400 / 主机能力 denylist / schema 白名单 / 函数黑名单）、第 7 个工具 `<ds>_execute_statement` + 四重门、管理面 `write_enabled` DTO 与「必须同时 readonly=false」校验、网关**逐语句审计**、指标 `platform_privileged_statements_total{db_type,kind,outcome}`。
-    - **P1 未完成（下一 PR）**：前端「允许写操作」开关与 `/mcp-tools` 危险标记、e2e；**真 PG16/MySQL 写路径容器用例**（当前只有 SQLite 集成用例）；`CALL` 多结果集只回第一个；P2 会话事务。
+    - **P1 前端收口（2026-10-28，分支 `feat/m12-p1-frontend`，§20.7 #3/#4）**：
+      数据源表单新增「允许写操作（危险）」开关（默认关；只读时点选被拒并提示；开启需二次确认；再打开「只读」会自动收回；`write_enabled` 进创建/更新体），详情页显示「可写」标记；`/mcp-tools` 给写工具加红色「危险」标记，并**跳过只读预检**（只读守卫对 DML 必然回「拒绝」，留着是误导）；`/tool-policies` 增写工具行（未配置策略显示为禁用，并提示「需在此显式启用」）；`/roles` 操作授权补 `db:write`、工具授权补 `execute_statement`。
+      **后端小修**：`GET /api/v1/mcp/tools/{name}/policy` 对**未配置**的写工具回 `enabled = false` —— §20.1 #2 的「未配置即禁用」此前只在执行侧生效，管理面会显示一个永远调不通的开关（契约无变更，仍是 §20.7 #2 的形状）。
+      **顺带修一个前端竞态**：`/tool-policies` 挂载时的首轮加载与切换数据源触发的加载并行，旧请求晚回会覆盖新选中数据源的行（表现：正在编辑的输入被重置、保存按钮变灰）；改为按自增序号丢弃过期结果（7 个工具后请求变慢，该竞态在 e2e 并行下先暴露）。
+      **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -- -D warnings` / `check --workspace --all-targets` 通过；`platform-admin --test tool_policy_http` **真 PG16 6/6**（新增 1 例）；前端 `pnpm verify`（format/lint/stylelint/type-check/build）全绿；e2e `18-privileged-write` 默认配置 **4 passed / 1 skipped**（连跑两遍一致），全局开关打开（`E2E_PRIVILEGED_WRITE=1`）**4 passed**；关联用例 02/04/05/17/18 `--repeat-each=2` = **18 passed / 2 skipped**。
+      **反向用例**：把 `get_tool_policy` 的写工具判定改成恒 `false`（等价于恢复改动前）⇒ `write_tool_policy_is_disabled_until_explicitly_configured` FAILED（`left: Some(true), right: Some(false)`），恢复后转绿。
+      **`cargo test --workspace` 的两处非本批失败（已在干净 `main` 上复现 / 已登记）**：① `platform-cli --test reencrypt_pg` 在 `--workspace` 模式下 `Command::new(CARGO_BIN_EXE_platform-cli)` 报 ENOENT，单包或单测跑却通过（`main` 同样失败，属测试自身对工作区构建产物的假设）；② `platform-storage --test repos` 的 retention 用例并行不稳定（见 §7 #15）。
+      **遗留**：e2e 需要 stack 里有真 PG（缺省 `127.0.0.1:5432`，可用 `E2E_PG_HOST` / `E2E_PG_PORT` 覆盖）；真 PG16/MySQL **写路径容器用例**仍未补（见下条）。
+    - **P1 仍未完成**：**真 PG16/MySQL 写路径容器用例**（当前只有 SQLite 集成用例）；`CALL` 多结果集只回第一个；P2 会话事务。
     - **验证（本 PR）**：`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` / `cargo test --workspace` 全绿；新增 `platform-mcp-server --test privileged_write` 4 例（四重门隐藏、直调 404、写池落库并可被只读工具读回、TCL/ATTACH 拒绝、策略配置但未启用仍隐藏）；`sql_guard` 新增 host-capability + 多语句分类用例。**反向用例**：去掉「必须显式配置策略」后 `privileged_tool_hidden_unless_all_four_gates_pass` 立即 FAILED，恢复后转绿。
 
 ---

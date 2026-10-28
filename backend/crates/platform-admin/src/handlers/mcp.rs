@@ -250,9 +250,20 @@ pub async fn get_tool_policy(
     state.authorize(&ctx, Permission::DatasourceRead)?;
     let (datasource_id, tool) = resolve_qualified(&state, &ctx, &name).await?;
 
-    let policy = state
+    let mut policy = state
         .policies
         .resolve(&ctx.tenant_id, &datasource_id, &tool);
+    // §20.1 #2: an unconfigured privileged write tool is *disabled* — the one
+    // exception to §10 ("unconfigured ⇒ enabled"). Report the effective state so
+    // the console cannot show an enabled switch for a tool that is absent from
+    // `tools/list` and answers 404.
+    if tool == WRITE_TOOL
+        && !state
+            .policies
+            .is_configured(&ctx.tenant_id, &datasource_id, &tool)
+    {
+        policy.enabled = false;
+    }
     Ok(Json(ApiResponse::ok(ToolPolicyDto::new(
         &name,
         &datasource_id,

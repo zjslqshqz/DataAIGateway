@@ -136,7 +136,18 @@
       </a-row>
 
       <a-form-item :label="$t('datasource.readonly')">
-        <a-switch v-model:checked="form.readonly" />
+        <a-switch v-model:checked="form.readonly" data-testid="ds-readonly" />
+      </a-form-item>
+      <!-- 特权写开关（interfaces.md §20.7 #3）：默认关、开启需二次确认、与只读互斥 -->
+      <a-form-item :label="$t('datasource.writeEnabled')" :help="$t('datasource.writeEnabledHint')">
+        <a-switch
+          v-model:checked="form.write_enabled"
+          data-testid="ds-write-enabled"
+          @change="onWriteEnabledChange"
+        />
+        <a-tag v-if="form.write_enabled" color="red" style="margin-left: 8px">
+          {{ $t('datasource.writeEnabledBadge') }}
+        </a-tag>
       </a-form-item>
       <a-form-item :label="$t('datasource.allowedSchemas')">
         <a-select
@@ -161,7 +172,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import type { FormInstance } from 'ant-design-vue'
 import FormDrawer from '@/components/FormDrawer.vue'
@@ -216,6 +227,7 @@ function emptyForm(): DataSource {
     credential_ref: { type: 'env', var: '' },
     pool_config: { max_connections: 10, acquire_timeout_secs: 5 },
     readonly: true,
+    write_enabled: false,
     allowed_schemas: [],
     status: 'enabled',
   }
@@ -250,6 +262,41 @@ watch(
   },
 )
 
+// §20.2 #2：`write_enabled = true` 要求 `readonly = false`。开启只读时自动收回写开关，
+// 避免表单拼出后端必然 400 的组合。
+watch(
+  () => form.readonly,
+  (readonly) => {
+    if (readonly) form.write_enabled = false
+  },
+)
+
+/**
+ * 特权写开关（interfaces.md §20.7 #3）：开启前二次确认，只读数据源直接拒绝。
+ * `v-model` 已经把值改成 true，所以拒绝 / 取消路径要回滚。
+ */
+function onWriteEnabledChange(checked: boolean | string | number) {
+  if (!checked) return
+  if (form.readonly) {
+    form.write_enabled = false
+    message.error(t('datasource.writeEnabledRequiresWritable'))
+    return
+  }
+  Modal.confirm({
+    title: t('datasource.writeEnabledConfirmTitle'),
+    content: t('datasource.writeEnabledConfirmBody'),
+    okText: t('datasource.writeEnabledConfirmOk'),
+    okType: 'danger',
+    cancelText: t('common.cancel'),
+    onOk: () => {
+      form.write_enabled = true
+    },
+    onCancel: () => {
+      form.write_enabled = false
+    },
+  })
+}
+
 function buildCredentialRef(): CredentialRef {
   switch (mode.value) {
     case 'env':
@@ -274,6 +321,7 @@ function buildPayload(): DataSourcePayload {
     username: form.username,
     pool_config: { ...form.pool_config },
     readonly: form.readonly,
+    write_enabled: Boolean(form.write_enabled),
     allowed_schemas: [...form.allowed_schemas],
     status: form.status,
   }

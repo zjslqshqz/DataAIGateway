@@ -124,6 +124,15 @@ export default {
     poolConfig: '连接池配置',
     maxConnections: '最大连接数',
     acquireTimeout: '获取超时(秒)',
+    writeEnabled: '允许写操作（危险）',
+    writeEnabledHint:
+      '开启后 Agent 可对该数据源执行 INSERT / UPDATE / DELETE / DDL；需先关闭「只读」，并同时满足全局开关、db:write 权限与显式启用的工具策略。默认关闭。',
+    writeEnabledBadge: '可写',
+    writeEnabledConfirmTitle: '确认开启写操作？',
+    writeEnabledConfirmBody:
+      '开启后，具备 db:write 权限的 Agent 可直接修改该数据源的数据（含 DDL）。工具策略未显式启用时，工具仍不可见。',
+    writeEnabledConfirmOk: '确认开启',
+    writeEnabledRequiresWritable: '开启写操作前请先关闭「只读」',
     allowedSchemas: '允许的 Schema',
     allowedSchemasPlaceholder: '输入后回车添加',
     testConnection: '测试连接',
@@ -165,6 +174,11 @@ export default {
     loadSchema: '加载 Schema',
     sample: '采样',
     sqlPlaceholder: 'SELECT …（只读；输入时自动预检）',
+    writeToolBadge: '危险',
+    writeToolAlert: '特权写工具：会直接修改数据',
+    writeToolAdvice:
+      '默认不暴露，需四重门全部满足：全局开关、数据源「允许写操作」、db:write 权限、显式启用的工具策略。语句按顺序自动提交，失败即停止；以返回的 committed 判定已执行范围。',
+    writeNoPrecheck: '写工具不做只读预检；执行结果以 committed / statements 为准。',
     multiValue: '多个值，回车确认',
     objectEmpty: '无子字段',
     precheck: {
@@ -207,6 +221,8 @@ export default {
     datasource: '数据源',
     pickDatasource: '请选择数据源',
     hint: '策略覆盖全局默认：禁用后该工具从 MCP 工具列表消失；二次确认要求调用方带 confirm=true；限额留空则沿用全局默认。',
+    writeToolHint:
+      '写工具（execute_statement）未配置策略时视为「禁用」，需在本页显式启用后才会出现在 MCP 工具列表。',
     tool: '工具',
     enabled: '启用',
     maxRows: '最大行数',

@@ -29,6 +29,8 @@ export const OPERATIONS = [
   'audit:read',
   'settings:manage',
   'tenant:manage',
+  // 特权写（interfaces.md §20.3）：默认仅 admin；可显式授予 operator / viewer。
+  'db:write',
 ] as const
 
 /** 可编辑的角色：`admin` 不可改写（后端会拒绝，防止把自己锁死）。 */

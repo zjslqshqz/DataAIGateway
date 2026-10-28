@@ -21,6 +21,11 @@
             {{ data?.readonly ? $t('common.yes') : $t('common.no') }}
           </StatusTag>
         </a-descriptions-item>
+        <a-descriptions-item :label="$t('datasource.writeEnabled')">
+          <StatusTag :color="data?.write_enabled ? 'red' : 'default'">
+            {{ data?.write_enabled ? $t('datasource.writeEnabledBadge') : $t('common.no') }}
+          </StatusTag>
+        </a-descriptions-item>
         <a-descriptions-item :label="$t('datasource.status')">
           <a-badge
             :status="data?.status === 'enabled' ? 'success' : 'default'"

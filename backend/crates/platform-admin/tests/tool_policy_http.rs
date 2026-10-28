@@ -299,3 +299,59 @@ async fn bare_unknown_and_empty_tool_names_are_400() {
         );
     }
 }
+
+/// §20.1 #2 / §20.7 #2 — the privileged write tool is the one tool whose
+/// *unconfigured* policy means "disabled" (the single exception to §10). `GET`
+/// must report that effective state, otherwise the console shows an enabled
+/// switch — and a "reset to default" that silently keeps the tool hidden — for
+/// a tool that is absent from `tools/list` and answers 404.
+///
+/// Reverse guard: drop the effective-state branch in `get_tool_policy` and the
+/// first assertion below flips to `true`.
+#[tokio::test]
+async fn write_tool_policy_is_disabled_until_explicitly_configured() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "m12-write-policy").await;
+    let source = unique("pg-write");
+    let mut record = sample_source(&source, &tenant);
+    // A writable source: `write_enabled` requires `readonly = false` (§20.2 #2).
+    record.readonly = false;
+    record.write_enabled = true;
+    DataSourceRepo::new(pool.clone())
+        .save(&record)
+        .await
+        .expect("seed writable data source");
+    let harness = build_state(pool, GrantStore::new());
+    let bearer = admin_token(&harness, &tenant);
+    let tool_name = format!("{source}_execute_statement");
+
+    let (status, unconfigured) =
+        get_json(&harness.app, &policy_path(&tool_name), Some(&bearer)).await;
+    assert_eq!(status.as_u16(), 200, "envelope: {unconfigured}");
+    assert_eq!(unconfigured["data"]["tool"], "execute_statement");
+    assert_eq!(
+        unconfigured["data"]["enabled"].as_bool(),
+        Some(false),
+        "an unconfigured write tool must read as disabled (§20.1 #2)"
+    );
+
+    let (status, saved) = put_json(
+        &harness.app,
+        &policy_path(&tool_name),
+        Some(&bearer),
+        json!({ "enabled": true, "confirm_required": true }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {saved}");
+    assert_eq!(saved["data"]["enabled"].as_bool(), Some(true));
+
+    let (status, fetched) = get_json(&harness.app, &policy_path(&tool_name), Some(&bearer)).await;
+    assert_eq!(status.as_u16(), 200, "envelope: {fetched}");
+    assert_eq!(
+        fetched["data"]["enabled"].as_bool(),
+        Some(true),
+        "a stored row wins over the effective default"
+    );
+}
