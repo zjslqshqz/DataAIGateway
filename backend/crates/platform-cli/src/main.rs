@@ -12,6 +12,7 @@
 //! platform-cli config validate --file config.yaml
 //! platform-cli audit purge --older-than-days 90 [--archive-dir DIR] [--dry-run] [--tenant ID]
 //! platform-cli db migrate      # 迁移 + 默认租户种子（k8s 迁移 Job 用）
+//! platform-cli db status [--json]   # 只读：schema 落后/超前于本二进制（退出码 0/2/1）
 //! ```
 //!
 //! The platform metadata database URL comes from `--database-url` or the
@@ -32,6 +33,7 @@ mod audit;
 mod config_cmd;
 mod credential;
 mod datasource;
+mod db_status;
 mod user;
 
 #[derive(Parser)]
@@ -270,6 +272,15 @@ enum DbCmd {
     /// pairs with it via `PLATFORM_SKIP_MIGRATE=1`, which makes every replica
     /// skip migrations (and refuse to start if the schema still lags).
     Migrate,
+    /// Report schema drift without touching the database (interfaces §19.2).
+    ///
+    /// Exits 0 when the schema matches this build, 2 when migrations are
+    /// pending or the database is ahead of the binary, 1 on connection errors.
+    Status {
+        /// Machine-readable output (single JSON object on stdout).
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -378,6 +389,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 }
                 Ok(ExitCode::SUCCESS)
             }
+            DbCmd::Status { json } => {
+                let url = require_db_url(cli.database_url)?;
+                db_status::status(&url, json).await
+            }
         },
     }
 }
@@ -469,6 +484,29 @@ mod tests {
                 cmd: DbCmd::Migrate
             }
         ));
+    }
+
+    #[test]
+    fn db_status_parses_the_json_flag() {
+        let cli = Cli::try_parse_from(["platform-cli", "db", "status", "--json"])
+            .expect("valid db status with --json");
+        match cli.command {
+            Command::Db {
+                cmd: DbCmd::Status { json },
+            } => assert!(json),
+            _ => panic!("expected a db status command"),
+        }
+    }
+
+    #[test]
+    fn db_status_json_defaults_to_false() {
+        let cli = Cli::try_parse_from(["platform-cli", "db", "status"]).expect("valid db status");
+        match cli.command {
+            Command::Db {
+                cmd: DbCmd::Status { json },
+            } => assert!(!json, "human-readable output is the default"),
+            _ => panic!("expected a db status command"),
+        }
     }
 
     #[test]

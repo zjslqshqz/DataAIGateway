@@ -159,6 +159,10 @@ main:
               cargo test -p platform-admin --test audit_sink -- --test-threads=1
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-admin --test sql_precheck_http -- --test-threads=1
+            # C2：库比二进制新时启动即拒（interfaces §19.2）。用例自建/自删临时库，
+            # 另起真 platform-server 进程核对退出码与日志，故与其它用例串行。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-server --test schema_ahead -- --test-threads=1
 
             # 防「假绿」：各用例的 setup() 在连不上库时会 early return，cargo 依旧
             # 绿灯。真跑过的话 migrator() 已在 public schema 建表；查不到表即说明
