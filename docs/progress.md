@@ -380,6 +380,15 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向验证**：把 `pre_visit_relation` 改成恒 `Continue` → `system_schemas_are_denied_by_default` / `allow_list_rejects_other_qualified_schemas` / `mysql_three_part_names_check_the_second_to_last_part` 三个用例 FAILED；把 `schema_visible` 改成恒 `true` → `sqlite_schema_allow_list_filters_discovery` FAILED；把预检改回 `&[]` → `precheck_honours_the_datasource_schema_allow_list` FAILED（`left: true, right: false`）。恢复后全部转绿。
     - **未覆盖**：MySQL `SHOW … FROM <schema>` 的 scope 名在 AST 中不是 relation，本批不检查（已写入 §8.3）；`information_schema` 若需在 `execute_query` 中查询，须显式加入白名单（对空白名单数据源是行为变化）。
 
+20. **M12 特权写操作（`execute_statement`）契约草案（2026-10-28）**：用户要求「让 Agent 能操作数据源的全部能力」，按仓库规矩**契约先行**——`docs/interfaces.md §20` 草案已提交评审，**实现未开始（无代码改动）**。
+    - **形态**：新增第 7 个工具 `<datasource_id>_execute_statement`（`BASE_TOOLS` 六个只读工具不变），独立**读写连接池**，`sqlparser` 拆分多语句在同一连接顺序执行（不用数据库原生多语句协议）。
+    - **四重门**：全局 `mcp.privileged_write_enabled`（缺省 false）→ 数据源 `write_enabled`（新列，缺省 false，且要求 `readonly=false`）→ 新权限点 `admin:write`（`Permission` 6→7，回退矩阵仅 admin）→ 该工具**必须显式配置策略且 enabled**（对 §10「未配置策略行为不变」的唯一例外）。任一门不满足即从 `tools/list` 消失、直调 404。
+    - **安全边界**：租户硬边界不变（跨租户 404）；schema 允许列表沿用 §8.3；**主机能力 denylist 恒拒**（`COPY … PROGRAM`、`pg_read_file` 系列、`lo_import/export`、`LOAD_FILE`、`LOAD DATA INFILE`、`INTO OUTFILE/DUMPFILE`、SQLite `ATTACH/VACUUM INTO`）——这些是主机文件/进程能力，不属数据面。
+    - **分期**：P1 = 单/多语句自动提交（DML/DDL/CALL），**TCL 恒 400**（`TransactionControlUnsupported`），避免假事务；P2 = 会话级事务（`Mcp-Session-Id` + 连接钉住，空闲 60s / 单事务 10min，重启即丢弃）。
+    - **审计**：每语句一条 `audit_logs`（SQL 截断 4096 字符，`rows_affected` 进 `arguments`，不改列结构），拒绝类调用同样留痕；指标 `platform_privileged_statements_total{db_type,kind,outcome}`。
+    - **待评审确认**：`admin:write` 是否作为最终 wire 名；P1 拒绝 TCL 是否可接受（还是要求事务与 P1 同批）；denylist 是否需可配置（本草案定为不可配置）。
+    - 与 PR #88（B2）同改 `docs/progress.md` 尾部，合并时可能有一处**文本冲突**，按「加法合并」处理即可。
+
 ---
 
 ## 8. 配置与环境变量
