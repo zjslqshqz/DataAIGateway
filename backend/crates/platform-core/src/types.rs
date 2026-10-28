@@ -303,7 +303,10 @@ impl TenantContext {
     }
 
     /// Whether this principal may access the given data source.
-    /// Admins and principals with an empty allow-list can reach every data source.
+    ///
+    /// An empty allow-list means **every data source in this tenant** — the
+    /// tenant boundary itself is enforced earlier, in the data plane (§18.1),
+    /// so this predicate is a *within-tenant* narrowing rule only.
     pub fn allows_datasource(&self, datasource_id: &str) -> bool {
         self.role == Role::Admin
             || self.datasource_ids.is_empty()

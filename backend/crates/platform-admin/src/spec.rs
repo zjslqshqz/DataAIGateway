@@ -17,7 +17,12 @@ pub fn spec_from_record(
     let credential_ref = parse_credential_ref(&record.credential_ref)?;
     let pool: PoolConfig = serde_json::from_value(record.pool_config.clone()).unwrap_or_default();
 
-    let mut spec = DataSourceSpec::new(record.id.clone(), record.db_type, credential_ref);
+    let mut spec = DataSourceSpec::new(
+        record.id.clone(),
+        record.tenant_id.clone(),
+        record.db_type,
+        credential_ref,
+    );
     spec.name = record.name.clone();
     spec.host = record.host.clone();
     spec.port = record.port.map(|p| p as u16);

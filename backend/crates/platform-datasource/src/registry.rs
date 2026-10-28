@@ -15,6 +15,9 @@ use crate::spec::{fingerprint, DataSourceSpec};
 #[derive(Clone)]
 pub struct DataSourceHandle {
     id: String,
+    /// Owning tenant; the data plane compares this with the caller's tenant
+    /// **before** any grant check (interfaces §18.1).
+    tenant_id: String,
     db_type: DatabaseType,
     readonly: bool,
     allowed_schemas: Vec<String>,
@@ -29,6 +32,7 @@ impl std::fmt::Debug for DataSourceHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DataSourceHandle")
             .field("id", &self.id)
+            .field("tenant_id", &self.tenant_id)
             .field("db_type", &self.db_type)
             .field("readonly", &self.readonly)
             .field("key_version", &self.key_version)
@@ -39,6 +43,10 @@ impl std::fmt::Debug for DataSourceHandle {
 impl DataSourceHandle {
     pub fn id(&self) -> &str {
         &self.id
+    }
+    /// Tenant that owns this data source. Never empty (`validate()` enforces it).
+    pub fn tenant_id(&self) -> &str {
+        &self.tenant_id
     }
     pub fn db_type(&self) -> DatabaseType {
         self.db_type
@@ -93,6 +101,23 @@ impl DataSourceRegistry {
 
     pub fn ids(&self) -> Vec<String> {
         self.handles.iter().map(|e| e.key().clone()).collect()
+    }
+
+    /// Ids owned by `tenant_id` — the only set the data plane may expose to that
+    /// tenant (interfaces §18.1). Unsorted; callers sort when order matters.
+    pub fn ids_for_tenant(&self, tenant_id: &str) -> Vec<String> {
+        self.handles
+            .iter()
+            .filter(|e| e.value().tenant_id == tenant_id)
+            .map(|e| e.key().clone())
+            .collect()
+    }
+
+    /// Fetch a handle only when it belongs to `tenant_id`. This is the single
+    /// hard-boundary primitive: `None` means "not this tenant's" and callers
+    /// surface it as 404, never 403.
+    pub fn get_for_tenant(&self, tenant_id: &str, id: &str) -> Option<DataSourceHandle> {
+        self.get(id).filter(|handle| handle.tenant_id == tenant_id)
     }
 
     pub fn len(&self) -> usize {
@@ -215,6 +240,7 @@ impl DataSourceRegistry {
 
         let handle = DataSourceHandle {
             id: spec.id.clone(),
+            tenant_id: spec.tenant_id.clone(),
             db_type: spec.db_type,
             readonly: spec.readonly,
             allowed_schemas: spec.allowed_schemas.clone(),
@@ -282,6 +308,7 @@ mod tests {
     fn sqlite_spec(path: &str) -> DataSourceSpec {
         let mut spec = DataSourceSpec::new(
             "local",
+            "t1",
             DatabaseType::Sqlite,
             CredentialRef::Env {
                 var: "UNUSED".into(),
@@ -294,6 +321,25 @@ mod tests {
             acquire_timeout_secs: 5,
         };
         spec
+    }
+
+    #[tokio::test]
+    async fn tenant_scoped_lookup_never_crosses_tenants() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tenant.db").to_string_lossy().to_string();
+        let registry = DataSourceRegistry::new();
+        registry
+            .register_from_spec(&sqlite_spec(&path), &EnvResolver)
+            .await
+            .unwrap();
+
+        assert_eq!(registry.ids_for_tenant("t1"), vec!["local".to_string()]);
+        assert!(registry.ids_for_tenant("t2").is_empty());
+        assert!(registry.get_for_tenant("t1", "local").is_some());
+        assert!(
+            registry.get_for_tenant("t2", "local").is_none(),
+            "§18.1: another tenant's handle must not be reachable"
+        );
     }
 
     #[test]
@@ -346,6 +392,7 @@ mod tests {
     async fn unreachable_source_reports_unhealthy_not_panic() {
         let mut spec = DataSourceSpec::new(
             "pg",
+            "t1",
             DatabaseType::Postgres,
             CredentialRef::Env {
                 var: "PG_TEST_MISSING".into(),

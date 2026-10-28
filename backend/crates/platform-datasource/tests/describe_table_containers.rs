@@ -30,6 +30,7 @@ async fn pg_adapter(host: &str, port: u16) -> platform_datasource::DataSourceHan
     let registry = DataSourceRegistry::new();
     let mut spec = DataSourceSpec::new(
         "pg",
+        "t1",
         DatabaseType::Postgres,
         CredentialRef::Env {
             var: "DS_C2_PG_PW".into(),
@@ -59,6 +60,7 @@ async fn mysql_adapter(host: &str, port: u16) -> platform_datasource::DataSource
     let registry = DataSourceRegistry::new();
     let mut spec = DataSourceSpec::new(
         "mysql",
+        "t1",
         DatabaseType::Mysql,
         CredentialRef::Env {
             var: "DS_C2_MYSQL_PW".into(),

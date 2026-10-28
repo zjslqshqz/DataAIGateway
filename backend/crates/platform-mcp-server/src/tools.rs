@@ -220,7 +220,10 @@ impl DatabaseTools {
     /// Tools this principal may call: only accessible data sources, and — when a
     /// policy disables a tool — that tool is left out entirely (§10).
     pub fn list(&self, ctx: &TenantContext) -> Vec<ToolSpec> {
-        let mut ids = self.registry.ids();
+        // §18.1 hard boundary first: the registry holds every tenant's handles,
+        // so the tenant filter must precede the grant filter — a grant can never
+        // widen visibility across tenants.
+        let mut ids = self.registry.ids_for_tenant(&ctx.tenant_id);
         ids.sort();
         let mut tools = Vec::new();
         for id in ids {
@@ -253,6 +256,12 @@ impl DatabaseTools {
         args: &Value,
     ) -> Result<Value, PlatformError> {
         let (datasource_id, base) = split_tool_name(tool_name)?;
+        // §18.1 hard boundary, *before* authorization: another tenant's data
+        // source is indistinguishable from a missing one (404, never 403).
+        let handle = self
+            .registry
+            .get_for_tenant(&ctx.tenant_id, datasource_id)
+            .ok_or_else(|| PlatformError::DataSourceNotFound(datasource_id.to_string()))?;
         // §11: the data source layer and the tool layer both apply, through the
         // one shared rule (which falls back to the legacy matrix when no grant is
         // configured).
@@ -274,10 +283,6 @@ impl DatabaseTools {
             return Err(PlatformError::ConfirmationRequired(base.to_string()));
         }
 
-        let handle = self
-            .registry
-            .get(datasource_id)
-            .ok_or_else(|| PlatformError::DataSourceNotFound(datasource_id.to_string()))?;
         let adapter = handle.adapter();
         let limit = self.row_limit(args, &policy);
         let max_bytes = policy.bytes_limit(self.limits.max_bytes);
@@ -433,26 +438,82 @@ mod tests {
         assert!(tools.list(&ctx).is_empty());
     }
 
+    /// A dispatcher over a real SQLite handle (`prod-pg`, tenant `t1`). Tests
+    /// that must reach the gates *behind* the §18.1 tenant boundary need a
+    /// registered handle; an empty registry would now 404 before them.
+    async fn sqlite_tools() -> (DatabaseTools, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tools.db").to_string_lossy().to_string();
+        let mut spec = platform_datasource::DataSourceSpec::new(
+            "prod-pg",
+            "t1",
+            platform_core::DatabaseType::Sqlite,
+            platform_datasource::CredentialRef::Env {
+                var: "UNUSED".into(),
+            },
+        );
+        spec.database = Some(path);
+        spec.readonly = false;
+        let registry = Arc::new(DataSourceRegistry::new());
+        registry
+            .register_from_spec(&spec, &platform_datasource::EnvResolver)
+            .await
+            .unwrap();
+        (DatabaseTools::new(registry, Limits::default()), dir)
+    }
+
+    /// §18.1: another tenant's data source is invisible (list) and absent (call).
+    #[tokio::test]
+    async fn another_tenants_datasource_is_invisible_and_absent() {
+        let (tools, _dir) = sqlite_tools().await;
+        let intruder = TenantContext::new("t2", Role::Admin);
+
+        // Even an admin of t2 sees nothing of t1's sources.
+        assert!(tools.list(&intruder).is_empty());
+        let err = tools
+            .call(&intruder, "prod-pg_list_tables", &json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
+        assert_eq!(err.http_status(), 404);
+
+        // The owner still sees and reaches it.
+        let owner = TenantContext::new("t1", Role::Viewer);
+        assert_eq!(tools.list(&owner).len(), 6);
+        assert!(
+            tools
+                .call(&owner, "prod-pg_list_tables", &json!({}))
+                .await
+                .is_ok(),
+            "the tenant boundary must not block the owner"
+        );
+    }
+
     /// A dispatcher whose only policy is the one passed in. The registry is
     /// empty on purpose: the policy gate runs *before* any registry lookup, so
     /// these tests need no database.
+    fn policy_store(tenant: &str, datasource: &str, tool: &str, policy: ToolPolicy) -> PolicyStore {
+        let mut table = platform_core::PolicyTable::new();
+        table.insert(tenant, datasource, tool, policy);
+        let store = PolicyStore::new();
+        store.replace(table);
+        store
+    }
+
     fn with_policy(
         tenant: &str,
         datasource: &str,
         tool: &str,
         policy: ToolPolicy,
     ) -> DatabaseTools {
-        let mut table = platform_core::PolicyTable::new();
-        table.insert(tenant, datasource, tool, policy);
-        let store = PolicyStore::new();
-        store.replace(table);
         DatabaseTools::new(Arc::new(DataSourceRegistry::new()), Limits::default())
-            .with_policies(store)
+            .with_policies(policy_store(tenant, datasource, tool, policy))
     }
 
     #[tokio::test]
     async fn disabled_tool_call_is_reported_as_not_found() {
-        let tools = with_policy(
+        let (tools, _dir) = sqlite_tools().await;
+        let tools = tools.with_policies(policy_store(
             "t1",
             "prod-pg",
             "execute_query",
@@ -460,7 +521,7 @@ mod tests {
                 enabled: false,
                 ..ToolPolicy::default()
             },
-        );
+        ));
         let ctx = TenantContext::new("t1", Role::Viewer);
         let err = tools
             .call(&ctx, "prod-pg_execute_query", &json!({ "sql": "SELECT 1" }))
@@ -472,7 +533,8 @@ mod tests {
 
     #[tokio::test]
     async fn confirm_required_tool_needs_the_flag() {
-        let tools = with_policy(
+        let (tools, _dir) = sqlite_tools().await;
+        let tools = tools.with_policies(policy_store(
             "t1",
             "prod-pg",
             "execute_query",
@@ -480,7 +542,7 @@ mod tests {
                 confirm_required: true,
                 ..ToolPolicy::default()
             },
-        );
+        ));
         let ctx = TenantContext::new("t1", Role::Viewer);
 
         let err = tools
@@ -490,17 +552,16 @@ mod tests {
         assert!(matches!(&err, PlatformError::ConfirmationRequired(_)));
         assert_eq!(err.http_status(), 409);
 
-        // With the flag the gate opens; the empty registry then reports the
-        // missing data source, proving the policy no longer blocks the call.
-        let err = tools
+        // With the flag the gate opens and the read-only query actually runs,
+        // proving the policy no longer blocks the call.
+        assert!(tools
             .call(
                 &ctx,
                 "prod-pg_execute_query",
                 &json!({ "sql": "SELECT 1", "confirm": true }),
             )
             .await
-            .unwrap_err();
-        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
+            .is_ok());
     }
 
     #[test]
@@ -577,8 +638,8 @@ mod tests {
         let grants = GrantStore::new();
         grants.replace(table);
 
-        let tools = DatabaseTools::new(Arc::new(DataSourceRegistry::new()), Limits::default())
-            .with_grants(grants);
+        let (tools, _dir) = sqlite_tools().await;
+        let tools = tools.with_grants(grants);
         let ctx = TenantContext::new("t1", Role::Viewer);
 
         let err = tools
@@ -587,12 +648,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.http_status(), 403);
 
-        // A neighbouring tool is unaffected — it gets past the gate and fails on
-        // the (empty) registry instead.
-        let err = tools
+        // A neighbouring tool is unaffected — it gets past both the tenant
+        // boundary and the grant gate and actually runs.
+        assert!(tools
             .call(&ctx, "prod-pg_list_tables", &json!({}))
             .await
-            .unwrap_err();
-        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
+            .is_ok());
     }
 }

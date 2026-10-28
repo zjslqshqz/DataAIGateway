@@ -24,6 +24,7 @@ async fn registry() -> Arc<DataSourceRegistry> {
     let registry = Arc::new(DataSourceRegistry::new());
     let mut spec = DataSourceSpec::new(
         "local",
+        "t1",
         DatabaseType::Sqlite,
         CredentialRef::Env {
             var: "MCP_TEST_UNUSED".into(),

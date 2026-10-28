@@ -57,6 +57,7 @@ async fn spawn_server() -> (SocketAddr, AuthService) {
 
     let mut spec = DataSourceSpec::new(
         "local",
+        "t1",
         DatabaseType::Sqlite,
         CredentialRef::Env {
             var: "UNUSED".into(),

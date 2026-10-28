@@ -96,8 +96,13 @@ impl McpCatalog {
     /// Whether `ctx` may see resources of `datasource_id`: the `datasource` layer
     /// scopes the source, the `operation` layer requires `datasource:read`.
     fn visible(&self, ctx: &TenantContext, datasource_id: &str) -> bool {
-        self.grants
-            .authorize(ctx, GrantKind::Datasource, datasource_id)
+        // §18.1: tenant ownership gates visibility before any grant does.
+        self.registry
+            .get_for_tenant(&ctx.tenant_id, datasource_id)
+            .is_some()
+            && self
+                .grants
+                .authorize(ctx, GrantKind::Datasource, datasource_id)
             && self
                 .grants
                 .authorize_operation(ctx, Permission::DatasourceRead)
@@ -157,13 +162,14 @@ impl McpCatalog {
     ) -> Result<ResourceBody, PlatformError> {
         let target = parse_uri(uri)?;
         let datasource_id = target.datasource_id();
+        // §18.1: another tenant's source reads as absent (404), a denied grant as 403.
+        let handle = self
+            .registry
+            .get_for_tenant(&ctx.tenant_id, datasource_id)
+            .ok_or_else(|| PlatformError::DataSourceNotFound(datasource_id.to_string()))?;
         if !self.visible(ctx, datasource_id) {
             return Err(PlatformError::Forbidden);
         }
-        let handle = self
-            .registry
-            .get(datasource_id)
-            .ok_or_else(|| PlatformError::DataSourceNotFound(datasource_id.to_string()))?;
         let adapter = handle.adapter();
 
         match target {
@@ -264,6 +270,14 @@ impl McpCatalog {
         }
         // Both templates require `datasource_id`; a missing one is a 400.
         let datasource_id = req_arg(args, "datasource_id")?;
+        // §18.1 first: another tenant's source is a 404, not a 403.
+        if self
+            .registry
+            .get_for_tenant(&ctx.tenant_id, &datasource_id)
+            .is_none()
+        {
+            return Err(PlatformError::DataSourceNotFound(datasource_id));
+        }
         // Second layer: a caller scoped away from this source must not read its
         // schema through a prompt (§12.1).
         if !self
@@ -520,6 +534,7 @@ mod tests {
 
         let mut spec = DataSourceSpec::new(
             "local",
+            "t1",
             DatabaseType::Sqlite,
             platform_datasource::CredentialRef::Env {
                 var: "UNUSED".into(),
@@ -534,6 +549,34 @@ mod tests {
             .await
             .unwrap();
         (McpCatalog::new(registry, GrantStore::new()), dir)
+    }
+
+    /// §18.1: another tenant's resources are invisible, unreadable and
+    /// unrenderable — even for that tenant's admin.
+    #[tokio::test]
+    async fn another_tenants_resources_are_invisible_and_unreadable() {
+        let (catalog, _dir) = catalog_with_sqlite().await;
+        let intruder = TenantContext::new("t2", Role::Admin);
+
+        assert!(catalog.list_resources(&intruder).is_empty());
+        assert!(catalog.list_templates(&intruder).is_empty());
+
+        let err = catalog
+            .read(&intruder, "db://local/tables")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
+        assert_eq!(err.http_status(), 404);
+
+        let err = catalog
+            .render_prompt(
+                &intruder,
+                "analyze_table",
+                &json!({ "datasource_id": "local", "table": "users" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::DataSourceNotFound(_)));
     }
 
     #[test]

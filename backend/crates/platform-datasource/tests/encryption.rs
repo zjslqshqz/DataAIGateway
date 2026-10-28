@@ -90,6 +90,7 @@ async fn registry_passes_datasource_id_to_resolver() {
 
     let mut spec = DataSourceSpec::new(
         "pg-77",
+        "t1",
         DatabaseType::Postgres,
         CredentialRef::Env {
             var: "UNUSED".into(),

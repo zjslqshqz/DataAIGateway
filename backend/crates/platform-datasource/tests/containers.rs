@@ -56,6 +56,7 @@ async fn postgres_builds_pool_and_lists_tables() {
     let registry = DataSourceRegistry::new();
     let mut spec = DataSourceSpec::new(
         "pg",
+        "t1",
         DatabaseType::Postgres,
         CredentialRef::Env {
             var: "DS_TEST_PG_PW".into(),
@@ -118,6 +119,7 @@ async fn mysql_builds_pool_and_lists_tables() {
     let registry = DataSourceRegistry::new();
     let mut spec = DataSourceSpec::new(
         "mysql",
+        "t1",
         DatabaseType::Mysql,
         CredentialRef::Env {
             var: "DS_TEST_MYSQL_PW".into(),

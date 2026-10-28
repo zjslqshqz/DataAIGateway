@@ -215,7 +215,7 @@ pub async fn test_unsaved(
 
     let id = req.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
     let timeout = state.hot.current().mcp.query_timeout_secs;
-    let spec = spec_from_test_request(&req, &id, state.cipher.as_ref(), timeout)?;
+    let spec = spec_from_test_request(&req, &id, &ctx.tenant_id, state.cipher.as_ref(), timeout)?;
 
     let probe = DataSourceRegistry::new();
     let report = match probe
@@ -236,6 +236,7 @@ pub async fn test_unsaved(
 fn spec_from_test_request(
     req: &DataSourceTestRequest,
     id: &str,
+    tenant_id: &str,
     cipher: &CredentialCipher,
     statement_timeout_secs: u64,
 ) -> Result<DataSourceSpec, ApiError> {
@@ -255,7 +256,7 @@ fn spec_from_test_request(
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
 
-    let mut spec = DataSourceSpec::new(id.to_string(), req.db_type, credential_ref);
+    let mut spec = DataSourceSpec::new(id.to_string(), tenant_id, req.db_type, credential_ref);
     spec.host = req.host.clone();
     spec.port = req.port.map(|p| p as u16);
     spec.database = req.database.clone();
@@ -518,7 +519,7 @@ mod tests {
     #[test]
     fn unsaved_test_encrypts_password_for_probe() {
         let req = test_request(Some("s3cret"));
-        let spec = spec_from_test_request(&req, "ds-a", &cipher(), 15).unwrap();
+        let spec = spec_from_test_request(&req, "ds-a", "t1", &cipher(), 15).unwrap();
         assert!(matches!(
             spec.credential_ref,
             platform_datasource::CredentialRef::Encrypted { key_version: 1, .. }
@@ -530,7 +531,7 @@ mod tests {
     #[test]
     fn unsaved_test_without_credentials_is_400() {
         let req = test_request(None);
-        let err = spec_from_test_request(&req, "ds-a", &cipher(), 15).unwrap_err();
+        let err = spec_from_test_request(&req, "ds-a", "t1", &cipher(), 15).unwrap_err();
         assert_eq!(err.status, 400);
     }
 }

@@ -149,7 +149,12 @@ fn build_spec(record: &DataSourceRecord) -> anyhow::Result<DataSourceSpec> {
         None => None,
     };
 
-    let mut spec = DataSourceSpec::new(record.id.clone(), record.db_type, credential_ref);
+    let mut spec = DataSourceSpec::new(
+        record.id.clone(),
+        record.tenant_id.clone(),
+        record.db_type,
+        credential_ref,
+    );
     spec.name = record.name.clone();
     spec.host = record.host.clone();
     spec.port = port;

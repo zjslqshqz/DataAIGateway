@@ -13,6 +13,7 @@ async fn registry_with_sqlite(path: &str) -> Arc<DataSourceRegistry> {
     let registry = Arc::new(DataSourceRegistry::new());
     let mut spec = DataSourceSpec::new(
         "demo",
+        "t1",
         DatabaseType::Sqlite,
         CredentialRef::Env {
             var: "UNUSED".into(),

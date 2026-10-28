@@ -25,6 +25,9 @@ impl Default for PoolConfig {
 #[derive(Debug, Clone)]
 pub struct DataSourceSpec {
     pub id: String,
+    /// Owning tenant. Load-bearing: the MCP data plane refuses to serve a
+    /// handle whose tenant differs from the caller's (interfaces §18.1).
+    pub tenant_id: String,
     pub name: String,
     pub db_type: DatabaseType,
     pub host: Option<String>,
@@ -42,11 +45,13 @@ impl DataSourceSpec {
     /// Build a spec with sensible defaults; `credential_ref` must be supplied.
     pub fn new(
         id: impl Into<String>,
+        tenant_id: impl Into<String>,
         db_type: DatabaseType,
         credential_ref: CredentialRef,
     ) -> Self {
         Self {
             id: id.into(),
+            tenant_id: tenant_id.into(),
             name: String::new(),
             db_type,
             host: None,
@@ -71,6 +76,14 @@ impl DataSourceSpec {
             return Err(PlatformError::Config(
                 "data source id must not be empty".into(),
             ));
+        }
+        // A tenant-less handle could never be served on the data plane (§18.1),
+        // so reject it at construction instead of failing silently later.
+        if self.tenant_id.trim().is_empty() {
+            return Err(PlatformError::Config(format!(
+                "data source `{}` requires a tenant",
+                self.id
+            )));
         }
         match self.db_type {
             DatabaseType::Sqlite => {
@@ -114,6 +127,7 @@ pub fn fingerprint(spec: &DataSourceSpec, key_version: Option<i32>) -> String {
     schemas.sort_unstable();
     schemas.dedup();
     serde_json::json!({
+        "tenant_id": &spec.tenant_id,
         "key_version": key_version,
         "credential_ref": &spec.credential_ref,
         "db_type": spec.db_type.as_str(),
@@ -135,6 +149,7 @@ mod tests {
     fn spec() -> DataSourceSpec {
         let mut spec = DataSourceSpec::new(
             "ds-a",
+            "t1",
             DatabaseType::Postgres,
             CredentialRef::Env {
                 var: "PG_PW".into(),
