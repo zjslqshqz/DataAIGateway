@@ -142,6 +142,48 @@ impl ToolGovernor {
             record = record.with_datasource(id);
         }
 
+        // §20.6: a privileged call is audited **per statement**, so a partial
+        // multi-statement run leaves one row per executed statement.
+        if let Ok(value) = outcome {
+            if let Some(statements) = value.get("statements").and_then(Value::as_array) {
+                for (index, statement) in statements.iter().enumerate() {
+                    let mut params = params.clone();
+                    if let Value::Object(map) = &mut params {
+                        map.insert("statement_index".into(), serde_json::json!(index));
+                        if let Some(sql) = statement.get("sql") {
+                            map.insert("sql".into(), truncate_sql(sql));
+                        }
+                        if let Some(kind) = statement.get("kind") {
+                            map.insert("kind".into(), kind.clone());
+                        }
+                        if let Some(affected) = statement.get("rows_affected") {
+                            map.insert("rows_affected".into(), affected.clone());
+                        }
+                    }
+                    let failed = statement.get("error").is_some_and(|e| !e.is_null());
+                    let statement_rows = statement.get("rows_affected").and_then(Value::as_i64);
+                    let mut one = AuditRecord::new(
+                        ctx.tenant_id.clone(),
+                        ctx.user_id.clone(),
+                        tool_name.to_string(),
+                    )
+                    .with_params(params);
+                    if let Some(id) = datasource_id {
+                        one = one.with_datasource(id);
+                    }
+                    one = one.with_outcome(
+                        elapsed.as_millis() as i64,
+                        statement_rows,
+                        if failed { status::ERROR } else { status::OK },
+                    );
+                    if let Err(e) = self.audit.record(one).await {
+                        warn!(tool = tool_name, error = %e, "could not write audit record");
+                    }
+                }
+                return;
+            }
+        }
+
         let status = match outcome {
             Ok(_) => status::OK,
             Err(e) if is_rejection(e) => status::REJECTED,
@@ -167,6 +209,17 @@ fn is_rejection(err: &GatewayError) -> bool {
             | GatewayError::Platform(PlatformError::SqlParseError(_))
             | GatewayError::Platform(PlatformError::QuotaExceeded(_))
     )
+}
+
+/// Statements are stored verbatim up to 4096 characters (§20.6 #1).
+fn truncate_sql(sql: &Value) -> Value {
+    match sql.as_str() {
+        Some(text) if text.chars().count() > 4096 => {
+            let kept: String = text.chars().take(4096).collect();
+            Value::String(format!("{kept}…"))
+        }
+        _ => sql.clone(),
+    }
 }
 
 /// Row count for the audit trail: a bare array result, or an object carrying

@@ -47,6 +47,7 @@ async fn result_over_max_rows_is_truncated_and_flagged() {
             max_rows: 1000,
             max_bytes: 5 * 1024 * 1024,
             timeout_secs: 15,
+            privileged_write_enabled: false,
         },
     );
     let ctx = TenantContext::new("t1", Role::Viewer);

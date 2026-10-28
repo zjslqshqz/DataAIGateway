@@ -66,6 +66,7 @@ pub async fn add(storage: &Storage, args: DatasourceAddArgs) -> anyhow::Result<E
         key_version: None,
         pool_config: serde_json::to_value(pool_config)?,
         readonly: !args.allow_write,
+        write_enabled: false,
         allowed_schemas,
         status: DataSourceStatus::Enabled,
         created_at: now,

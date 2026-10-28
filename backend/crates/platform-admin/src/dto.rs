@@ -6,7 +6,8 @@
 
 use chrono::{DateTime, Utc};
 use platform_core::{
-    DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, Role, ToolPolicy,
+    DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, PlatformError,
+    Role, ToolPolicy,
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
 use platform_storage::{ApiKey, DataSourceRecord, SortDirection, SortSpec, User};
@@ -334,11 +335,25 @@ pub struct DataSourceUpsertRequest {
     pub pool_config: Option<Value>,
     #[serde(default = "default_true")]
     pub readonly: bool,
+    /// Opt in to the privileged write tool (interfaces.md §20.2). Requires
+    /// `readonly = false`.
+    #[serde(default)]
+    pub write_enabled: bool,
     #[serde(default)]
     pub allowed_schemas: Vec<String>,
 }
 
 impl DataSourceUpsertRequest {
+    /// §20.2: a writable source must also stop being a read-only one.
+    pub fn validate_write_enabled(&self) -> Result<(), PlatformError> {
+        if self.write_enabled && self.readonly {
+            return Err(PlatformError::BadRequest(
+                "write_enabled requires readonly = false".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The inbound password to encrypt, or `None` when absent/empty (no-op).
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref().filter(|p| !p.is_empty())
@@ -438,6 +453,8 @@ pub struct DataSourceDto {
     pub credential_ref: Value,
     pub pool_config: Value,
     pub readonly: bool,
+    /// Whether the privileged write tool may target this source (§20.2).
+    pub write_enabled: bool,
     pub allowed_schemas: Vec<String>,
     pub status: DataSourceStatus,
     pub created_at: DateTime<Utc>,
@@ -463,6 +480,7 @@ impl DataSourceDto {
             credential_ref: redact_credential_ref(record.credential_ref),
             pool_config: record.pool_config,
             readonly: record.readonly,
+            write_enabled: record.write_enabled,
             allowed_schemas: record.allowed_schemas,
             status: record.status,
             created_at: record.created_at,
@@ -983,6 +1001,7 @@ mod tests {
             password: None,
             pool_config: None,
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
         };
         assert!(req.validate_credential_ref(false).is_err());
@@ -1002,6 +1021,7 @@ mod tests {
             password: None,
             pool_config: None,
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
         };
         assert!(req.validate_credential_ref(false).is_ok());
@@ -1021,6 +1041,7 @@ mod tests {
             password: None,
             pool_config: None,
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
         };
         assert_eq!(req.password(), None);
@@ -1044,6 +1065,7 @@ mod tests {
             password: Some("p".into()),
             pool_config: None,
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
         };
         assert!(req.validate_credential_ref(false).is_ok());
@@ -1064,6 +1086,7 @@ mod tests {
             key_version: encrypted.then_some(1),
             pool_config: serde_json::json!({}),
             readonly: true,
+            write_enabled: false,
             allowed_schemas: vec![],
             status: DataSourceStatus::Enabled,
             created_at: Utc::now(),

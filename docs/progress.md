@@ -391,14 +391,18 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未覆盖**：MySQL `SHOW` 走「派生表失败 → 原样重跑」分支的行为仍由 B3 处理，本批只有编译期保证；容器夹具沿用既有 testcontainers 默认 `postgres:11-alpine`（未改 tag，PG16 口径由 `db-tests` 的 storage 用例覆盖）；`platform_query_rows_dropped_total` 未做端到端抓取断言。
     - **下一波**：`interfaces.md §19.2` C2（迁移回滚守卫 + `db status`），再 §19.3 A4、§19.4 D2。
 
-20. **M12 特权写操作（`execute_statement`）契约草案（2026-10-28）**：用户要求「让 Agent 能操作数据源的全部能力」，按仓库规矩**契约先行**——`docs/interfaces.md §20` 草案已提交评审，**实现未开始（无代码改动）**。
+20. **M12 特权写操作（`execute_statement`）契约冻结（2026-10-28）**：用户要求「让 Agent 能操作数据源的全部能力」，按仓库规矩**契约先行**——`docs/interfaces.md §20` 已冻结；P1 实现另开 PR。
     - **形态**：新增第 7 个工具 `<datasource_id>_execute_statement`（`BASE_TOOLS` 六个只读工具不变），独立**读写连接池**，`sqlparser` 拆分多语句在同一连接顺序执行（不用数据库原生多语句协议）。
-    - **四重门**：全局 `mcp.privileged_write_enabled`（缺省 false）→ 数据源 `write_enabled`（新列，缺省 false，且要求 `readonly=false`）→ 新权限点 `admin:write`（`Permission` 6→7，回退矩阵仅 admin）→ 该工具**必须显式配置策略且 enabled**（对 §10「未配置策略行为不变」的唯一例外）。任一门不满足即从 `tools/list` 消失、直调 404。
+    - **四重门**：全局 `mcp.privileged_write_enabled`（缺省 false）→ 数据源 `write_enabled`（新列，缺省 false，且要求 `readonly=false`）→ 新权限点 `db:write`（`Permission` 6→7，回退矩阵仅 admin）→ 该工具**必须显式配置策略且 enabled**（对 §10「未配置策略行为不变」的唯一例外）。任一门不满足即从 `tools/list` 消失、直调 404。
     - **安全边界**：租户硬边界不变（跨租户 404）；schema 允许列表沿用 §8.3；**主机能力 denylist 恒拒**（`COPY … PROGRAM`、`pg_read_file` 系列、`lo_import/export`、`LOAD_FILE`、`LOAD DATA INFILE`、`INTO OUTFILE/DUMPFILE`、SQLite `ATTACH/VACUUM INTO`）——这些是主机文件/进程能力，不属数据面。
     - **分期**：P1 = 单/多语句自动提交（DML/DDL/CALL），**TCL 恒 400**（`TransactionControlUnsupported`），避免假事务；P2 = 会话级事务（`Mcp-Session-Id` + 连接钉住，空闲 60s / 单事务 10min，重启即丢弃）。
     - **审计**：每语句一条 `audit_logs`（SQL 截断 4096 字符，`rows_affected` 进 `arguments`，不改列结构），拒绝类调用同样留痕；指标 `platform_privileged_statements_total{db_type,kind,outcome}`。
-    - **待评审确认**：`admin:write` 是否作为最终 wire 名；P1 拒绝 TCL 是否可接受（还是要求事务与 P1 同批）；denylist 是否需可配置（本草案定为不可配置）。
+    - **已确认**：wire 名 `db:write`；P1 拒绝 TCL（P2 做会话事务）；denylist 不可配置。
     - 与 PR #88（B2）同改 `docs/progress.md` 尾部，合并时可能有一处**文本冲突**，按「加法合并」处理即可。
+    - **P1 后端已实现（分支 `feat/m12-p1-privileged-write`，待合并；本 PR 基于契约分支）**：
+      权限点 `db:write`（`Permission` 6→7，回退矩阵仅 admin）、配置 `mcp.privileged_write_enabled`（缺省 false）、迁移 `010_privileged_write.sql`（`datasources.write_enabled`，缺省 false）、`DataSourceSpec.write_enabled` + 指纹、注册表**独立写池** `write_adapter()`、`DatabaseAdapter::execute_statement`（三方言；`expect_rows` 分流「流式取结果集」与「rows_affected」）、`sql_guard::guard_statements`（多语句拆分 / TCL→400 / 主机能力 denylist / schema 白名单 / 函数黑名单）、第 7 个工具 `<ds>_execute_statement` + 四重门、管理面 `write_enabled` DTO 与「必须同时 readonly=false」校验、网关**逐语句审计**、指标 `platform_privileged_statements_total{db_type,kind,outcome}`。
+    - **P1 未完成（下一 PR）**：前端「允许写操作」开关与 `/mcp-tools` 危险标记、e2e；**真 PG16/MySQL 写路径容器用例**（当前只有 SQLite 集成用例）；`CALL` 多结果集只回第一个；P2 会话事务。
+    - **验证（本 PR）**：`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` / `cargo test --workspace` 全绿；新增 `platform-mcp-server --test privileged_write` 4 例（四重门隐藏、直调 404、写池落库并可被只读工具读回、TCL/ATTACH 拒绝、策略配置但未启用仍隐藏）；`sql_guard` 新增 host-capability + 多语句分类用例。**反向用例**：去掉「必须显式配置策略」后 `privileged_tool_hidden_unless_all_four_gates_pass` 立即 FAILED，恢复后转绿。
 
 ---
 

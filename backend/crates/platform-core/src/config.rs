@@ -111,6 +111,10 @@ pub struct McpConfig {
     /// `false`; set `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` to enable.
     #[serde(default)]
     pub allow_inline_credentials: bool,
+    /// Master switch for the privileged write tool (interfaces §20). Defaults
+    /// to `false`: the gateway stays read-only unless an operator opts in.
+    #[serde(default)]
+    pub privileged_write_enabled: bool,
 }
 
 impl Default for McpConfig {
@@ -121,6 +125,7 @@ impl Default for McpConfig {
             max_result_bytes: 5 * 1024 * 1024,
             query_timeout_secs: 15,
             allow_inline_credentials: false,
+            privileged_write_enabled: false,
         }
     }
 }

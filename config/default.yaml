@@ -24,6 +24,7 @@ mcp:
   max_result_bytes: 5242880    # 5MB
   query_timeout_secs: 15       # 语句级超时
   allow_inline_credentials: false  # 仅本地测试用；生产环境必须 false
+  privileged_write_enabled: false  # §20 特权写工具总闸；打开前先读 docs/interfaces.md §20
 
 rate_limit:
   global_qps: 100

@@ -39,6 +39,10 @@ pub fn install() -> PrometheusHandle {
         "Reads stopped by the row/byte budget, labelled by db_type (interfaces.md section 19.1)."
     );
     metrics::describe_counter!(
+        "platform_privileged_statements_total",
+        "Privileged statements by db_type, kind and outcome (interfaces.md section 20.6)."
+    );
+    metrics::describe_counter!(
         "platform_audit_purged_total",
         "Audit rows deleted by the retention task or `platform-cli audit purge`."
     );

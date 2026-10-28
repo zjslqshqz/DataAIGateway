@@ -1255,10 +1255,10 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ---
 
-## 20. M12 特权写操作契约（2026-10-28 草案：`execute_statement`）
+## 20. M12 特权写操作契约（2026-10-28 冻结：`execute_statement`）
 
-> 状态：**契约先行草案，待评审后冻结**；实现未开始（见 `progress.md §7 #20`）。
-> 依据：产品决策「能力全量 / 新权限点 `admin:write` / 新增独立工具」。
+> 状态：**已冻结（2026-10-28）**；P1 实现见后续 PR（见 `progress.md §7 #20`）。
+> 依据：产品决策「能力全量 / 新权限点 `db:write` / 新增独立工具」，并确认：① 权限 wire 名取 `db:write`；② P1 拒绝事务控制（`BEGIN/COMMIT/ROLLBACK/SAVEPOINT` 一律 400），会话事务留 P2；③ 主机能力 denylist **不可配置**。
 > **风险等级最高**：该工具绕过本平台的只读保证。默认全关，四重门（全局开关 → 数据源开关 → 权限点 → 显式策略）+ 语句分类 + 主机能力 denylist + 逐语句审计。
 
 ### 20.1 命名、暴露与四重门
@@ -1267,7 +1267,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 2. 以下**全部满足**才进 `tools/list` 且可调：
    - 全局 `mcp.privileged_write_enabled = true`（`config/default.yaml` + `AppConfig`，缺省 `false`；§7 配置表同批补行）；
    - 数据源 `write_enabled = true`（新列，缺省 `false`，§20.2）；
-   - 调用者具备 `admin:write`（§20.3）；
+   - 调用者具备 `db:write`（§20.3）；
    - 该工具**显式配置了策略且 `enabled = true`**。这是对 §10「未配置策略行为不变」的**唯一例外**：写工具未配置策略 ⇒ 视为 `disabled`。
 3. 任一条不满足：工具不出现在 `tools/list`；直接调用返回 **404**（`ToolNotFound`，不做存在性探针），与「策略禁用」一致。
 4. 租户硬边界（§18.1）不变：跨租户一律 404，admin 亦然。
@@ -1283,9 +1283,9 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ### 20.3 授权
 
-1. `Permission` 由 **6 增至 7**，新增 wire 名 `admin:write`；回退矩阵（未配置任何 `role_grants` 时）**仅 admin**。
+1. `Permission` 由 **6 增至 7**，新增 wire 名 `db:write`；回退矩阵（未配置任何 `role_grants` 时）**仅 admin**。
 2. `role_grants.kind = 'operation'` 可显式授予 operator / viewer（`allow = true`）；`kind = 'tool'` 的 `allow = false` 同样能收窄本工具。
-3. 判定顺序沿用 §18.1，不新增分支点：租户归属（404）→ `datasource` 层 grant → `tool:call` → `admin:write`（403）→ 数据源/全局开关与策略（404 / 409）。
+3. 判定顺序沿用 §18.1，不新增分支点：租户归属（404）→ `datasource` 层 grant → `tool:call` → `db:write`（403）→ 数据源/全局开关与策略（404 / 409）。
 4. 管理 REST `POST /api/v1/mcp/tools/{name}/call` 走同一条链，**不因是 REST 放宽**。
 
 ### 20.4 执行语义
@@ -1351,7 +1351,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 - 去掉全局开关判定 ⇒ `privileged_tool_hidden_when_globally_disabled`
 - 去掉 `write_enabled` 判定 ⇒ `privileged_tool_hidden_when_datasource_readonly`
-- 去掉 `admin:write` 判定 ⇒ `operator_cannot_call_privileged_tool`
+- 去掉 `db:write` 判定 ⇒ `operator_cannot_call_privileged_tool`
 - 去掉「未配置策略 = disabled」⇒ `privileged_tool_needs_explicit_policy`
 - 去掉 denylist ⇒ `copy_program_is_rejected`
 - 真 PG16：`write_pool_executes_insert_and_read_pool_still_denies`（同一数据源，写池可写、只读池仍拒写）

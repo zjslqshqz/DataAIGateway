@@ -12,4 +12,4 @@ pub use catalog::{
     ResourceSpec, ANALYZE_TABLE, EXPLAIN_QUERY, MIME_JSON, MIME_SQL,
 };
 pub use sql_guard::guard_sql;
-pub use tools::{DatabaseTools, Limits, ToolSpec, BASE_TOOLS};
+pub use tools::{DatabaseTools, Limits, ToolSpec, BASE_TOOLS, WRITE_TOOL};
