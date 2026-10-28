@@ -65,9 +65,9 @@
         <a-input v-model:value="form.url" data-testid="ext-url" placeholder="https://..." />
       </a-form-item>
       <a-form-item :label="$t('mcpExternal.transport')" name="transport">
+        <!-- stdio is rejected by the API (400, interfaces §18.3): http only. -->
         <a-select v-model:value="form.transport" data-testid="ext-transport">
           <a-select-option value="http">HTTP</a-select-option>
-          <a-select-option value="stdio">stdio</a-select-option>
         </a-select>
       </a-form-item>
       <a-form-item :label="$t('mcpExternal.enabled')">

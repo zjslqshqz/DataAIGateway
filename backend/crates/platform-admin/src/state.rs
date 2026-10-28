@@ -11,7 +11,7 @@ use platform_core::{
     GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, TenantContext,
 };
 use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
-use platform_gateway::McpRouter;
+use platform_gateway::{FederationBackend, McpRouter};
 use platform_mcp_server::McpCatalog;
 use platform_storage::{
     ApiKeyRepo, AuditRepo, DataSourceRepo, ExternalTargetRepo, RoleGrantRepo, SettingsRepo,
@@ -61,6 +61,11 @@ pub struct AdminState {
     pub default_tenant: String,
     /// Whether `inline` (plaintext) credentials are accepted (local test only).
     pub allow_inline_credentials: bool,
+    /// External MCP federation backend, when the binary wired one
+    /// (`docs/interfaces.md` §18.3). Optional so existing constructors keep
+    /// working; without it the external-target write paths simply skip the
+    /// post-write refresh.
+    pub federation: Option<Arc<FederationBackend>>,
 }
 
 impl AdminState {
@@ -108,6 +113,32 @@ impl AdminState {
             grants,
             default_tenant: default_tenant.into(),
             allow_inline_credentials,
+            federation: None,
+        }
+    }
+
+    /// Attach the federation backend assembled by `platform-server`, so
+    /// `POST` / `DELETE /api/v1/mcp/external` refresh the advertised tool list
+    /// before responding (§18.3).
+    ///
+    /// Additive on purpose: `AdminState::new` keeps its signature, so callers
+    /// that have no federation (tests, embedded use) are unaffected.
+    pub fn with_federation(mut self, federation: Arc<FederationBackend>) -> Self {
+        self.federation = Some(federation);
+        self
+    }
+
+    /// Best-effort refresh after a successful external-target write (§18.3).
+    ///
+    /// The row is already committed when this runs, so a refresh failure is
+    /// logged and swallowed — it must never turn a 200/201 into a 5xx. The 30s
+    /// reconcile loop picks the change up regardless.
+    pub async fn refresh_federation(&self) {
+        let Some(federation) = self.federation.as_ref() else {
+            return;
+        };
+        if let Err(e) = federation.refresh().await {
+            tracing::warn!(error = %e, "federation refresh after external-target write failed");
         }
     }
 

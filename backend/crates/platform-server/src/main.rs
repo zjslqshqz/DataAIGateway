@@ -29,8 +29,8 @@ use platform_datasource::{
 };
 use platform_gateway::{
     serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend,
-    GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter, StorageApiKeyVerifier,
-    ToolBackend, ToolGovernor,
+    FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter,
+    StorageApiKeyVerifier, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog};
 use platform_storage::{run_retention_loop, NewUser, Storage};
@@ -206,11 +206,33 @@ async fn main() -> anyhow::Result<()> {
         // governor skips quota checks and only rate limiting applies.
         .with_quota(Arc::new(storage.quota())),
     );
-    let mcp = Arc::new(
-        McpRouter::with_backend(registry.ids(), backend)
-            .with_governor(governor)
-            .with_grants(grants.clone()),
+    // --- external MCP federation (BE-16 / interfaces §18.3) ---------------
+    // The second ToolBackend: registered external targets are merged into the
+    // same router, so the governor and grant store attached above apply to
+    // federated tools on exactly the same path — never wrap federation in a
+    // second governor (that would double-count QPS / quota / audit).
+    let federation = Arc::new(
+        FederationBackend::new(storage.external_targets())
+            .with_resolver(resolver.clone())
+            .with_limits(
+                Duration::from_secs(cfg.mcp.query_timeout_secs),
+                cfg.mcp.max_result_bytes,
+            ),
     );
+    // One refresh at startup, after the DB and the data-source registry are
+    // ready. Best-effort: an unreachable target (or a DB hiccup) is logged and
+    // retried by the reconcile loop, it never blocks or aborts startup.
+    if let Err(e) = federation.refresh().await {
+        warn!(error = %e, "initial federated target refresh failed; the 30s loop retries");
+    }
+    // Fixed 30s reconcile, same cadence as the data-source pool loop (§14.1 #16).
+    tokio::spawn(federation.clone().run_refresh_loop());
+
+    let mut mcp = McpRouter::with_backend(registry.ids(), backend)
+        .with_governor(governor)
+        .with_grants(grants.clone());
+    mcp.add_backend(federation.clone());
+    let mcp = Arc::new(mcp);
 
     // --- resources / prompts (interfaces v2 §12 / §12.1) -----------------
     // One catalog serves both the MCP protocol side (the gateway's
@@ -240,7 +262,10 @@ async fn main() -> anyhow::Result<()> {
         grants,
         DEFAULT_TENANT,
         cfg.mcp.allow_inline_credentials,
-    );
+    )
+    // Lets POST/DELETE /api/v1/mcp/external refresh the federated tool list
+    // before responding (§18.3).
+    .with_federation(federation.clone());
 
     let admin_app = Router::new()
         .route("/api/v1/health", get(health))

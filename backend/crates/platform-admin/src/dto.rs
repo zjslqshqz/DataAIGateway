@@ -347,28 +347,42 @@ impl DataSourceUpsertRequest {
     /// Validate an opaque credential reference, if one was supplied. A
     /// malformed body is a client error, so it maps to HTTP 400.
     pub fn validate_credential_ref(&self, allow_inline: bool) -> Result<(), ApiError> {
-        let Some(value) = self.credential_ref.as_ref() else {
-            return Ok(());
-        };
-        let kind = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        match kind {
-            "env" | "vault" | "k8s" => Ok(()),
-            "inline" => {
-                if allow_inline {
-                    Ok(())
-                } else {
-                    Err(ApiError::bad_request(
-                        "inline credentials are only allowed in local tests (set PLATFORM_ALLOW_INLINE_CREDENTIALS=true)",
-                    ))
-                }
+        validate_credential_ref_value(self.credential_ref.as_ref(), allow_inline)
+    }
+}
+
+/// The one credential-reference validator (interfaces §9.2 / §18.3).
+///
+/// Data sources and external MCP targets share it so the two surfaces can never
+/// drift: `env` / `vault` / `k8s` are opaque references, `inline` is gated by the
+/// single `PLATFORM_ALLOW_INLINE_CREDENTIALS` switch, and anything else
+/// (`encrypted` included — it is bound to a data source id and has no write path
+/// for external targets) is a 400.
+pub(crate) fn validate_credential_ref_value(
+    value: Option<&Value>,
+    allow_inline: bool,
+) -> Result<(), ApiError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let kind = value
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match kind {
+        "env" | "vault" | "k8s" => Ok(()),
+        "inline" => {
+            if allow_inline {
+                Ok(())
+            } else {
+                Err(ApiError::bad_request(
+                    "inline credentials are only allowed in local tests (set PLATFORM_ALLOW_INLINE_CREDENTIALS=true)",
+                ))
             }
-            other => Err(ApiError::bad_request(format!(
-                "unknown credential reference type: `{other}`"
-            ))),
         }
+        other => Err(ApiError::bad_request(format!(
+            "unknown credential reference type: `{other}`"
+        ))),
     }
 }
 
@@ -561,6 +575,36 @@ pub struct ExternalTargetRequest {
     pub auth_ref: Option<Value>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+}
+
+impl ExternalTargetRequest {
+    /// Entry validation for `POST /api/v1/mcp/external` (interfaces §18.3).
+    ///
+    /// A rejected request is a 400 *before* anything is persisted, so a bad
+    /// target never reaches the refresh path.
+    pub fn validate(&self, allow_inline_credentials: bool) -> Result<(), ApiError> {
+        if matches!(
+            self.transport,
+            platform_storage::ExternalTransport::Stdio
+        ) {
+            return Err(ApiError::bad_request(
+                "stdio transport is not supported yet; register an http target",
+            ));
+        }
+        if !platform_gateway::valid_target_name(&self.name) {
+            return Err(ApiError::bad_request(format!(
+                "invalid target name `{}`: expected ^[a-z0-9][a-z0-9_-]{{0,63}}$",
+                self.name
+            )));
+        }
+        if !(self.url.starts_with("http://") || self.url.starts_with("https://")) {
+            return Err(ApiError::bad_request(format!(
+                "invalid url `{}`: only http and https are supported",
+                self.url
+            )));
+        }
+        validate_credential_ref_value(self.auth_ref.as_ref(), allow_inline_credentials)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1073,5 +1117,79 @@ mod tests {
         );
         assert_eq!(value["host"], "pg.internal");
         assert_eq!(value["port"], 5432);
+    }
+
+    // --- external MCP target entry validation (interfaces §18.3) ---------
+
+    fn external_request(name: &str, url: &str) -> ExternalTargetRequest {
+        ExternalTargetRequest {
+            name: name.into(),
+            url: url.into(),
+            transport: platform_storage::ExternalTransport::Http,
+            auth_ref: None,
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn external_target_accepts_a_well_formed_http_target() {
+        let req = external_request("ext-01", "https://mcp.example.com/mcp");
+        assert!(req.validate(false).is_ok());
+    }
+
+    #[test]
+    fn external_target_rejects_stdio() {
+        let mut req = external_request("ext", "http://127.0.0.1:9000/mcp");
+        req.transport = platform_storage::ExternalTransport::Stdio;
+        let err = req.validate(false).unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(err.message.contains("stdio"), "got: {}", err.message);
+    }
+
+    #[test]
+    fn external_target_rejects_names_outside_the_frozen_regex() {
+        let too_long = "a".repeat(65);
+        for bad in ["", "Ext", "_ext", "ext.a", too_long.as_str()] {
+            let err = external_request(bad, "http://127.0.0.1:9000/mcp")
+                .validate(false)
+                .unwrap_err();
+            assert_eq!(err.status, 400, "name {bad:?} should be rejected");
+        }
+        assert!(!external_request("ext_01-a", "http://127.0.0.1:9000/mcp")
+            .validate(false)
+            .is_err());
+    }
+
+    #[test]
+    fn external_target_rejects_a_non_http_url() {
+        let err = external_request("ext", "ftp://example.com/mcp")
+            .validate(false)
+            .unwrap_err();
+        assert_eq!(err.status, 400);
+        assert!(err.message.contains("http"), "got: {}", err.message);
+    }
+
+    #[test]
+    fn external_target_rejects_inline_credentials_when_the_switch_is_off() {
+        let mut req = external_request("ext", "http://127.0.0.1:9000/mcp");
+        req.auth_ref = Some(serde_json::json!({"type": "inline", "value": "hunter2"}));
+        assert_eq!(req.validate(false).unwrap_err().status, 400);
+        // The single existing switch still governs, it is not duplicated.
+        assert!(req.validate(true).is_ok());
+    }
+
+    #[test]
+    fn external_target_rejects_encrypted_and_env_is_accepted() {
+        let mut req = external_request("ext", "http://127.0.0.1:9000/mcp");
+        req.auth_ref = Some(serde_json::json!({
+            "type": "encrypted",
+            "ciphertext": "AAAA",
+            "nonce": "BBBB",
+            "key_version": 1
+        }));
+        assert_eq!(req.validate(true).unwrap_err().status, 400);
+
+        req.auth_ref = Some(serde_json::json!({"type": "env", "var": "EXT_MCP_TOKEN"}));
+        assert!(req.validate(false).is_ok());
     }
 }

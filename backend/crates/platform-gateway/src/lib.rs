@@ -11,8 +11,10 @@
 //!   and audit records (BE-06, BE-13), incl. the SDK auth bridge
 //!   [`middleware::sdk_auth::JwtSdkAuthProvider`].
 //!
-//! External MCP federation (BE-16) adds another [`router::ToolBackend`] and is still
-//! to come.
+//! External MCP federation (BE-16, `docs/interfaces.md` §18.3) is the second
+//! [`router::ToolBackend`]: `platform-server` attaches a
+//! [`federation::FederationBackend`] next to the data-source backend, so
+//! registered external targets appear in `tools/list` under a `<target>_` prefix.
 
 pub mod datasource_backend;
 pub mod error;
@@ -24,7 +26,10 @@ pub mod transport;
 
 pub use datasource_backend::DatasourceToolBackend;
 pub use error::GatewayError;
-pub use federation::FederationBackend;
+pub use federation::{
+    valid_target_name, FederationBackend, RefreshOutcome, CONNECT_TIMEOUT, REFRESH_INTERVAL,
+    REFRESH_METRIC,
+};
 pub use handler::GatewayServerHandler;
 pub use middleware::{
     status, ApiKeyAuth, ApiKeyPrincipal, ApiKeyProvider, ApiKeyVerifier, AuditRecord, AuditSink,
