@@ -222,6 +222,17 @@ async fn send_json(
     (status, envelope)
 }
 
+/// PUT `body` as JSON, optionally authenticated, and return the status plus the
+/// decoded `{ code, data, message }` envelope. Mirrors [`post_json`].
+pub async fn put_json(
+    app: &Router,
+    path: &str,
+    bearer: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    send_json_with_body(app, Method::PUT, path, bearer, body).await
+}
+
 /// POST `body` as JSON, optionally authenticated, and return the status plus the
 /// decoded `{ code, data, message }` envelope.
 pub async fn post_json(
@@ -230,8 +241,19 @@ pub async fn post_json(
     bearer: Option<&str>,
     body: Value,
 ) -> (StatusCode, Value) {
+    send_json_with_body(app, Method::POST, path, bearer, body).await
+}
+
+/// Shared builder for the body-carrying helpers (`POST` / `PUT`).
+async fn send_json_with_body(
+    app: &Router,
+    method: Method,
+    path: &str,
+    bearer: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
     let mut builder = Request::builder()
-        .method("POST")
+        .method(method)
         .uri(path)
         .header("content-type", "application/json");
     if let Some(token) = bearer {
