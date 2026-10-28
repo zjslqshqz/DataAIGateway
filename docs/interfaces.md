@@ -1292,7 +1292,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 1. **解析**：用 `sqlparser` 整串解析并拆成 N 条语句，逐条在**同一连接**顺序执行（**不启用**数据库原生多语句协议）。空串 / 仅空白 / 解析失败 ⇒ 400（`SqlRejected`）。
 2. **分类** `kind ∈ {dml, ddl, tcl, call, other}`：DML = `INSERT/UPDATE/DELETE/MERGE/TRUNCATE`；DDL = `CREATE/ALTER/DROP/RENAME/COMMENT`；TCL = `BEGIN/COMMIT/ROLLBACK/SAVEPOINT`；CALL = `CALL/DO/EXECUTE`；其余归 `other`（`SET`、`ANALYZE`、`VACUUM` 等）。
-3. **失败语义**：某条失败即停止后续语句；已执行语句在自动提交下**不会**回滚，返回 `committed = "partial"`（全部成功 `"all"`，第一条即失败 `"none"`）。调用方必须按 `statements[*].error` 判定，不得只看 HTTP 状态。
+3. **失败语义**：某条失败即停止后续语句；已执行语句在自动提交下**不会**回滚，返回 `committed = "partial"`（全部成功 `"all"`，第一条即失败 `"none"`）。调用方必须按 `statements[*].error` 判定，不得只看 HTTP 状态。**事务内**语义不同：失败即自动 `ROLLBACK`（§20.5.4 #3）。
 4. **schema 允许列表**沿用 §8.3：语句中所有限定名的 schema 必须 ∈ `allowed_schemas`，否则 `SqlRejected`（整串拒绝，不执行任何一条）。
 5. **主机能力 denylist（不可配置、恒拒，整串拒绝）**：`COPY ... FROM/TO PROGRAM`、`pg_read_file`/`pg_read_binary_file`/`pg_write_file`/`pg_ls_dir`、`lo_import`/`lo_export`、`LOAD_FILE`、`LOAD DATA [LOCAL] INFILE`、`INTO OUTFILE`/`INTO DUMPFILE`、SQLite `ATTACH`/`DETACH`、`VACUUM INTO`。理由：这些是主机文件系统 / 进程能力，不是数据库数据面能力，放开等同 RCE 面。错误码 `SqlRejected`，消息点名命中的规则。
 6. **上限**：`timeout_secs`（调用级，沿用 §10）、`max_bytes`（回传结果，沿用 §19.1 口径）；`max_rows` 不适用（写不返回全表）；`qps` 按调用计；`daily_quota` 按**调用**计一次（不按语句数）。
@@ -1322,12 +1322,78 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 `additional_result_sets`（2026-10-28 追加，**加法变更**，见 §20.10）：一条语句产生多个结果集时（当前只有 MySQL 的 `CALL`），`columns` / `rows` 只承载**第一个**结果集，其余仅计数。PG / SQLite 恒为 `0`（PG 的 `CALL` 不返回结果集，`DML … RETURNING` 只有一组）。旧客户端忽略该字段即与 P1 行为一致。
 
-### 20.5 事务（P2，独立 PR，本契约一并冻结形状）
+事务相关调用另在**顶层**追加可选的 `transaction` 对象（2026-10-28 追加，形状见 §20.5.2）；自动提交调用不出现该字段，与 P1 字节级一致。
 
-1. 依赖 MCP 会话（`Mcp-Session-Id`）+ `(tenant, user, datasource)` 三维键**钉住一条连接**：`BEGIN` 开启并钉住，`COMMIT` / `ROLLBACK` 结束并归还。
-2. 空闲 **60s** 或单事务 **10min** 上限，超时自动 `ROLLBACK` 并关闭；进程重启即丢弃（不持久、不跨副本）。
-3. 多副本需会话粘性；不满足时该能力整体不可用，**禁止**跨副本共享事务状态。
-4. **P1 明确拒绝** `BEGIN/COMMIT/ROLLBACK/SAVEPOINT`：返回 400 `TransactionControlUnsupported`，消息写明「事务需 P2」。宁可拒绝也不给假事务。
+### 20.5 事务（P2b，独立 PR；2026-10-28 订正后冻结）
+
+> **订正（2026-10-28）**：本节初稿写「依赖 MCP 会话（`Mcp-Session-Id`）+ `(tenant, user, datasource)` 三维键钉住一条连接」。该前提在本仓库**不成立**：采用的 `2026-07-28` 规范已**移除协议级会话与 `Mcp-Session-Id`**（§6.1，`docs/f1-protocol-options.md`），`rust-mcp-sdk` 2.0 无此能力，网关侧 `RequestContext` 也不提供会话标识（代码内 `Mcp-Session-Id` 零命中）。若退化为三维键，**同一用户的两个并发会话会串进同一条事务**——这是数据正确性事故，不接受。故改为**平台签发显式句柄**，对协议零依赖。
+
+#### 20.5.1 句柄与开关
+
+1. 事务由**平台签发的 `transaction_id`** 标识：`tx_` + 26 位小写字母数字，服务端随机生成，**不含**租户 / 数据源 / 时间信息，不可推断，也不承载权限（每次调用重新判定）。
+2. 新增**部署级开关** `mcp.session_transactions_enabled`（`config/default.yaml` + `McpConfig`，缺省 `false`）。它**不改变 `tools/list` 可见性**（四重门仍按 §20.1 判定），只决定 TCL 语句是否放行：
+   - `false` ⇒ 与 P1 完全一致：`BEGIN/COMMIT/ROLLBACK/SAVEPOINT` 一律 400 `TransactionControlUnsupported`；
+   - `true` ⇒ 按下文语义执行。
+3. 事务**只作用于写池**（§20.2 #3）。只读池是另一条连接，看不到未提交的改动——这是设计意图，不是缺陷。
+4. 本组配置**启动时读取**（非热更新）；改开关或超时需要重启。
+
+#### 20.5.2 输入与输出形状（加法）
+
+1. 入参新增**可选** `transaction_id: string`（`schema_for("execute_statement")` 增该字段；`required` 仍只有 `sql`；`additionalProperties: false` 不变）。
+2. 出参新增**可选**顶层 `transaction` 对象，**仅在涉及事务的调用中出现**（自动提交调用不出现该键，与 P1 字节级一致）：
+
+```json
+{
+  "committed": "pending",
+  "transaction": {
+    "id": "tx_ab12cd34ef56gh78ij90kl12mn",
+    "state": "open",
+    "idle_expires_in_secs": 60,
+    "lifetime_expires_in_secs": 600
+  },
+  "statements": []
+}
+```
+
+（`statements` 数组的形状与 §20.4 #8 完全一致，示例中略。）
+
+`state ∈ { open, committed, rolled_back, aborted }`；两个 `*_expires_in_secs` 是**剩余**秒数（取整），**仅 `state = open` 时出现**。
+
+3. `committed` **新增取值 `pending`**：事务内调用（`BEGIN`、携带 id 的普通语句、`SAVEPOINT`）恒为 `pending`——语句成功但尚未持久化。只有 `COMMIT` 所在调用按提交结果回 `all` / `none`；`ROLLBACK` 所在调用回 `none`。
+
+#### 20.5.3 生命周期
+
+1. **开启**：`sql` 为**单条** `BEGIN` / `START TRANSACTION`，且未携带 `transaction_id` ⇒ 从写池取出**一条连接**并钉住，返回 `transaction.id`、`state = open`。
+2. **延续**：后续调用携带 `transaction_id` ⇒ 在**同一条连接**上执行，不重新取连接、不自动提交。`COMMIT` / `ROLLBACK` / `SAVEPOINT` 系列同样作为 `sql` 发送并携带同一 id。
+3. **结束**：`COMMIT` ⇒ 提交并归还连接（`state = committed`）；`ROLLBACK` ⇒ 回滚并归还（`state = rolled_back`）。两者之后该 id **立即作废**，再用 ⇒ 404 `TransactionNotFound`。
+4. **空闲超时**：距该事务**上一次调用的结束**超过 `mcp.transaction_idle_timeout_secs`（缺省 **60**）⇒ 自动 `ROLLBACK` 并归还连接，id 作废。
+5. **总时长上限**：自 `BEGIN` 起超过 `mcp.transaction_max_lifetime_secs`（缺省 **600**）⇒ 同上，**无论是否活跃**。
+6. **重启即丢弃**：事务状态**只存进程内存**，不持久化、不跨副本。重启时**不**对打开的事务补 `COMMIT`——连接断开由数据库自身回滚。
+7. **多副本**：`transaction_id` 绑定签发它的副本。无会话粘性时，携带 id 的调用落到别的副本 ⇒ 404 `TransactionNotFound`。**这类部署必须保持开关为 `false`**；本契约不提供跨副本共享事务状态，也不做重试或「迁移事务」。
+8. **并发上限**：单数据源同时打开的事务数 ≤ `max(1, min(写池 max_connections - 1, mcp.max_open_transactions_per_datasource))`（配置缺省 **4**）。超限 ⇒ 409 `TransactionLimitReached`，**不排队**等 `acquire_timeout`（否则表现为 5s 后一次莫名超时，且掩盖资源问题）。
+9. **过期判定必须两路**：①后台清理循环固定 **30s** tick（§14.1 #16）；②每次携带 id 的调用**先做惰性判定**。只靠后台 tick 会把最长 30s 的过期窗口当成有效事务。
+
+#### 20.5.4 失败与安全语义
+
+1. **TCL 只允许单语句调用**：一个 `sql` 串里含 TCL 且语句数 > 1（如 `BEGIN; INSERT …; COMMIT`）⇒ 400 `TransactionRejected`，**一条都不执行**。理由：部分成功会留下「事务是否已开启」不可判定的状态。
+2. **句柄错误一律 404 `TransactionNotFound`**：未知 / 已结束 / 已过期 / 属其它租户或用户，**四种情况同码同文案**（不区分，避免句柄探测，口径同 §18.1）。
+3. **事务内任一语句失败或超时** ⇒ 平台**自动 `ROLLBACK`**、归还连接、id 作废；本次调用返回 `committed: "none"` + `transaction.state = "aborted"`。理由：失败后连接状态已不可信，留着让调用方「稍后再 COMMIT」只会掩盖半失败。
+4. `SAVEPOINT` / `RELEASE SAVEPOINT` / `ROLLBACK TO SAVEPOINT` 只能在已打开的事务内使用；无 id / id 无效 ⇒ 400 `TransactionRejected`。
+5. **不支持嵌套 / 重入**：在同一 `transaction_id` 上再发 `BEGIN` ⇒ 400 `TransactionRejected`（各数据库的 `BEGIN` 语义不一致：PG 只告警、MySQL 隐式提交，不能靠方言兜底）。
+6. **四重门与租户硬边界在每一次携带 id 的调用上重新判定**：策略被关 / 权限回收 / 开关关闭 ⇒ 404，**并同时回滚该事务**（不允许留下无人能结束的悬挂事务）。
+7. denylist / schema 白名单 / 语句上限口径不变，逐条照旧生效。语句被**拒绝**（400 / 403）时未执行任何语句，事务保持 `open`，id 仍可用。
+8. 事务期间连接断开 / 写池不可用 ⇒ 该 id 作废（后续 404），本次调用按数据库错误返回；**不重连、不重放**（重放可能重复写入）。
+
+#### 20.5.5 配置项（`McpConfig` + `config/default.yaml`）
+
+| 键 | 缺省 | 约束 |
+|---|---:|---|
+| `mcp.session_transactions_enabled` | `false` | 关闭时 TCL 恒 400（P1 行为） |
+| `mcp.transaction_idle_timeout_secs` | `60` | `> 0` 且 `≤ lifetime` |
+| `mcp.transaction_max_lifetime_secs` | `600` | `> 0` |
+| `mcp.max_open_transactions_per_datasource` | `4` | `≥ 1`；实际生效值再被写池容量夹紧（#8） |
+
+违反约束 ⇒ 启动时 `Config` 错误（fail-fast），不静默夹紧。
 
 ### 20.6 审计与指标
 
@@ -1335,6 +1401,8 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 2. `rows_affected` 写入 `arguments.rows_affected`，**不改 `audit_logs` 列结构**（D2 的 `error_reason` 仍按 §19.4 落地）。
 3. 被 denylist / schema / 权限 / 开关拒绝的调用同样落审计（`rejected`），便于事后追责。
 4. 指标：`platform_privileged_statements_total{db_type,kind,outcome}`，`outcome ∈ {ok,error,denied}`（§6 前缀 `platform_`）。
+5. **事务调用沿用逐语句审计**：`BEGIN` / `COMMIT` / `ROLLBACK` / `SAVEPOINT` 各落一条（`kind = tcl`），并在 `arguments.transaction_id` 记录句柄（**不改 `audit_logs` 列结构**）。事务被自动回滚（超时 / 失败）时，回滚本身**不单独**记审计，失败语句那条已带 `status = error`。
+6. 新增指标 `platform_privileged_transactions_total{db_type,outcome}`，`outcome ∈ {began, committed, rolled_back, aborted, expired, rejected}`（`aborted` = 语句失败自动回滚，`expired` = 空闲/总时长超时回收，`rejected` = 超并发上限或未开启开关）。
 
 ### 20.7 管理面与前端
 
@@ -1342,6 +1410,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 2. 策略端点 `GET/PUT /api/v1/mcp/tools/{name}/policy` 支持 `execute_statement`（`resolve_qualified` 形状不变，§18.3）。
 3. 前端：数据源表单新增「允许写操作（危险）」开关（默认关、开启需二次确认、i18n `zh-CN` / `en-US`）；`/mcp-tools` 对写工具加危险标记与 `kind` 提示；审计页无需改动（D2 负责可读性）。
 4. e2e 至少两条：默认关 ⇒ 工具不可见；开启（含全局开关与策略）⇒ 可调用且审计可见。
+5. **事务不新增管理面 / 前端**：无 UI，无 DTO 变更，开关只在 YAML / `McpConfig`。唯一的对外可见变化是写工具 description——开关打开时追加一行事务用法（单条 `BEGIN` 开启并返回 `transaction_id`；后续调用携带该 id；`COMMIT` / `ROLLBACK` 携带同一 id 结束），开关关闭时不追加，与 P1 文案**逐字节一致**。
 
 ### 20.8 兼容性
 
@@ -1350,6 +1419,9 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - 破坏性：`Permission::ALL` 由 6 变 7（穷举测试需同步）；新增列有默认值，无需回填。
 - 回滚：置 `mcp.privileged_write_enabled=false` 即整体关闭，无需回滚迁移。
 - 与 §19 的关系：B2 的 `QueryLimits` 只服务只读路径；写路径复用同一 `max_bytes` 口径，不复用只读守卫。
+- **P2b 订正（2026-10-28，加法）**：① 入参新增可选 `transaction_id`，出参新增可选顶层 `transaction`；② `committed` 新增取值 `pending`——**只在开关打开且确实使用事务时出现**，P1 行为下旧客户端永远看不到，故不构成行为变更；③ 新增 4 个配置键（§20.5.5）与 1 个指标 `platform_privileged_transactions_total`；④ 写工具 description 在开关打开时追加事务用法（关闭时与 P1 逐字节一致）；⑤ **协议侧零依赖**：不要求客户端支持任何会话头，握手仍为 `server/discover`。
+- **偏离原设计的说明**：初稿的事务依赖 `Mcp-Session-Id`，与 §6.1 采用的 `2026-07-28`（无状态、无协议级会话）冲突，无法实现；改显式句柄后，原「多副本需会话粘性」的要求降级为「多副本必须保持开关关闭」，失效模式从**静默串事务**变成**显式 404**。
+- 回滚（P2b）：置 `mcp.session_transactions_enabled=false` 并重启即回到 P1；已打开的事务随进程重启丢弃，无需回滚迁移、无库表变更。
 
 ### 20.9 反向用例（去掉改动就变红）
 
@@ -1359,9 +1431,15 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - 去掉「未配置策略 = disabled」⇒ `privileged_tool_needs_explicit_policy`
 - 去掉 denylist ⇒ `copy_program_is_rejected`
 - 真 PG16：`write_pool_executes_insert_and_read_pool_still_denies`（同一数据源，写池可写、只读池仍拒写）
+- 去掉事务开关判定（恒放行 TCL）⇒ `tcl_rejected_when_transactions_disabled`
+- 去掉单语句 TCL 限制 ⇒ `batch_with_tcl_is_rejected`
+- 去掉句柄的租户 / 用户校验 ⇒ `transaction_handle_is_not_portable_across_tenants`
+- 去掉空闲超时回收 ⇒ `idle_transaction_is_rolled_back`（真 PG16：`BEGIN` + `INSERT` 后等过 TTL，行**不落库**）
+- 去掉「失败即回滚」⇒ `failed_statement_aborts_the_transaction`（后续 `COMMIT` 回 404，且先行语句未落库）
+- 去掉「结束即归还连接」⇒ `commit_releases_the_connection`（做「事务上限 + 1」轮 `BEGIN`/`COMMIT` 仍全部成功，池不枯竭）
 
 ### 20.10 分期
 
 - **P1（本契约首个实现 PR）**：四重门 + 读写池 + 多语句自动提交（DML/DDL/CALL/other）+ denylist + 逐语句审计 + 指标 + 管理面/前端开关。TCL 恒 400。
 - **P2a（2026-10-28 交付）**：存储过程多结果集——只回第一个结果集到 `columns` / `rows`，其余记在 `statements[*].additional_result_sets` 计数。实际能产生多结果集的只有 MySQL `CALL`（PG 的 `CALL` 不返回结果集），PG / SQLite 恒 `0`。
-- **P2b（待做，独立 PR）**：会话级事务（20.5）。
+- **P2b（待做，独立 PR）**：显式事务句柄（§20.5，2026-10-28 订正：不依赖 `Mcp-Session-Id`，改为平台签发 `transaction_id`）。**非目标**（不在本 PR 范围）：单次调用内跑完 `BEGIN…COMMIT`、跨副本分享事务状态、显式隔离级别控制、连接池级事务复用。

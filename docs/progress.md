@@ -429,6 +429,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：把 `additional_result_sets` 恒置 0（等价于 P1 行为）⇒ MySQL 用例 FAILED（`left: 0, right: 1`），恢复后转绿。
     - **未覆盖**：`additional_result_sets` 只计数不回传内容（契约规定）；PG 无多结果集路径，未造 refcursor 用例；P2b 会话级事务仍未做。
 
+23. **M12 P2b 契约订正并冻结（2026-10-28，仅文档，未动码）**：原 §20.5 写「依赖 MCP 会话（`Mcp-Session-Id`）」，与 §6.1 采用的 `2026-07-28`（**无状态**，移除协议级会话）直接冲突——代码内 `Mcp-Session-Id` 零命中，SDK 2.0 无此能力，网关 `RequestContext` 也不带会话标识。按 §14.1 #4/#8 先改契约再动码，方案改为**平台签发显式句柄**，对协议零依赖。
+    - **为什么不能退化成三维键**：`(tenant, user, datasource)` 会让同一用户的两个并发会话共用一条事务，属数据正确性事故；显式句柄让失效模式变成**显式 404**而不是静默串事务。
+    - **契约改动**（`interfaces.md`）：§20.5 重写为 5 个子节（句柄与开关 / 输入输出形状 / 生命周期 / 失败与安全语义 / 配置项）；§20.4 #3、#8 补事务指针与顶层 `transaction` 字段；§20.6 补事务审计口径 + 指标 `platform_privileged_transactions_total`；§20.7 补「无管理面/前端改动、仅 description 追加用法」；§20.8 补兼容性与偏离说明；§20.9 新增 6 条反向用例；§20.10 更新 P2b 范围与非目标。
+    - **关键决策**：① 开启方式 = **单条 `BEGIN` 调用**返回 `transaction_id`，后续调用携带该字段（不改 `tools/list`、不新增工具）；② 新增部署级开关 `mcp.session_transactions_enabled`（缺省 `false`），**不参与四重门**、只决定 TCL 是否放行；③ 事务内失败/超时**自动 ROLLBACK 并作废句柄**；④ 空闲 60s / 总时长 10min，后台 30s tick + 访问时惰性判定；⑤ 单数据源并发事务上限 `min(写池容量-1, 4)`，超限 409 不排队；⑥ `committed` 新增取值 `pending`。
+    - **兼容性**：开关缺省关闭 ⇒ 升级后与 P2a 行为逐字节一致（TCL 仍 400）；新增字段全部为加法，且只在开关打开时出现；无迁移、无库表变更。
+    - **验证（文档 PR）**：`git diff --check` 无空白错误；新增小节标题齐全（`§20.5.1`–`§20.5.5`）；引用路径 `docs/f1-protocol-options.md` 存在；`grep` 确认 `interfaces.md` 内 `§20.5.x` 交叉引用全部命中。docs-only PR 按 §10.4 只跑 `docs-ci`。
+    - **未做（下一 PR）**：代码实现（`platform-datasource` 事务句柄 / `platform-mcp-server` 事务管理器 + `sql_guard` TCL 放行 / 配置与装配 / 真 PG16 用例）。
+
 ---
 
 ## 8. 配置与环境变量
