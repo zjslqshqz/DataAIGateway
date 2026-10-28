@@ -123,6 +123,14 @@ impl Role {
     pub fn can_manage_settings(&self) -> bool {
         matches!(self, Role::Admin)
     }
+    /// Manage users (§21.1): admin-only fallback, like settings.
+    pub fn can_manage_users(&self) -> bool {
+        matches!(self, Role::Admin)
+    }
+    /// Edit role grants (§21.1): admin-only fallback, like settings.
+    pub fn can_manage_roles(&self) -> bool {
+        matches!(self, Role::Admin)
+    }
     /// Execute privileged write statements (§20). Admin only: this is the one
     /// capability that escapes the platform's read-only guarantee, so it can
     /// never come from a role — only an explicit `operation` grant extends it.

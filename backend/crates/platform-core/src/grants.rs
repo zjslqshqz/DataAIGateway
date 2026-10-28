@@ -31,6 +31,10 @@ pub enum Permission {
     AuditRead,
     /// Manage platform settings.
     SettingsManage,
+    /// Manage users (create / list / change role / delete, §21.1).
+    UserManage,
+    /// Edit role grants (§21.1).
+    RoleManage,
     /// Manage tenants (platform-scoped, §5.4 / §11.1).
     TenantManage,
     /// Execute privileged write statements on a data source (§20).
@@ -39,12 +43,14 @@ pub enum Permission {
 
 impl Permission {
     /// Every permission, for exhaustive checks and tests.
-    pub const ALL: [Permission; 7] = [
+    pub const ALL: [Permission; 9] = [
         Permission::DatasourceRead,
         Permission::DatasourceWrite,
         Permission::ToolCall,
         Permission::AuditRead,
         Permission::SettingsManage,
+        Permission::UserManage,
+        Permission::RoleManage,
         Permission::TenantManage,
         Permission::DbWrite,
     ];
@@ -57,6 +63,8 @@ impl Permission {
             Permission::ToolCall => "tool:call",
             Permission::AuditRead => "audit:read",
             Permission::SettingsManage => "settings:manage",
+            Permission::UserManage => "user:manage",
+            Permission::RoleManage => "role:manage",
             Permission::TenantManage => "tenant:manage",
             Permission::DbWrite => "db:write",
         }
@@ -70,6 +78,8 @@ impl Permission {
             Permission::ToolCall => role.can_call_tools(),
             Permission::AuditRead => role.can_view_audit(),
             Permission::SettingsManage => role.can_manage_settings(),
+            Permission::UserManage => role.can_manage_users(),
+            Permission::RoleManage => role.can_manage_roles(),
             Permission::TenantManage => role.can_manage_tenants(),
             Permission::DbWrite => role.can_execute_write(),
         }
