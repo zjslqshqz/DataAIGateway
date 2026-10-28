@@ -372,6 +372,40 @@ impl DatabaseTools {
 
 六个 base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
 
+### 8.3 `allowed_schemas` 生效语义（M11 B1，2026-10-28 冻结）
+
+> 本节**修订** §8.2 的 `guard_sql` 签名（新增 `allowed_schemas` 入参），并补齐 §15.1 预检的一致性；其余条款不变。
+> 只冻结既有字段 `allowed_schemas` 的语义，**不新增字段 / 错误码**。
+
+```rust
+/// 只读 SQL 守卫：单语句 + AST 白名单（仅 Query/Explain/Show）+ 关系级 schema 检查。
+pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Result<(), PlatformError>;
+```
+
+**语义**
+
+1. **空列表 = 不限 schema**（与 `guarded_schema` 既有语义一致），但**系统 schema 默认拒**：
+   PG `pg_catalog` / `information_schema` / `pg_toast`；MySQL `mysql` / `information_schema` / `performance_schema` / `sys`；
+   SQLite 无系统 schema。显式写入 `allowed_schemas` 才放行。
+2. **非空列表**：AST 中每个**限定名**的 schema 必须逐字匹配列表，否则 `SqlRejected`。
+   限定名按 `schema.table` 释义；MySQL 三段 `db.schema.table` 取**倒数第二段**。
+   带引号的标识符按去引号后的值比较（`"public"."t"` 等价 `public.t`）。
+3. **未限定名**（`FROM users`）跟随连接的 `search_path` / 当前库，服务端**不做静态解析**——
+   `SET` 不是只读语句，调用方无法在单次调用中改写 `search_path`。
+4. 检查**递归覆盖** CTE、子查询、JOIN 以及 `EXPLAIN` 内的关系（同一访问器，无旁路）。
+5. `list_schemas` / `search_schema` 只返回白名单内的 schema（空列表 = 全部非系统 schema，与现状一致）；
+   `list_tables` / `describe_table` / `sample_data` 的 `schema` 参数沿用 §8.1 `guarded_schema`，
+   **三个方言一致**（SQLite 默认 `main`，此前未生效）。
+6. **预检一致**：`POST /api/v1/mcp/sql/precheck`（§15.1）用同一份 `guard_sql` 与该数据源的
+   `allowed_schemas`，预检放行的语句不会在 `execute_query` 因 schema 被拒。
+7. 错误码不变，仍为 `SqlRejected`，新增 reason 文本 `schema \`<name>\` is not allowed`。
+
+**兼容性**：未配置 `allowed_schemas`（默认空）的存量数据源，唯一可见变化是 `execute_query` 不能再直接读系统 schema；
+确有需要时把该 schema 加入白名单即可。SQLite 数据源若配置了 `allowed_schemas`，其可取值是 `main` / `temp` 等附库名，
+填 `public` 会被拒（此前被静默忽略）。
+
+**本期不覆盖（记入 `progress.md` §7）**：MySQL `SHOW … FROM <schema>` 的 scope 名在 AST 里不是 relation，本批不检查。
+
 ---
 
 # 冻结接口约定 v2 增补（优化批次）
