@@ -10,13 +10,15 @@ use std::str::FromStr;
 use axum::extract::{Extension, Path, State};
 use axum::Json;
 use platform_core::{Permission, PlatformError, Role, TenantContext};
+use platform_storage::NewAdminChange;
 
 use crate::dto::{GrantDto, RoleGrantsDto, RoleGrantsRequest};
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
 
 /// Reload the shared grant snapshot from storage.
-async fn refresh_grants(state: &AdminState) -> Result<(), ApiError> {
+pub(crate) async fn refresh_grants(state: &AdminState) -> Result<(), ApiError> {
     let table = state.role_grants.load_table().await?;
     state.grants.replace(table);
     Ok(())
@@ -99,6 +101,8 @@ pub async fn put_grants(
         }
     }
 
+    let before = grants_of(&state, &ctx.tenant_id, role).await?;
+
     let grants = req
         .grants
         .iter()
@@ -110,6 +114,17 @@ pub async fn put_grants(
         .replace_for_role(&ctx.tenant_id, role, &grants)
         .await?;
     refresh_grants(&state).await?;
+
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "role_grants.replace")
+            .with_actor(ctx.user_id.clone())
+            .with_target(role.as_str())
+            .with_before(serde_json::to_value(&before).unwrap_or_else(|_| serde_json::json!([])))
+            .with_after(serde_json::to_value(&req.grants).unwrap_or_else(|_| serde_json::json!([])))
+            .reversible(true),
+    )
+    .await;
 
     Ok(Json(ApiResponse::ok(RoleGrantsDto {
         role: role.as_str().to_string(),

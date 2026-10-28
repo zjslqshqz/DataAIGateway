@@ -16,6 +16,7 @@
 //! Lookups return `Option` (`None` = not found) so callers can map to a 404;
 //! mutations that target a row return `bool` (`false` = no row matched).
 
+pub mod admin_change;
 pub mod api_key;
 pub mod archive;
 pub mod audit;
@@ -35,6 +36,7 @@ pub mod user;
 use platform_core::PlatformError;
 use sqlx::PgPool;
 
+pub use admin_change::{AdminChange, AdminChangeQuery, AdminChangeRepo, NewAdminChange};
 pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
 pub use archive::{ArchiveWriter, CSV_HEADER};
 pub use audit::{AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
@@ -58,7 +60,7 @@ pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantRepo, TenantSort}
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo, UserSort};
 
-/// Embedded migrations (`migrations/001..011`). Run once at startup (BE-17) or
+/// Embedded migrations (`migrations/001..012`). Run once at startup (BE-17) or
 /// from tests: `platform_storage::migrator().run(&pool).await?`.
 pub fn migrator() -> sqlx::migrate::Migrator {
     sqlx::migrate!("./migrations")
@@ -108,6 +110,11 @@ impl Storage {
 
     pub fn api_keys(&self) -> ApiKeyRepo {
         ApiKeyRepo::new(self.pool.clone())
+    }
+
+    /// Append-only admin change log (A1, `interfaces.md §22`).
+    pub fn admin_changes(&self) -> AdminChangeRepo {
+        AdminChangeRepo::new(self.pool.clone())
     }
 
     pub fn settings(&self) -> SettingsRepo {

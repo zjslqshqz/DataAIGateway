@@ -155,6 +155,7 @@ pub fn build_state(pool: PgPool, grants: GrantStore) -> Harness {
         ToolPolicyRepo::new(pool.clone()),
         PolicyStore::new(),
         RoleGrantRepo::new(pool.clone()),
+        platform_storage::AdminChangeRepo::new(pool.clone()),
         grants,
         TEST_TENANT,
         false,
