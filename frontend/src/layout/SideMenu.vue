@@ -22,6 +22,7 @@ import {
   FileTextOutlined,
   FolderOpenOutlined,
   GlobalOutlined,
+  KeyOutlined,
   MessageOutlined,
   SafetyOutlined,
   SettingOutlined,
@@ -46,6 +47,7 @@ const ICONS: Record<string, Component> = {
   UserOutlined,
   ClusterOutlined,
   GlobalOutlined,
+  KeyOutlined,
 }
 
 interface MenuItem {

@@ -70,6 +70,7 @@ declare module 'vue' {
     ATimelineItem: typeof import('ant-design-vue/es')['TimelineItem']
     ATooltip: typeof import('ant-design-vue/es')['Tooltip']
     ATree: typeof import('ant-design-vue/es')['Tree']
+    ATypographyParagraph: typeof import('ant-design-vue/es')['TypographyParagraph']
     ErrorBoundary: typeof import('./components/ErrorBoundary.vue')['default']
     FormDrawer: typeof import('./components/FormDrawer.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

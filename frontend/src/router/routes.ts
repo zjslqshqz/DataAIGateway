@@ -86,6 +86,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.roles', icon: 'TeamOutlined', roles: ['admin'] },
       },
       {
+        path: 'api-keys',
+        name: 'api-keys',
+        component: () => import('@/views/api-keys/index.vue'),
+        meta: { title: 'menu.apiKeys', icon: 'KeyOutlined', roles: ['admin'] },
+      },
+      {
         path: 'users',
         name: 'users',
         component: () => import('@/views/users/index.vue'),
