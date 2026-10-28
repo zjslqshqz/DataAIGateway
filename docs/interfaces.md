@@ -932,9 +932,9 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ---
 
-## 18. M10 契约（2026-10-28 冻结，P0-1 / P0-2）
+## 18. M10 契约（2026-10-28 冻结，P0-1 / P0-2 / P0-3）
 
-> 来源 `docs/dev-plan-v4.md §2.1 / §2.2`。**先冻结契约再动代码**（v4 §7.3）。本节只写「外部可见语义 + 跨 crate 边界」，实现细节留给各自 crate。
+> 来源 `docs/dev-plan-v4.md §2.1 / §2.2 / §2.3`。**先冻结契约再动代码**（v4 §7.3）。本节只写「外部可见语义 + 跨 crate 边界」，实现细节留给各自 crate。
 
 ### 18.1 租户硬边界（P0-1）
 
@@ -1019,4 +1019,113 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - 明文不出现在库、日志、后续 GET 响应中；
 - 权限矩阵：`viewer` 调 `POST /api-keys` → 403；
 - 反向用例：去掉 role 上限校验后「operator 签发 admin key」用例必须变红。
+
+
+### 18.3 外部 MCP 联邦接线（P0-3，2026-10-28 冻结）
+
+> 来源 `docs/dev-plan-v4.md §2.3`。**现状（2026-10-28 核实）**：`FederationBackend` 全仓只在两处被实例化——`backend/crates/platform-gateway/src/federation.rs:251`（单测）与 `backend/crates/platform-gateway/tests/federation.rs:93`；`backend/crates/platform-server/src/main.rs:210` 只把数据源 backend 装进 `McpRouter`。因此 `/api/v1/mcp/external` 登记的目标**永远不会**出现在 `tools/list`，`auth_ref` 落库后无人消费——联邦整体是死代码。本节冻结接线后的对外语义；实现细节留在各自 crate。
+
+**冻结范围**：工具命名、目标名唯一性、数据面隔离、刷新时机、失败降级、`auth_ref` 出站鉴权、预算、错误码、装配边界。
+**不含**：stdio 传输（本期显式 400）、跨源联邦 JOIN、前端 `/mcp-external` 页面（已存在，见 `docs/progress.md §7` #2）。
+
+**工具命名（冻结）**
+
+- 远端工具以 **`<target>_<tool>`** 暴露；`<target>` = `external_mcp_targets.name`（**不是** `id`），`<tool>` = 远端原始工具名，**原样透传、不改写、不二次校验**。
+- 实现沿用 `qualify_tool_name`（`platform-gateway/src/router.rs:85`）与 `resolve_tool_name`（同文件 `:94`：最长前缀 + `_` 边界匹配）。
+- 数据源工具同样是 `<datasource_id>_<tool>`，因此 target 名与 `datasources.id` **共处一个命名空间**。`name` 的唯一性是**路由正确性**前提，不是命名美观问题：`McpRouter::targets()` 是各 backend `targets()` 的并集（`router.rs:232`），`dispatch` 只按 target 字符串找到**第一个**匹配的 backend（`router.rs:333`）——两个租户各有一个同名 target 时，字符串层面无法区分租户，必然串租户路由。
+
+**目标名约束（冻结）**
+
+- 正则 **`^[a-z0-9][a-z0-9_-]{0,63}$`**（长度 1–64，首字符必须是小写字母或数字，其后允许小写字母、数字、`_`、`-`）。不满足 → **400**。
+- **全平台唯一（非按租户唯一）**：数据库层面 `UNIQUE (name)`。
+- **不得与任何租户的任何 `datasources.id` 重名**；冲突 → **409**。
+- **需新增迁移（实现方必做）**：现有 `backend/crates/platform-storage/migrations/004_external_mcp.sql` 只建了 `CREATE INDEX idx_external_targets_tenant ON external_mcp_targets(tenant_id)`，**没有 `name` 唯一约束**。必须新增迁移（当前最大编号为 `008_daily_quota.sql`，即 `009_*.sql`）添加 `CREATE UNIQUE INDEX … ON external_mcp_targets(name)`。应用层预检只需用于给出友好的 409 文案，**不得替代**索引：并发创建（同租户内或跨租户）只能由数据库保证，否则会出现两条同名目标、进而串租户。
+- 存量数据：迁移若发现重名必须**失败并保留数据**（迁移前 `SELECT name … GROUP BY name HAVING count(*) > 1` 主动抛错），**禁止**自动改名或删除；由运维人工处理后再迁移。
+- 数据源侧**不新增**约束（越界）：若某租户后来创建了 id 等于既有 target 名的数据源，由刷新时把该 target 判为 `invalid` 并跳过（见下「失败降级」），不阻断数据源创建。
+
+**数据面隔离（冻结，与 §18.1 同口径）**
+
+- `tools/list`：**只**返回 `tenant_id == ctx.tenant_id` 的已缓存目标的工具；**`admin` 亦不例外**。
+- `tools/call` 跨租户 → **404 `ToolNotFound`**（**不是 403**），且**必须在建连之前**返回：不得发出站请求，也不得因远端可达性不同而产生状态码/时延差异（否则成为存在性 + 可达性探针）。现状 `federation.rs` 返回 `GatewayError::Forbidden`（403）与 `|| ctx.role == Role::Admin` 短路**必须删除**。
+- 目标已从缓存移除（降级 / 删除 / 禁用）但仍被调用 → 同样 **404**。
+- 缓存装载：`list_enabled()` 取**全平台**启用目标（`platform-storage/src/external_target.rs:167`，`WHERE enabled`，无租户条件），租户裁剪**只**发生在 `list_tools` / `call` 的请求路径上（装配时调用者租户未知，禁止预过滤）。
+- 管理面 `GET /api/v1/mcp/external` 维持现状：按 `ctx.tenant_id` 过滤（`platform-admin/src/handlers/mcp.rs:70` 的 `list_by_tenant`），`DELETE` 跨租户 → 404（现状已如此）。P0-3 **不**新增跨租户列表能力；若将来要给 admin 一个「全平台目标」视图，属新增契约（且需审计），不在本节。
+
+**刷新时机（冻结）**
+
+1. **启动一次**：DB 初始化与数据源 registry 就绪后调用 `FederationBackend::refresh()`；**失败只 `warn!`**，不阻塞启动、不退出进程（与数据源池 reconcile 的 best-effort 一致）。
+2. **写后同步刷新**：`POST /api/v1/mcp/external` 与 `DELETE /api/v1/mcp/external/{id}` **写入成功并提交后同步 await 一次刷新**，使「新增 / 删除在响应返回时即生效」可被用例断言；刷新失败**不得**把已成功的写入改成 5xx（数据已落库，只 `warn!` + 指标，由 30s 对账兜底）。
+3. **每 30s 对账**：与数据源池 reconcile 同节奏、**固定间隔**（§14.1 #16），每 tick 重新 `list_enabled()` 并重建缓存。
+- **不变量：缓存替换必须原子**。现状 `refresh_from` 是 `cache.clear()` 后逐条 `insert`，中间有可见空窗——30s 对账会让 `tools/list` 周期性丢失全部联邦工具。实现须「先构建完整新快照再整体替换」（`ArcSwap` / 换 `Arc<DashMap>` / 先写临时结构再 swap），**禁止**原地 clear。
+- 刷新之间的 `tools/list` 只读缓存，**不在请求路径上建连远端**（`ToolBackend::list_tools` 必须保持同步）。
+
+**失败降级（冻结）**
+
+- 触发条件（任一）：连接/TLS 失败或超过连接超时、`tools/list` 超时或报错、`auth_ref` 解析失败、`name` 非法或与 `datasources.id` 冲突、`transport = stdio`（本期不支持）。
+- 后果：该目标**从缓存移除**（其工具不出现在 `tools/list`，调用 404）+ `warn!`（含 target 名与错误类别，**不含 secret**）+ `platform_federation_refresh_total{outcome}` 自增；**不影响**其它目标，也**不影响**本地数据源工具（联邦是独立 `ToolBackend`，任一目标失败不得让 `dispatch` 对本地工具返回错误）。
+- 凭据解析失败**不得**降级为「不带鉴权重试」：宁可不暴露，也不把请求打到可能是公开或不匹配的端点。
+- `outcome` 取值（**冻结**，snake_case）：`ok` / `unreachable` / `timeout` / `auth_failed` / `invalid` / `removed`。指标名 `platform_federation_refresh_total`（counter，`platform_` 前缀，与 `platform_datasource_pool_reload_total` 同族）；`outcome` label 必含，允许额外 `target` label。
+- `GET /api/v1/mcp/external` 是**登记表**视图：降级不改变它的返回（管理面仍看到已登记目标），只有 `tools/list` / `tools/call` 受影响。
+
+**`auth_ref` 出站鉴权（冻结）**
+
+- 形状 = `CredentialRef`（`platform-datasource/src/credential.rs:16`）的 JSON：
+  `{"type":"env","var":…}` / `{"type":"vault","path":…,"key":…}` / `{"type":"k8s","namespace":…,"name":…,"key":…}` / `{"type":"inline","value":…}`。
+- `encrypted` 变体**不接受**（其 AAD 是数据源 id，外部目标没有对应的加密写入路径）→ **400**；未知 `type` → **400**（复用 `validate_credential_ref` 的既有文案口径，`platform-admin/src/dto.rs:349`）。
+- `inline` 受 **`PLATFORM_ALLOW_INLINE_CREDENTIALS`** 控制（缺省 false，关闭时 → **400**），复用同一开关与同一校验函数，**不新增**第二套开关。
+- 解析：**每次建连前**经 `CredentialResolver`（`platform-server` 已装配的 `CompositeResolver` 实例）解析 `auth_ref`；`resolve_for` 的 `datasource_id` 参数传 target 的 `id`（对 env/vault/k8s 无影响）。
+- 出站头：**`Authorization: Bearer <secret>`**。`auth_ref` 为 `null`/缺省 ⇒ **不带**该头（明确允许，与「解析失败」区分）。
+- **明文不落库、不回显、不进日志**：生产路径（env/vault/k8s）只存**引用**；`inline` 仅用于 `PLATFORM_ALLOW_INLINE_CREDENTIALS=true` 的本地测试（此时明文随 `auth_ref` 落库，属已知例外）。`GET`/`POST` 响应中的 `auth_ref` 若含 `inline`，`value` **必须替换为 `"***"`**；`warn!`/`info!` 只允许出现 target 名与错误类别。
+
+**预算（冻结）**
+
+| 项 | 值 / 行为 |
+|---|---|
+| 连接（含 TLS 握手）超时 | **5s**，固定常量（不读配置） |
+| `tools/list` 超时 | `mcp.query_timeout_secs`（缺省 15，`platform-core/src/config.rs:109`） |
+| `tools/call` 超时 | 同上 |
+| 结果上限 | 序列化后字节数 > `mcp.max_result_bytes`（缺省 5 MiB）⇒ **报错，不返回截断结果**（沿用本地工具同类错误的既有映射，本节不新增错误变体） |
+| QPS / 每日配额 / 审计 | 仍由 **`ToolGovernor`** 统一执行，与本地工具**同一路径**（`McpRouter::dispatch`，`router.rs:342`） |
+| 重试 | **不自动重试**（远端工具可能非幂等，重试会重复副作用）；一次 `tools/call` 只发一次远端请求 |
+| 连接生命周期 | 按 target 复用长连接（替代现状每次 `connect → shut_down`）；**一次失败即丢弃该 target 的连接**，下次调用重连 |
+| 策略维度 | `tool_policies(tenant_id, datasource_id, tool_name)` 复用：联邦以 **target 名**填 `datasource_id`、裸远端工具名填 `tool_name`；`GET/PUT /api/v1/mcp/tools/{name}/policy` 的 `{name}` 仍是限定名 `<target>_<tool>`，按 target 最长前缀拆分（§10.1 同口径） |
+
+**错误码（冻结）**
+
+| 场景 | 状态码 | 说明 |
+|---|---|---|
+| `POST` 且 `transport = stdio` | **400** | 本期未支持；现状是 refresh 时 `warn` 跳过，改为入口即拒 |
+| `auth_ref` 形状非法 / `encrypted` / `inline` 未开启 | **400** | 见上 |
+| `name` 不满足正则；`url` 非 `http`/`https` | **400** | 入口校验 |
+| `name` 已存在（任意租户）或与任意 `datasources.id` 相同 | **409** | 唯一约束冲突；并发场景同样 409（数据库返回唯一冲突） |
+| `tools/call` 跨租户 / 目标不存在 / 已降级移除 | **404** | `ToolNotFound`，**不用 403**（避免存在性探针，与 §18.1 一致） |
+| `DELETE /api/v1/mcp/external/{id}` 跨租户或不存在 | **404** | 现状保持 |
+| 远端超时 / 不可达 / 远端返回错误 | **5xx** | 沿用既有 `PlatformError` 映射；本节**不新增** 4xx 码、不新增错误变体 |
+
+**装配边界（跨 crate）**
+
+- `platform-server/src/main.rs`：在 `McpRouter::with_backend(registry.ids(), backend)`（`main.rs:210`）之后 `add_backend(Arc::new(federation))`；`governor` 与 `grants` 已挂在 router 上，联邦**自动共享**——**不要**为联邦再装一份 governor（否则 QPS/配额/审计对联邦工具双计或漏计）。
+- `platform-gateway`：`FederationBackend::new(repo)` **签名不变**（`federation.rs:251` 与 `tests/federation.rs:93` 依赖），新增 `with_resolver(…) / with_limits(…) / with_metrics(…)` 构造器；`ToolBackend` trait 签名（`router.rs:132` / `:136`）**不变**。
+- `platform-storage`：新增 `009_*.sql`（name 唯一索引）；查询侧补「name 是否已存在」「是否与 `datasources.id` 冲突」两个检查方法。
+- `platform-admin`：`ExternalTargetRequest`（`dto.rs:556`）加 `name` 正则、`url` scheme、`auth_ref` 三项校验（`auth_ref` 复用 `validate_credential_ref(state.allow_inline_credentials)`）。
+- 文件归属按 §14 / §14.2：`migrations/**` 归 storage owner，`platform-gateway/src/federation.rs` 归 gateway owner，`platform-server/src/main.rs` 归 server owner，`backend/crates/*/tests/**` 归测试 owner——**一文件一写者**，串行派发。
+
+**兼容性说明（§7.3）**
+
+- 本节为**纯新增**小节，不改 §18.1 / §18.2 的既有语义，不新增 HTTP 错误变体。
+- **唯一收紧点（有意为之）**：`admin` 不再能通过联邦看到或调用其它租户的外部工具（现状 `federation.rs` 的 `|| role == Admin` 与 403 必须删除）。影响面仅限「跨租户联邦工具」——该能力此前从未装配（死代码），**无存量调用方**。
+- 第二处收紧：`name` 新增正则与全平台唯一约束（此前无任何约束）。存量重名由迁移**显式失败**而非静默修复。
+- `tools/list` 增量：装配后本租户已登记目标的工具会**真实出现**（此前永不出现）。若有前端快照 / e2e 断言「联邦工具不出现」，需同批更新。
+- 新增指标与新增迁移属增量，不影响既有 `/metrics` 消费者与既有 001–008 迁移路径。
+
+**验收（DoD）**
+
+- 单目标闭环（本地 echo MCP，复用 `platform-gateway/tests/federation.rs` 的 `serve_http` harness）：`POST /api/v1/mcp/external` 后 `tools/list` 出现 `<target>_echo` 且 `tools/call` 成功；`DELETE` 后**在响应返回时**同一查询即消失。
+- 双租户真 PG：A 的 target 不出现在 B 的 `tools/list`；B 直呼 `<A_target>_echo` → **404**，且用一个**不可达** URL 断言返回仍是 404（不是 5xx），证明未建连。
+- **反向用例 1（隔离）**：把 `list_tools` 的租户判定改回 `|| ctx.role == Role::Admin`、把 `call` 的 404 改回 `Forbidden` 后，上述用例**必须变红**。
+- **反向用例 2（唯一性）**：去掉 `name` 唯一索引（仅保留应用层预检）后，两个租户**并发**创建同名 target 的用例**必须变红**（期望恰好一条 201/200、一条 409）。
+- 降级：把某 target 指向不可达端口 → 其工具不在 `tools/list`，本地 `ds_*` 工具仍在且可调用；`platform_federation_refresh_total{outcome="unreachable"}` 增加。
+- `auth_ref`：`env` 指向未设置的变量 → 该 target 降级 + `outcome="auth_failed"`；`inline` 且开关关闭 → `POST` 400；`GET` 响应中 `inline.value == "***"`；日志中无 secret。
+- 预算：远端 sleep 超过 `mcp.query_timeout_secs` → 调用失败且远端**只收到 1 次**请求（echo server 计数断言，证明不重试）；结果大于 `mcp.max_result_bytes` → 报错且不返回截断内容。
+- 回归：未登记任何目标时 `tools/list` 与现状一致；本地数据源工具在联邦刷新失败期间照常可用。
 
