@@ -361,6 +361,124 @@ async fn audit_record_and_paginated_query() {
 }
 
 #[tokio::test]
+async fn failed_call_records_reason() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "audit-reason-tenant"))
+        .await
+        .unwrap();
+    let repo = AuditRepo::new(pool);
+
+    // 600 multi-byte chars: the stored value must be exactly 512 chars and
+    // must not split a character (interfaces §19.4 #2).
+    let long = "错".repeat(600);
+    repo.record(
+        &NewAuditLog::new(&tenant.id, "execute_query", "error")
+            .with_datasource("ds-a")
+            .with_error_reason(&long),
+    )
+    .await
+    .expect("record a failed call");
+    repo.record(
+        &NewAuditLog::new(&tenant.id, "execute_query", "ok")
+            .with_datasource("ds-a")
+            .with_error_reason("must be dropped for ok rows"),
+    )
+    .await
+    .expect("record a successful call");
+    repo.record(
+        &NewAuditLog::new(&tenant.id, "execute_query", "rejected")
+            .with_datasource("ds-b")
+            .with_error_reason("read-only guard rejected the statement"),
+    )
+    .await
+    .expect("record a rejected call");
+
+    let page = repo
+        .query(&AuditQuery::for_tenant(&tenant.id))
+        .await
+        .unwrap();
+    let failed = page
+        .items
+        .iter()
+        .find(|row| row.status == "error")
+        .expect("failed row");
+    let reason = failed.error_reason.as_deref().expect("reason persisted");
+    assert_eq!(reason.chars().count(), 512, "truncated to 512 chars");
+    assert!(reason.chars().all(|c| c == '错'), "cut on a char boundary");
+
+    let ok = page
+        .items
+        .iter()
+        .find(|row| row.status == "ok")
+        .expect("ok row");
+    assert!(ok.error_reason.is_none(), "ok rows never carry a reason");
+
+    let rejected = page
+        .items
+        .iter()
+        .find(|row| row.status == "rejected")
+        .expect("rejected row");
+    assert_eq!(
+        rejected.error_reason.as_deref(),
+        Some("read-only guard rejected the statement")
+    );
+
+    // §19.4 #4: exact datasource filter, same shape as the other filters.
+    let mut filtered = AuditQuery::for_tenant(&tenant.id);
+    filtered.datasource_id = Some("ds-b".into());
+    let only_b = repo.query(&filtered).await.unwrap();
+    assert_eq!(only_b.total, 1);
+    assert_eq!(only_b.items[0].datasource_id.as_deref(), Some("ds-b"));
+}
+
+#[tokio::test]
+async fn audit_rows_expose_username() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "audit-username-tenant"))
+        .await
+        .unwrap();
+    let user = UserRepo::new(pool.clone())
+        .create(NewUser::new(
+            uid(),
+            &tenant.id,
+            "auditor",
+            "argon2-hash",
+            Role::Viewer,
+        ))
+        .await
+        .unwrap();
+    let repo = AuditRepo::new(pool);
+
+    repo.record(&NewAuditLog::new(&tenant.id, "list_tables", "ok").with_user(&user.id))
+        .await
+        .unwrap();
+    // A free-form (non-UUID) user id must not break the batched lookup.
+    repo.record(&NewAuditLog::new(&tenant.id, "list_tables", "ok").with_user("not-a-uuid"))
+        .await
+        .unwrap();
+
+    let page = repo
+        .query(&AuditQuery::for_tenant(&tenant.id))
+        .await
+        .unwrap();
+    let known = page
+        .items
+        .iter()
+        .find(|row| row.user_id.as_deref() == Some(user.id.as_str()))
+        .expect("row with a real user");
+    assert_eq!(known.username.as_deref(), Some("auditor"));
+
+    let unknown = page
+        .items
+        .iter()
+        .find(|row| row.user_id.as_deref() == Some("not-a-uuid"))
+        .expect("row with a bogus user id");
+    assert!(unknown.username.is_none(), "unresolvable ids stay NULL");
+}
+
+#[tokio::test]
 async fn api_key_create_verify_revoke() {
     let Some(pool) = setup().await else { return };
     let tenant = TenantRepo::new(pool.clone())

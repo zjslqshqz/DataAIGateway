@@ -50,4 +50,28 @@ async fn persists_a_record_that_can_be_queried_back() {
     assert_eq!(row.result_rows, Some(3));
     assert_eq!(row.duration_ms, Some(7));
     assert_eq!(row.status, status::OK);
+    assert!(row.error_reason.is_none(), "ok rows never carry a reason");
+
+    // A failed record keeps its reason through the sink (interfaces §19.4 #2).
+    let failed = AuditRecord::new(tenant.clone(), Some("u-1".into()), "prod-pg_list_tables")
+        .with_datasource("prod-pg")
+        .with_outcome(3, None, status::ERROR)
+        .with_error_reason("backend refused the call");
+    sink.record(failed)
+        .await
+        .expect("audit write should succeed");
+
+    let page = repo
+        .query(&AuditQuery::for_tenant(tenant.clone()))
+        .await
+        .expect("query should succeed");
+    let failed_row = page
+        .items
+        .iter()
+        .find(|item| item.status == status::ERROR)
+        .expect("failed row persisted");
+    assert_eq!(
+        failed_row.error_reason.as_deref(),
+        Some("backend refused the call")
+    );
 }

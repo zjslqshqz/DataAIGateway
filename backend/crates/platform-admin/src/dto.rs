@@ -637,6 +637,9 @@ pub struct AuditQueryParams {
     pub tool: Option<String>,
     #[serde(default)]
     pub status: Option<String>,
+    /// Exact match on `audit_logs.datasource_id` (§19.4 #4).
+    #[serde(default)]
+    pub datasource_id: Option<String>,
     #[serde(default)]
     pub page: Option<u32>,
     #[serde(default)]

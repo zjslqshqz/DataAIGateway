@@ -58,7 +58,7 @@ pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantRepo, TenantSort}
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo, UserSort};
 
-/// Embedded migrations (`migrations/001..009`). Run once at startup (BE-17) or
+/// Embedded migrations (`migrations/001..011`). Run once at startup (BE-17) or
 /// from tests: `platform_storage::migrator().run(&pool).await?`.
 pub fn migrator() -> sqlx::migrate::Migrator {
     sqlx::migrate!("./migrations")

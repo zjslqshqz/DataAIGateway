@@ -71,6 +71,7 @@ fn build_filter(
     filter.to = params.to;
     filter.tool_name = params.tool.clone();
     filter.status = params.status.clone();
+    filter.datasource_id = params.datasource_id.clone();
     filter.sort = parse_sort(
         params.sort_by.as_deref(),
         params.order.as_deref(),

@@ -70,6 +70,8 @@ mod tests {
             result_rows: Some(12),
             duration_ms: Some(34),
             status: "ok".into(),
+            error_reason: None,
+            username: None,
             created_at: chrono::Utc
                 .with_ymd_and_hms(2026, 10, 14, 10, 0, 0)
                 .unwrap(),
