@@ -9,8 +9,42 @@ use platform_core::{
 };
 use sqlx::{AssertSqlSafe, Column, MySqlPool, PgPool, Row, SqlitePool};
 
-/// Number of rows fetched from the database before truncation is applied.
+/// Hard ceiling on rows read from the database, whatever the caller asks for.
 const HARD_FETCH_CAP: usize = 10_000;
+
+/// Row/byte budget for one read (`docs/interfaces.md` §19.1).
+///
+/// The adapter never materialises more than this plus the single row it peeks
+/// at to decide whether the result was truncated, and it never rewrites the
+/// caller's SQL (no implicit `LIMIT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryLimits {
+    /// Maximum rows to return; clamped to `HARD_FETCH_CAP`.
+    pub max_rows: usize,
+    /// Maximum serialized length of the `rows` array, in bytes.
+    pub max_bytes: usize,
+}
+
+impl Default for QueryLimits {
+    /// Mirrors the `mcp.max_result_rows` / `mcp.max_result_bytes` defaults.
+    fn default() -> Self {
+        Self {
+            max_rows: 1000,
+            max_bytes: 5 * 1024 * 1024,
+        }
+    }
+}
+
+/// Counter incremented once per read that a limit cut short (§19.1 #8).
+pub const ROWS_DROPPED_METRIC: &str = "platform_query_rows_dropped_total";
+
+#[cfg(test)]
+thread_local! {
+    /// Rows actually pulled off the cursor on this thread. Unit tests use it to
+    /// prove a capped read stops early instead of materialising the whole
+    /// result (the reverse case required by §19.1).
+    pub(crate) static PULLED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Read-only access to one database.
 #[async_trait]
@@ -30,9 +64,13 @@ pub trait DatabaseAdapter: Send + Sync {
         table: &str,
     ) -> Result<TableSchema, PlatformError>;
 
-    /// Executes an already-validated read-only statement, truncating to `limit` rows.
-    async fn execute_readonly(&self, sql: &str, limit: usize)
-        -> Result<QueryResult, PlatformError>;
+    /// Executes an already-validated read-only statement, reading at most
+    /// `limits.max_rows` rows / `limits.max_bytes` bytes (§19.1).
+    async fn execute_readonly(
+        &self,
+        sql: &str,
+        limits: QueryLimits,
+    ) -> Result<QueryResult, PlatformError>;
 
     async fn sample_data(
         &self,
@@ -76,29 +114,90 @@ fn guarded_schema<'a>(
     Ok(schema)
 }
 
+/// Budget for discovery tools that already bake their row cap into the SQL
+/// (`sample_data`); their row semantics are unchanged (§19.1 #7), and the byte
+/// budget stays on the platform default.
+fn discovery_limits(limit: usize) -> QueryLimits {
+    QueryLimits {
+        max_rows: limit,
+        max_bytes: QueryLimits::default().max_bytes,
+    }
+}
+
 /// Whether a discovery tool may surface `schema` (§8.3 #5).
 fn schema_visible(allowed: &[String], schema: &str) -> bool {
     allowed.is_empty() || allowed.iter().any(|s| s == schema)
 }
 
-fn truncate(
-    columns: Vec<String>,
-    rows: Vec<Vec<serde_json::Value>>,
-    limit: usize,
-) -> (QueryResult, bool) {
-    let truncated = rows.len() > limit;
-    let rows = rows.into_iter().take(limit).collect::<Vec<_>>();
-    let row_count = rows.len();
-    (
-        QueryResult {
-            columns,
-            rows,
-            row_count,
-            truncated,
-            duration_ms: 0,
-        },
-        truncated,
-    )
+/// Drain a sqlx row stream into `(columns, rows, truncated)` without buffering
+/// more than the budget (§19.1).
+///
+/// Yields `Result` so callers can fall back — MySQL wraps statements in a
+/// derived table and re-runs the raw form when the wrapper is rejected.
+macro_rules! collect_stream {
+    ($stream:expr, $limits:expr, $db_type:expr, $convert:expr) => {{
+        let limits = $limits;
+        let max_rows = limits.max_rows.clamp(1, HARD_FETCH_CAP);
+        let max_bytes = limits.max_bytes.max(1);
+        let mut columns: Vec<String> = Vec::new();
+        let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
+        // Length of `serde_json::to_string(&rows)` so far (`[]` is 2 bytes) —
+        // the same accounting `enforce_byte_limit` uses in platform-mcp-server.
+        let mut bytes = 2usize;
+        let mut truncated = false;
+        let mut failure: Option<PlatformError> = None;
+
+        let stream = $stream;
+        futures_util::pin_mut!(stream);
+        while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+            let row = match item {
+                Ok(row) => row,
+                Err(err) => {
+                    failure = Some(err.into());
+                    break;
+                }
+            };
+            #[cfg(test)]
+            PULLED_ROWS.with(|pulled| pulled.set(pulled.get() + 1));
+            if columns.is_empty() {
+                columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+            }
+            // Peeking one row past the cap is what distinguishes "exactly at
+            // the limit" from "there was more" (§19.1 #2).
+            if rows.len() >= max_rows {
+                truncated = true;
+                break;
+            }
+            let values: Vec<serde_json::Value> =
+                (0..row.columns().len()).map(|i| $convert(&row, i)).collect();
+            let len = serde_json::to_string(&values).map(|s| s.len()).unwrap_or(0);
+            let sep = if rows.is_empty() { 0 } else { 1 };
+            if !rows.is_empty() && bytes + sep + len > max_bytes {
+                truncated = true;
+                break;
+            }
+            bytes += sep + len;
+            let oversize = bytes > max_bytes;
+            rows.push(values);
+            // A first row larger than the budget is still returned so the
+            // caller sees something; we just stop there (§19.1 #5).
+            if oversize {
+                truncated = true;
+                break;
+            }
+        }
+
+        match failure {
+            Some(err) => Err(err),
+            None => {
+                if truncated {
+                    metrics::counter!(ROWS_DROPPED_METRIC, "db_type" => $db_type.as_str())
+                        .increment(1);
+                }
+                Ok((columns, rows, truncated))
+            }
+        }
+    }};
 }
 
 macro_rules! try_value {
@@ -178,7 +277,7 @@ impl PgAdapter {
         }
     }
 
-    async fn fetch(&self, sql: &str) -> Result<QueryResult, PlatformError> {
+    async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
         let started = std::time::Instant::now();
         let mut tx = self.pool.begin().await?;
         // Statement-level timeout, scoped to this transaction.
@@ -193,22 +292,21 @@ impl PgAdapter {
                 .execute(&mut *tx)
                 .await?;
         }
-        let rows = sqlx::query(AssertSqlSafe(sql.to_string()))
-            .fetch_all(&mut *tx)
-            .await?;
+        // Streamed rather than fetched wholesale: the cursor stops as soon as
+        // the budget is exhausted (§19.1).
+        let (columns, rows, truncated) = {
+            let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *tx);
+            collect_stream!(stream, limits, DatabaseType::Postgres, pg_value)?
+        };
         // Drop without commit: read-only, nothing to persist.
         drop(tx);
-        let columns = rows
-            .first()
-            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-            .unwrap_or_default();
-        let values = rows
-            .iter()
-            .map(|r| (0..r.columns().len()).map(|i| pg_value(r, i)).collect())
-            .collect();
-        let mut result = truncate(columns, values, usize::MAX).0;
-        result.duration_ms = started.elapsed().as_millis() as u64;
-        Ok(result)
+        Ok(QueryResult {
+            columns,
+            row_count: rows.len(),
+            rows,
+            truncated,
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     }
 }
 
@@ -414,14 +512,9 @@ impl DatabaseAdapter for PgAdapter {
     async fn execute_readonly(
         &self,
         sql: &str,
-        limit: usize,
+        limits: QueryLimits,
     ) -> Result<QueryResult, PlatformError> {
-        let mut result = self.fetch(sql).await?;
-        let truncated = result.rows.len() > limit;
-        result.rows.truncate(limit);
-        result.row_count = result.rows.len();
-        result.truncated = truncated;
-        Ok(result)
+        self.fetch(sql, limits).await
     }
 
     async fn sample_data(
@@ -434,7 +527,7 @@ impl DatabaseAdapter for PgAdapter {
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
-        self.fetch(&sql).await
+        self.fetch(&sql, discovery_limits(limit)).await
     }
 
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
@@ -495,7 +588,7 @@ impl MySqlAdapter {
         }
     }
 
-    async fn fetch(&self, sql: &str) -> Result<QueryResult, PlatformError> {
+    async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
         let started = std::time::Instant::now();
         // MySQL has no transaction-scoped statement timeout; use a per-connection hint.
         let timeout_ms = self.timeout_secs.max(1) * 1000;
@@ -505,37 +598,35 @@ impl MySqlAdapter {
         let mut conn = self.pool.acquire().await?;
         if self.readonly {
             // Defence in depth: the guard is the primary mechanism, this is a second lock.
-            sqlx::query("START TRANSACTION READ ONLY")
+            // MySQL rejects this statement in the prepared-statement protocol
+            // (error 1295), so it must go over the simple protocol.
+            sqlx::raw_sql("START TRANSACTION READ ONLY")
                 .execute(&mut *conn)
                 .await?;
         }
-        let result = match sqlx::query(AssertSqlSafe(sql_with_hint))
-            .fetch_all(&mut *conn)
-            .await
-        {
-            Ok(rows) => Ok(rows),
+        let attempt = {
+            let stream = sqlx::query(AssertSqlSafe(sql_with_hint)).fetch(&mut *conn);
+            collect_stream!(stream, limits, DatabaseType::Mysql, mysql_value)
+        };
+        let collected = match attempt {
+            Ok(collected) => Ok(collected),
             // Statements such as SHOW cannot be wrapped; run them directly.
             Err(_) => {
-                sqlx::query(AssertSqlSafe(sql.to_string()))
-                    .fetch_all(&mut *conn)
-                    .await
+                let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *conn);
+                collect_stream!(stream, limits, DatabaseType::Mysql, mysql_value)
             }
         };
         if self.readonly {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
         }
-        let rows = result?;
-        let columns = rows
-            .first()
-            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-            .unwrap_or_default();
-        let values = rows
-            .iter()
-            .map(|r| (0..r.columns().len()).map(|i| mysql_value(r, i)).collect())
-            .collect();
-        let mut result = truncate(columns, values, usize::MAX).0;
-        result.duration_ms = started.elapsed().as_millis() as u64;
-        Ok(result)
+        let (columns, rows, truncated) = collected?;
+        Ok(QueryResult {
+            columns,
+            row_count: rows.len(),
+            rows,
+            truncated,
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     }
 }
 
@@ -702,14 +793,9 @@ impl DatabaseAdapter for MySqlAdapter {
     async fn execute_readonly(
         &self,
         sql: &str,
-        limit: usize,
+        limits: QueryLimits,
     ) -> Result<QueryResult, PlatformError> {
-        let mut result = self.fetch(sql).await?;
-        let truncated = result.rows.len() > limit;
-        result.rows.truncate(limit);
-        result.row_count = result.rows.len();
-        result.truncated = truncated;
-        Ok(result)
+        self.fetch(sql, limits).await
     }
 
     async fn sample_data(
@@ -722,7 +808,7 @@ impl DatabaseAdapter for MySqlAdapter {
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM `{schema}`.`{table}` LIMIT {limit}");
-        self.fetch(&sql).await
+        self.fetch(&sql, discovery_limits(limit)).await
     }
 
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
@@ -782,26 +868,26 @@ impl SqliteAdapter {
         self
     }
 
-    async fn fetch(&self, sql: &str) -> Result<QueryResult, PlatformError> {
+    async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
         let started = std::time::Instant::now();
-        let fut = sqlx::query(AssertSqlSafe(sql.to_string())).fetch_all(&self.pool);
-        let rows = tokio::time::timeout(
+        // SQLite has no statement timeout; the whole streamed read shares one
+        // budget, as the previous `fetch_all` future did.
+        let (columns, rows, truncated) = tokio::time::timeout(
             std::time::Duration::from_secs(self.timeout_secs.max(1)),
-            fut,
+            async {
+                let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&self.pool);
+                collect_stream!(stream, limits, DatabaseType::Sqlite, sqlite_value)
+            },
         )
         .await
         .map_err(|_| PlatformError::Internal("query timed out".into()))??;
-        let columns = rows
-            .first()
-            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-            .unwrap_or_default();
-        let values = rows
-            .iter()
-            .map(|r| (0..r.columns().len()).map(|i| sqlite_value(r, i)).collect())
-            .collect();
-        let mut result = truncate(columns, values, usize::MAX).0;
-        result.duration_ms = started.elapsed().as_millis() as u64;
-        Ok(result)
+        Ok(QueryResult {
+            columns,
+            row_count: rows.len(),
+            rows,
+            truncated,
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     }
 }
 
@@ -939,14 +1025,9 @@ impl DatabaseAdapter for SqliteAdapter {
     async fn execute_readonly(
         &self,
         sql: &str,
-        limit: usize,
+        limits: QueryLimits,
     ) -> Result<QueryResult, PlatformError> {
-        let mut result = self.fetch(sql).await?;
-        let truncated = result.rows.len() > limit;
-        result.rows.truncate(limit);
-        result.row_count = result.rows.len();
-        result.truncated = truncated;
-        Ok(result)
+        self.fetch(sql, limits).await
     }
 
     async fn sample_data(
@@ -961,7 +1042,7 @@ impl DatabaseAdapter for SqliteAdapter {
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM \"{table}\" LIMIT {limit}");
-        self.fetch(&sql).await
+        self.fetch(&sql, discovery_limits(limit)).await
     }
 
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
@@ -1075,7 +1156,13 @@ mod tests {
         assert_eq!(orders.estimated_rows, None);
 
         let out = adapter
-            .execute_readonly("SELECT name FROM users ORDER BY name", 10)
+            .execute_readonly(
+                "SELECT name FROM users ORDER BY name",
+                QueryLimits {
+                    max_rows: 10,
+                    ..QueryLimits::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(out.row_count, 2);
@@ -1090,6 +1177,110 @@ mod tests {
         let found = adapter.search_schema("ame").await.unwrap();
         assert!(found.iter().any(|r| r.column.as_deref() == Some("name")));
         assert!(found.iter().any(|r| r.table == "users"));
+    }
+
+    /// 500 rows — large enough that buffering the whole result is visible.
+    const MANY_ROWS: &str = "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq \
+                             WHERE n < 500) SELECT n FROM seq";
+
+    fn pulled() -> usize {
+        PULLED_ROWS.with(|p| p.get())
+    }
+
+    /// §19.1 reverse case: reverting the collector to `fetch_all` pulls 500
+    /// rows (or zero, since nothing streams) instead of the 11 asserted here.
+    #[tokio::test]
+    async fn rows_exceeding_max_rows_stop_reading() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        PULLED_ROWS.with(|p| p.set(0));
+        let out = adapter
+            .execute_readonly(
+                MANY_ROWS,
+                QueryLimits {
+                    max_rows: 10,
+                    max_bytes: 5 * 1024 * 1024,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.row_count, 10);
+        assert_eq!(out.rows.len(), 10);
+        assert!(out.truncated);
+        // Ten kept rows plus the single peek that proves there was more.
+        assert_eq!(pulled(), 11);
+    }
+
+    /// §19.1 #2: `truncated` is true *iff* the cursor had more rows — reading
+    /// exactly to the cap must not flag anything.
+    #[tokio::test]
+    async fn result_exactly_at_the_limit_is_not_truncated() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        PULLED_ROWS.with(|p| p.set(0));
+        let out = adapter
+            .execute_readonly(
+                "SELECT 1 UNION ALL SELECT 2",
+                QueryLimits {
+                    max_rows: 2,
+                    max_bytes: 64,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.row_count, 2);
+        assert!(!out.truncated);
+        assert_eq!(pulled(), 2, "the cursor was read past the end");
+    }
+
+    #[tokio::test]
+    async fn bytes_exceeding_max_bytes_stop_reading() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        PULLED_ROWS.with(|p| p.set(0));
+        let out = adapter
+            .execute_readonly(
+                MANY_ROWS,
+                QueryLimits {
+                    max_rows: 1000,
+                    max_bytes: 60,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(out.truncated);
+        assert!(
+            out.row_count > 0 && out.row_count < 500,
+            "{}",
+            out.row_count
+        );
+        let serialized = serde_json::to_string(&out.rows).unwrap().len();
+        assert!(serialized <= 60, "{serialized} > 60");
+        assert_eq!(pulled(), out.row_count + 1);
+    }
+
+    /// §19.1 #5: a single oversized row is still returned, then reading stops.
+    #[tokio::test]
+    async fn oversized_first_row_is_returned_once() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        PULLED_ROWS.with(|p| p.set(0));
+        let out = adapter
+            .execute_readonly(
+                MANY_ROWS,
+                QueryLimits {
+                    max_rows: 1000,
+                    max_bytes: 4,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.row_count, 1);
+        assert!(out.truncated);
+        assert_eq!(pulled(), 1);
+    }
+
+    #[test]
+    fn query_limits_defaults_match_the_platform_defaults() {
+        let limits = QueryLimits::default();
+        assert_eq!(limits.max_rows, 1000);
+        assert_eq!(limits.max_bytes, 5 * 1024 * 1024);
     }
 
     #[test]
