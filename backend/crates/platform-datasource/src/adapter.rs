@@ -356,6 +356,16 @@ impl PgAdapter {
     async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
         let started = std::time::Instant::now();
         let mut tx = self.pool.begin().await?;
+        if self.readonly {
+            // `SET TRANSACTION` must be the first statement in the
+            // transaction. `SET LOCAL default_transaction_read_only` is *not*
+            // equivalent: that GUC is only consulted when a transaction
+            // starts, so setting it inside the open transaction left the
+            // session writable (caught by the §20.9 reverse case).
+            sqlx::query("SET TRANSACTION READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+        }
         // Statement-level timeout, scoped to this transaction.
         let timeout_ms = (self.timeout_secs.max(1) * 1000) as i64;
         sqlx::query(AssertSqlSafe(format!(
@@ -363,11 +373,6 @@ impl PgAdapter {
         )))
         .execute(&mut *tx)
         .await?;
-        if self.readonly {
-            sqlx::query("SET LOCAL default_transaction_read_only = on")
-                .execute(&mut *tx)
-                .await?;
-        }
         // Streamed rather than fetched wholesale: the cursor stops as soon as
         // the budget is exhausted (§19.1).
         let (columns, rows, truncated) = {

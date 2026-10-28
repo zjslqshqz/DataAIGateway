@@ -202,14 +202,20 @@ impl DataSourceRegistry {
         };
         let secret = password.as_ref().map(|p| p.expose_secret()).unwrap_or("");
 
-        let adapter = build_adapter(spec, secret, spec.readonly).await?;
         // §20.2: the write path gets its own pool; it never shares a read-only
         // connection, so the read-only session default cannot leak into it.
+        // Built **first**: a brand-new SQLite file cannot be opened by the
+        // read-only pool (`create_if_missing(false)`), so the writable pool
+        // has to create it first.
         let write_adapter = if spec.write_enabled {
             Some(build_adapter(spec, secret, false).await?)
         } else {
             None
         };
+        // §20.2 #3: the read path stays read-only even on a source that opted
+        // into writes — `write_enabled` is permission to add a *second* pool,
+        // not to loosen the one every read tool uses.
+        let adapter = build_adapter(spec, secret, spec.readonly || spec.write_enabled).await?;
 
         let handle = DataSourceHandle {
             id: spec.id.clone(),

@@ -70,8 +70,18 @@ pub fn with_optional_port<I: Image>(
     container_port: u16,
     env: &str,
 ) -> ContainerRequest<I> {
+    with_optional_port_request(image.into(), container_port, env)
+}
+
+/// Same as [`with_optional_port`], for callers that already built a
+/// [`ContainerRequest`] — e.g. to pin an image tag with `with_tag`.
+pub fn with_optional_port_request<I: Image>(
+    request: ContainerRequest<I>,
+    container_port: u16,
+    env: &str,
+) -> ContainerRequest<I> {
     match fixed_host_port(env) {
-        Some(host_port) => image.with_mapped_port(host_port, container_port.tcp()),
-        None => image.into(),
+        Some(host_port) => request.with_mapped_port(host_port, container_port.tcp()),
+        None => request,
     }
 }

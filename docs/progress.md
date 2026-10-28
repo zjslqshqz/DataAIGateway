@@ -388,7 +388,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **顺带修掉一个真 bug（本批新用例暴露）**：MySQL 只读数据源的 `fetch` 一直用 `sqlx::query("START TRANSACTION READ ONLY")`，该语句**不支持预处理协议**（服务端 1295 `This command is not supported in the prepared statement protocol yet`），故 `readonly = true`（默认值）的 MySQL 数据源**任何查询都失败**——此前 MySQL 容器用例只跑 `list_tables`，从未走到取数路径。改为 `sqlx::raw_sql`（简单协议）后转绿。
     - **验证**：`cargo fmt --all --check`、`clippy --workspace --all-targets -- -D warnings`、`check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿（`platform-datasource --lib` 30 例，新增 4 例：`rows_exceeding_max_rows_stop_reading` / `result_exactly_at_the_limit_is_not_truncated` / `bytes_exceeding_max_bytes_stop_reading` / `oversized_first_row_is_returned_once`）；**真库**：`platform-datasource --test containers -- --ignored` 2/2 通过（PG 用 `generate_series(1,1000)` 断言 cap=5 截断 + 恰好 5 行不截断 + 300 字节上限；MySQL 对 100 行表断言 cap=3 截断）。
     - **反向用例**：把上限判定改回「忽略调用方 cap、全量读」后 `rows_exceeding_max_rows_stop_reading` 立即 FAILED（`left: 500, right: 10`），恢复后转绿。
-    - **未覆盖**：MySQL `SHOW` 走「派生表失败 → 原样重跑」分支的行为仍由 B3 处理，本批只有编译期保证；容器夹具沿用既有 testcontainers 默认 `postgres:11-alpine`（未改 tag，PG16 口径由 `db-tests` 的 storage 用例覆盖）；`platform_query_rows_dropped_total` 未做端到端抓取断言。
+    - **未覆盖**：MySQL `SHOW` 走「派生表失败 → 原样重跑」分支的行为仍由 B3 处理，本批只有编译期保证；~~容器夹具沿用既有 testcontainers 默认 `postgres:11-alpine`~~（已在 §7 #21 改为 `postgres:16-alpine` 并断言服务端版本；当时 PG16 口径由 `db-tests` 的 storage 用例覆盖）；`platform_query_rows_dropped_total` 未做端到端抓取断言。
     - **下一波**：`interfaces.md §19.2` C2（迁移回滚守卫 + `db status`），再 §19.3 A4、§19.4 D2。
 
 20. **M12 特权写操作（`execute_statement`）契约冻结（2026-10-28）**：用户要求「让 Agent 能操作数据源的全部能力」，按仓库规矩**契约先行**——`docs/interfaces.md §20` 已冻结；P1 实现另开 PR。
@@ -408,9 +408,19 @@ docker compose up -d          # 界面 http://<host>:8080
       **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -- -D warnings` / `check --workspace --all-targets` 通过；`platform-admin --test tool_policy_http` **真 PG16 6/6**（新增 1 例）；前端 `pnpm verify`（format/lint/stylelint/type-check/build）全绿；e2e `18-privileged-write` 默认配置 **4 passed / 1 skipped**（连跑两遍一致），全局开关打开（`E2E_PRIVILEGED_WRITE=1`）**4 passed**；关联用例 02/04/05/17/18 `--repeat-each=2` = **18 passed / 2 skipped**。
       **反向用例**：把 `get_tool_policy` 的写工具判定改成恒 `false`（等价于恢复改动前）⇒ `write_tool_policy_is_disabled_until_explicitly_configured` FAILED（`left: Some(true), right: Some(false)`），恢复后转绿。
       **`cargo test --workspace` 的两处非本批失败（已在干净 `main` 上复现 / 已登记）**：① `platform-cli --test reencrypt_pg` 在 `--workspace` 模式下 `Command::new(CARGO_BIN_EXE_platform-cli)` 报 ENOENT，单包或单测跑却通过（`main` 同样失败，属测试自身对工作区构建产物的假设）；② `platform-storage --test repos` 的 retention 用例并行不稳定（见 §7 #15）。
-      **遗留**：e2e 需要 stack 里有真 PG（缺省 `127.0.0.1:5432`，可用 `E2E_PG_HOST` / `E2E_PG_PORT` 覆盖）；真 PG16/MySQL **写路径容器用例**仍未补（见下条）。
-    - **P1 仍未完成**：**真 PG16/MySQL 写路径容器用例**（当前只有 SQLite 集成用例）；`CALL` 多结果集只回第一个；P2 会话事务。
+      **遗留**：e2e 需要 stack 里有真 PG（缺省 `127.0.0.1:5432`，可用 `E2E_PG_HOST` / `E2E_PG_PORT` 覆盖）；真 PG16/MySQL **写路径容器用例**当天已补（见 §7 #21）。
+    - **P1 仍未完成**：~~**真 PG16/MySQL 写路径容器用例**~~：✅ 已补（2026-10-28，见 §7 #21，并修出两个真 bug）；仍待做：`CALL` 多结果集只回第一个；P2 会话事务。
     - **验证（本 PR）**：`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` / `cargo test --workspace` 全绿；新增 `platform-mcp-server --test privileged_write` 4 例（四重门隐藏、直调 404、写池落库并可被只读工具读回、TCL/ATTACH 拒绝、策略配置但未启用仍隐藏）；`sql_guard` 新增 host-capability + 多语句分类用例。**反向用例**：去掉「必须显式配置策略」后 `privileged_tool_hidden_unless_all_four_gates_pass` 立即 FAILED，恢复后转绿。
+
+21. **M12 P1 真库写路径用例 + 两个真 bug（2026-10-28）**：按 §20.9 补真 PG16 / MySQL 容器用例；过程中发现并修掉两个「默认只读」失效的守卫缺陷。
+    - **新用例**（`platform-datasource/tests/containers.rs`）：在**同一数据源**（`write_enabled=true` / `readonly=false`）上断言「写池可写 + 读池仍拒写」——写池 `INSERT` 返回 `rows_affected=1`，读池能读回该行；同一 `INSERT` 走读池被数据库拒绝（SQLSTATE `25006`）且行未落库；PG 额外覆盖 `expect_rows=true` 的 `INSERT … RETURNING`（`columns` / `rows` 非空）。PG 容器改 `postgres:16-alpine` 并断言 `SHOW server_version` 为 `16.x`，§7 #20 的「真 PG16」不再是口头约定。
+    - **bug 1｜PG 只读事务从未生效**：`PgAdapter::fetch` 在**已开启**的事务里执行 `SET LOCAL default_transaction_read_only = on`；该 GUC 只在事务开始时读取，所以只读池实际可写——`execute_readonly("INSERT …")` 返回 `Ok`（新用例直接抓到）。改为事务**首条**语句 `SET TRANSACTION READ ONLY`（排在 `SET LOCAL statement_timeout` 之前）。
+    - **bug 2｜写开关把读池一起放开了**：`register_from_spec` 用 `spec.readonly` 建读池，而 `write_enabled` 要求 `readonly=false`，于是开启写的数据源其读池同时变为可写（读工具只剩 SQL 守卫一层防线）。改为 `spec.readonly || spec.write_enabled`，与 §20.2 #3「只读池保持只读」一致；未开写的源行为不变。
+    - **bug 3｜SQLite 建库顺序**：读池改只读后，`create_if_missing(false)` 打不开尚不存在的新文件——`platform-mcp-server --test privileged_write` 4 例首跑全红（`unable to open database file`）。改为**先建写池再建读池**（写池负责建文件），复跑 4/4 转绿。
+    - **辅助改动**：`tests/support/mod.rs` 新增 `with_optional_port_request`（接受已构造的 `ContainerRequest`，以便 `with_tag` 固定镜像版本），`with_optional_port` 委托给它，原调用点不变。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -- -D warnings` / `check --workspace --all-targets` 通过；`cargo test -p platform-datasource -p platform-mcp-server --lib` = **30 / 37** 通过；`platform-mcp-server --test privileged_write` = **4/4**；真容器 `cargo test -p platform-datasource --test containers -- --ignored --test-threads=1` = **2/2**（PG 16.x + MySQL 8.1）。
+    - **反向用例**：① 把 `SET TRANSACTION READ ONLY` 换回 `SET LOCAL default_transaction_read_only = on` ⇒ PG 用例 FAILED（`read-only pool accepted a write`，`containers.rs:254`）；② 把读池建法改回 `spec.readonly` ⇒ 同一用例 FAILED（同一断言）。两处恢复后均转绿。
+    - **未覆盖**：写路径的四重门全链路仍只有 SQLite 用例（`platform-mcp-server --test privileged_write`）；`CALL` 多结果集、P2 会话事务仍待做。
 
 ---
 

@@ -14,10 +14,11 @@ use platform_core::{DatabaseType, HealthStatus, PlatformError};
 use platform_datasource::{
     CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver, PoolConfig, QueryLimits,
 };
-use support::{host_of, with_optional_port};
+use support::{host_of, with_optional_port, with_optional_port_request};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
+use testcontainers_modules::testcontainers::ImageExt;
 
 fn pool_config() -> PoolConfig {
     PoolConfig {
@@ -29,11 +30,16 @@ fn pool_config() -> PoolConfig {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers)"]
 async fn postgres_builds_pool_and_lists_tables() {
-    let container =
-        with_optional_port(Postgres::default(), 5432, "PLATFORM_TESTCONTAINERS_PG_PORT")
-            .start()
-            .await
-            .expect("start postgres");
+    // Pinned to 16: §20.9 asks for a *real PG16* reverse case, and the module
+    // default is still postgres:11-alpine.
+    let container = with_optional_port_request(
+        Postgres::default().with_tag("16-alpine"),
+        5432,
+        "PLATFORM_TESTCONTAINERS_PG_PORT",
+    )
+    .start()
+    .await
+    .expect("start postgres");
     let host = host_of(&container).await;
     let port = container
         .get_host_port_ipv4(5432)
@@ -47,6 +53,15 @@ async fn postgres_builds_pool_and_lists_tables() {
         .connect(&admin_url)
         .await
         .expect("connect to seed");
+    // §20.9 says *real PG16*: assert it instead of trusting the image tag.
+    let version: String = sqlx::query_scalar("SHOW server_version")
+        .fetch_one(&pool)
+        .await
+        .expect("server version");
+    assert!(
+        version.starts_with("16."),
+        "expected PostgreSQL 16, got {version}"
+    );
     for stmt in [
         "CREATE TABLE seeded (id INT PRIMARY KEY, name TEXT)",
         "CREATE SCHEMA secret",
@@ -182,6 +197,97 @@ async fn postgres_builds_pool_and_lists_tables() {
         .len();
     assert!(serialized <= 300, "{serialized} > 300");
 
+    // M12 P1 (`docs/interfaces.md` §20.2 #3 / §20.9): a write-enabled data
+    // source gets its **own** non-read-only pool, while the read-only pool
+    // keeps refusing writes at the database level.
+    let mut writer_spec = spec.clone();
+    writer_spec.id = "pg-write".into();
+    writer_spec.readonly = false;
+    writer_spec.write_enabled = true;
+    let writer = registry
+        .register_from_spec(&writer_spec, &EnvResolver)
+        .await
+        .expect("register writable postgres");
+    assert!(
+        writer.write_adapter().is_some(),
+        "write_enabled data source got no write pool"
+    );
+    // Control half: without the opt-in there is no write pool at all.
+    assert!(
+        handle.write_adapter().is_none(),
+        "read-only data source must not get a write pool"
+    );
+
+    let write = writer.write_adapter().expect("write pool");
+    let inserted = write
+        .execute_statement(
+            "INSERT INTO seeded (id, name) VALUES (1000, 'from-write-pool')",
+            false,
+            5 * 1024 * 1024,
+        )
+        .await
+        .expect("insert through write pool");
+    assert_eq!(inserted.rows_affected, 1);
+    assert!(inserted.columns.is_empty() && inserted.rows.is_empty());
+
+    // §20.9 wants both halves on the **same** data source: the row lands via
+    // the write pool and is visible to the read pool …
+    let read_back = writer
+        .adapter()
+        .execute_readonly(
+            "SELECT name FROM seeded WHERE id = 1000",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("read back through read pool");
+    assert_eq!(read_back.row_count, 1, "{:?}", read_back.rows);
+
+    // `expect_rows` path: `DML ... RETURNING` streams a result set.
+    let returning = write
+        .execute_statement(
+            "INSERT INTO seeded (id, name) VALUES (1001, 'returned') RETURNING id, name",
+            true,
+            5 * 1024 * 1024,
+        )
+        .await
+        .expect("insert returning");
+    assert_eq!(
+        returning.columns,
+        vec!["id".to_string(), "name".to_string()]
+    );
+    assert_eq!(returning.rows.len(), 1);
+
+    // … while the same INSERT is refused by that source's read-only pool, so
+    // the assertions above cannot pass on a single shared pool (§20.9).
+    let denied = writer
+        .adapter()
+        .execute_readonly(
+            "INSERT INTO seeded (id, name) VALUES (1002, 'via-read-pool')",
+            QueryLimits::default(),
+        )
+        .await;
+    let err = denied.expect_err("read-only pool accepted a write");
+    match &err {
+        PlatformError::DatabaseError(sqlx::Error::Database(e)) => {
+            assert_eq!(e.code().as_deref(), Some("25006"), "unexpected: {err}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
+    let after_denial = writer
+        .adapter()
+        .execute_readonly(
+            "SELECT count(*) AS n FROM seeded WHERE id = 1002",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("count after denied write");
+    assert_eq!(
+        after_denial.rows[0][0].as_i64(),
+        Some(0),
+        "{:?}",
+        after_denial.rows
+    );
+
     let report = registry.health_check("pg").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
     assert!(report.latency_ms.is_some());
@@ -267,6 +373,65 @@ async fn mysql_builds_pool_and_lists_tables() {
         .expect("capped read");
     assert_eq!(capped.row_count, 3);
     assert!(capped.truncated, "capped read was not flagged");
+
+    // M12 P1 (`docs/interfaces.md` §20.2 #3 / §20.9): same shape on MySQL — a
+    // write-enabled source gets a writable pool, the read-only pool still
+    // refuses writes.
+    let mut writer_spec = spec.clone();
+    writer_spec.id = "mysql-write".into();
+    writer_spec.readonly = false;
+    writer_spec.write_enabled = true;
+    let writer = registry
+        .register_from_spec(&writer_spec, &EnvResolver)
+        .await
+        .expect("register writable mysql");
+    assert!(
+        writer.write_adapter().is_some(),
+        "write_enabled data source got no write pool"
+    );
+    assert!(
+        handle.write_adapter().is_none(),
+        "read-only data source must not get a write pool"
+    );
+
+    let write = writer.write_adapter().expect("write pool");
+    let inserted = write
+        .execute_statement(
+            "INSERT INTO seeded (id, name) VALUES (1000, 'from-write-pool')",
+            false,
+            5 * 1024 * 1024,
+        )
+        .await
+        .expect("insert through write pool");
+    assert_eq!(inserted.rows_affected, 1);
+
+    // Both halves on the same source (§20.9): the row written through the write
+    // pool is visible to the read pool, which still refuses to write.
+    let read_back = writer
+        .adapter()
+        .execute_readonly(
+            "SELECT name FROM seeded WHERE id = 1000",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("read back through read pool");
+    assert_eq!(read_back.row_count, 1, "{:?}", read_back.rows);
+
+    let denied = writer
+        .adapter()
+        .execute_readonly(
+            "INSERT INTO seeded (id, name) VALUES (1001, 'via-read-pool')",
+            QueryLimits::default(),
+        )
+        .await;
+    let err = denied.expect_err("read-only pool accepted a write");
+    match &err {
+        PlatformError::DatabaseError(sqlx::Error::Database(e)) => {
+            // MySQL reports 1792 with SQLSTATE 25006; `code()` is the SQLSTATE.
+            assert_eq!(e.code().as_deref(), Some("25006"), "unexpected: {err}");
+        }
+        other => panic!("unexpected error: {other:?}"),
+    }
 
     let report = registry.health_check("mysql").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
