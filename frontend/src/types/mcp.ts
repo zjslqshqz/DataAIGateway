@@ -38,10 +38,27 @@ export interface ExternalTarget {
   tenant_id?: string
   name: string
   url: string
-  transport: 'http' | 'stdio'
+  /**
+   * 传输形态（`docs/interfaces.md §18.3`）：本期**只有** `http`。
+   * 其它形态在 `POST /api/v1/mcp/external` 入口即 400，不进登记表。
+   */
+  transport: 'http'
   auth_ref?: unknown
   enabled: boolean
   created_at?: string
+}
+
+/**
+ * `POST /api/v1/mcp/external` 请求体。
+ *
+ * `transport` 在类型上锁死为 `http`，让「发出不受支持的传输形态」在编译期就不可能
+ * （运行时由后端入口校验兜底，§18.3）。
+ */
+export interface ExternalTargetPayload {
+  name: string
+  url: string
+  transport: 'http'
+  enabled: boolean
 }
 
 /**

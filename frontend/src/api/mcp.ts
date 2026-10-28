@@ -1,6 +1,7 @@
 import { request } from './request'
 import type {
   ExternalTarget,
+  ExternalTargetPayload,
   McpTool,
   PromptBody,
   PromptList,
@@ -45,7 +46,7 @@ export function listExternal() {
   return request<ExternalTarget[]>({ url: '/mcp/external', method: 'get' })
 }
 
-export function createExternal(data: Partial<ExternalTarget>) {
+export function createExternal(data: ExternalTargetPayload) {
   return request<ExternalTarget>({ url: '/mcp/external', method: 'post', data })
 }
 

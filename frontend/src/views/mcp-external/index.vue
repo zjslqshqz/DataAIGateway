@@ -19,7 +19,7 @@
     <a-table-column key="name" :title="$t('mcpExternal.name')" data-index="name" :sorter="byString('name')" />
     <a-table-column key="transport" :title="$t('mcpExternal.transport')" :width="100">
       <template #default="{ record }">
-        <a-tag :color="record.transport === 'http' ? 'blue' : 'green'">{{ record.transport }}</a-tag>
+        <a-tag color="blue">{{ record.transport }}</a-tag>
       </template>
     </a-table-column>
     <a-table-column key="url" :title="$t('mcpExternal.url')" data-index="url" />
@@ -64,11 +64,9 @@
       >
         <a-input v-model:value="form.url" data-testid="ext-url" placeholder="https://..." />
       </a-form-item>
-      <a-form-item :label="$t('mcpExternal.transport')" name="transport">
-        <!-- stdio is rejected by the API (400, interfaces §18.3): http only. -->
-        <a-select v-model:value="form.transport" data-testid="ext-transport">
-          <a-select-option value="http">HTTP</a-select-option>
-        </a-select>
+      <a-form-item :label="$t('mcpExternal.transport')" :extra="$t('mcpExternal.httpOnlyHint')">
+        <!-- 本期只支持 http：其它传输形态在接口入口即 400（interfaces §18.3），故不提供选择项。 -->
+        <span data-testid="ext-transport">HTTP</span>
       </a-form-item>
       <a-form-item :label="$t('mcpExternal.enabled')">
         <a-switch v-model:checked="form.enabled" data-testid="ext-enabled" />
@@ -95,7 +93,7 @@ import AppListPage from '@/components/AppListPage.vue'
 import { byDate, byString, useClientPagination } from '@/composables/useTableQuery'
 import * as mcpApi from '@/api/mcp'
 import { errorMessage } from '@/utils/errorMessage'
-import type { ExternalTarget } from '@/types/mcp'
+import type { ExternalTarget, ExternalTargetPayload } from '@/types/mcp'
 
 const { t } = useI18n()
 const formRef = ref<FormInstance>()
@@ -110,7 +108,6 @@ const { pagination, onTableChange } = useClientPagination(targets)
 const form = reactive({
   name: '',
   url: '',
-  transport: 'http' as 'http' | 'stdio',
   enabled: true,
 })
 
@@ -129,7 +126,6 @@ async function load() {
 function openCreate() {
   form.name = ''
   form.url = ''
-  form.transport = 'http'
   form.enabled = true
   drawerOpen.value = true
 }
@@ -146,12 +142,14 @@ async function onSave() {
   }
   saving.value = true
   try {
-    await mcpApi.createExternal({
+    const payload: ExternalTargetPayload = {
       name: form.name,
       url: form.url,
-      transport: form.transport,
+      // 本期唯一支持的传输形态（§18.3）；后端对其它形态返回 400。
+      transport: 'http',
       enabled: form.enabled,
-    })
+    }
+    await mcpApi.createExternal(payload)
     message.success(t('common.save'))
     close()
     await load()

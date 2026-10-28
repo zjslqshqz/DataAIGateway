@@ -405,6 +405,7 @@ export default {
     url: 'URL',
     urlRequired: 'Please enter a URL',
     transport: 'Transport',
+    httpOnlyHint: 'HTTP transport only for now; other forms are rejected by the API',
     enabled: 'Status',
     createdAt: 'Created at',
     deleteConfirm: 'Delete external MCP target {name}?',
