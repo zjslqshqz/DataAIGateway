@@ -149,13 +149,13 @@ config/   默认配置 default.yaml
 | `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 **password（默认）** / env / vault / k8s + 连接池参数 + schema 白名单，含环境变量名格式校验；inline 明文仅后端受 `PLATFORM_ALLOW_INLINE_CREDENTIALS` 控制，前端不提供入口） |
 | `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
 | `/mcp-tools` | MCP 工具 | 工具按数据源分组、**按 JSON Schema 渲染的动态参数表单**、调用结果展示、Schema 浏览器 |
-| `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps` + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
+| `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps`/**`daily_quota`（§10.2，空 = 不限额，填 0 前端拦截）** + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
 | `/mcp-resources` | 资源浏览 | 列出可见资源与资源模板，点击读取并按 mimeType 展示（JSON 美化 / SQL 原文） |
 | `/mcp-prompts` | 提示词 | 按 `PromptSpec.arguments` 生成表单（必填校验）→ 渲染 → 展示 role + 消息正文 |
-| `/mcp-external` | 外部 MCP 目标 | 列表（名称/传输方式/地址/状态）、新增抽屉（name/url/transport/enabled）、删除（仅 admin） |
+| `/mcp-external` | 外部 MCP 目标 | 列表（名称/传输方式/地址/状态）、新增抽屉（name/url/enabled）、删除（仅 admin）。**M10 P0-3（2026-10-28）起传输固定 `http`**：类型上锁死为 `'http'`，表单不再提供选择；e2e 见 `16-mcp-external.spec.ts` |
 | `/mcp-debug` | 调试与联调 | 调用模板（**存 localStorage**，`dai.toolTemplates.v1`）保存/加载/一键复现；生成 stdio 与 HTTP 的 MCP 客户端配置片段（含协议版本与 `Mcp-Name` 提示） |
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
-| `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings |
+| `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings；**`per_datasource_qps` 可填 0 = 关闭按数据源限流**（2026-10-28，D4）。该页保存此前因请求体形状错误一直 422（见 §7 #17），已同批修复 |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
 | `/users` | 用户管理 | 列表（**FE1 起服务端分页**，不再 `page_size:100` 静默截断）/ 创建 / 改角色（**FE3 起二次确认**，失败回滚）/ 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
 | `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 普通删除 / **级联删除**（M9：危险弹窗 + 逐字符输入租户 id + 归档路径/行数提示；`default` 行两个删除入口禁用）—— 普通删除/租户 CRUD 为 B4（2026-10-15），级联入口为 M9（2026-10-27，PR #53） |
@@ -274,7 +274,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色×五权限**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
 | resources / prompts（§12） | ✅ 单测 + **真实传输集成测试**（`platform-gateway/tests/mcp_resources_http.rs`：真起 `serve_http` + SSE + JWT + 真 SQLite，裸 TCP 打 5 个方法）；另起真实服务验证 REST 4 端点与 MCP 5 方法（含 `read` 返回 `{"schemas":["main"]}`、`get` 渲染真实列清单、被限缩的 viewer 渲染他源数据得 403） |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
-| 前端 e2e（Playwright，14 spec） | ✅ 2026-10-15 基线 **24 passed / 2 skipped / 0 failed**（13 spec / 26 用例；2 处 skip 为预期：`03-encryption` 直连 PG 需 `E2E_DB_CHECK`、`10` 无可用提示词）；M7 新增 `14-tenant-login.spec.ts`（8 例），PR #45 `e2e-ci` 通过 |
+| 前端 e2e（Playwright，17 spec） | ✅ 2026-10-15 基线 **24 passed / 2 skipped / 0 failed**（13 spec / 26 用例；2 处 skip 为预期：`03-encryption` 直连 PG 需 `E2E_DB_CHECK`、`10` 无可用提示词）；M7 新增 `14-tenant-login.spec.ts`（8 例），PR #45 `e2e-ci` 通过 |
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
 | 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
@@ -288,6 +288,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **Helm/HPA + 迁移 Job 验证（2026-10-27，Docker + PG16）** | ✅ `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 全绿；真 PG16 端到端四步：① 未迁移 + `PLATFORM_SKIP_MIGRATE=1` **拒绝启动**并打印 pending 版本；② `platform-cli db migrate` 成功且**重复执行幂等**；③ 已迁移 + skip ⇒ 正常起服务、`/api/v1/health` 200、日志确认跳过迁移；④ 不带 skip（默认行为）同样正常。`helm lint` + `helm template` 三种形态（默认 / HPA+RWX / 精简）与 1 个反向用例（HPA+RWO 必须渲染失败）通过。**未验证**：真集群 `kubectl --dry-run=server` / Pod Ready / HPA 实际扩缩 |
 | **供应链门禁 + SBOM 代码级验证（2026-10-27，Docker 29.6 + 真镜像）** | ✅ 依赖升级后 `cargo check --workspace --all-targets` 全绿；`pnpm install --frozen-lockfile` + `pnpm build` 通过；`cargo audit` 由 18 条降至 **0 条未登记**（10 条已登记 ignore，2 条 unmaintained 仅告警）；`trivy fs` 有白名单 **exit 0**、去掉白名单 **exit 1**；本地构建 allinone 镜像 `trivy image --ignore-unfixed` **0 个可修 HIGH/CRITICAL**；CycloneDX SBOM 实测 1.6 / 115 components。**未验证**：CNB 实跑、arm64 构建 |
 | **M9 第二波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #57–#59 全绿：FE1 排序 `cargo fmt/clippy` 通过，真实 PG repos 22 / tenant_api 11，`pnpm verify` 通过；CI5b-2 的 8 个 k8s YAML 解析 + 30 项跨文件断言通过，image-build 5m1s；promtool 本地 config/rules 通过（6 条），CNB security-ci 实跑通过 |
+| **M10 前端可达性（2026-10-28，PR #83 / #84）** | ✅ 两分支各跑一次 `corepack pnpm verify`（format:check / lint / stylelint / type-check / build）全绿；CI：`frontend-ci` 48–58s、`e2e-ci` **3m0s / 2m59s** 均 success（17 spec）。**过程中发现并修复两个真问题**：① ant-design-vue `InputNumber` 把 `data-testid` 透传到内部 `<input>`，spec 多套 `.locator('input')` 取不到 → 直接取 testid；② 设置页 `PUT /api/v1/settings` 一直 **422**（前端发扁平 key、服务端 DTO 要 `{settings:{...}}`），修复后保存可用。**未验证**：`per_datasource_qps=0` 的运行时限流行为（已有单测 `zero_per_datasource_qps_disables_the_per_source_limit`）。 |
 | **M10 P0-3 策略端点收口（2026-10-28，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；新增 `platform-admin/tests/tool_policy_http.rs` **5/5**（联邦策略往返并回查 `tool_policies(tenant, target, bare_tool)`、含下划线的目标名按最长前缀拆分、数据源未知工具仍 400、跨租户目标不可寻址、非法/空工具名 400）；`platform-admin` 全部 test binary 通过（tenant_api 11、api_keys_http、sql_precheck_http、tool_policy_http 5）。**反向验证**：把 `resolve_qualified` 换回 `128cb53` 的旧实现后，联邦三例（往返 / 下划线 / 跨租户）立即 FAILED（`left: 400, right: 200`），恢复后 5/5 转绿——证明用例非恒真。**未验证**：CNB 流水线、e2e（本批无前端改动） |
 | **M10 P0-3 联邦接线代码级验证（2026-10-28，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿（干净库）；`gateway` federation **9/9**、`storage` external_target_unique **2/2**、`storage` repos **24/24**（`--test-threads=1`）；前端 `pnpm verify` 通过。**反向验证**：①把 `list_tools` 的租户判定改回 `\|\| role == Admin` 后隔离用例必红（契约 §18.3 DoD，实现方自述已覆盖）；②删除 `uq_external_targets_name` 后并发同名用例变红（本批实测：输家不再 409、行数为 2）。**未验证**：`15-api-keys.spec.ts` 等 e2e 实跑（需完整栈）、CNB 流水线、真集群；`repos` 有两个**既有** retention 用例在默认并行下 flaky（main 基线同样 2/2 失败，见 §7 #15） |
 
@@ -354,7 +355,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **本批未收口（下一波）**：
       - ~~策略端点只做了一半~~：✅ 已收口（2026-10-28，见 §7 #16）。`resolve_qualified` 现按「本租户数据源 id ∪ 本租户外部目标 name」解析，联邦工具 `<target>_<tool>` 可读可写策略；数据源目标仍只接受 `BASE_TOOLS`。
       - 原生替换的「无空窗」只有结构性保证（单次 swap），未写成可断言用例（微秒级采样会 flaky）。
-      - `/mcp-external` 页仅删了 `stdio` 选项，表单类型仍是 `'http' | 'stdio'`；无该页 e2e。
+      - ~~`/mcp-external` 页仅删了 `stdio` 选项，表单类型仍是 `'http' | 'stdio'`；无该页 e2e~~：✅ 已收口（2026-10-28，PR #83）——类型锁死 `'http'`，新增 `e2e/16-mcp-external.spec.ts`（含 stdio→400 反向用例）。
 
 15. **（既有，非本批引入）`platform-storage/tests/repos.rs` 两个 retention 用例在默认并行下不稳定**：`retention_global_pass_excludes_overridden_tenants`（`:1029` 断言全局 `deleted==1`）与 `count_expired_for_tenant_previews_one_tenant`（`:1090` 断言全局 `==3`）用**全表计数**，而 `lock_audit_table()` 只是**进程内** `tokio::Mutex`，其它并行用例插入的过期审计行会被计入。
     - **证据（2026-10-28）**：`main@42e3c5c` 在**全新库**上连跑两次分别 23/24、22/24 失败；同一份二进制换 `--test-threads=1` 则 24/24 通过；单独跑该用例通过。P0-3 分支同样现象（**非本批回归**）。
@@ -365,6 +366,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - 联邦目标接受任意**非空**裸远端工具名（§18.3 原样透传），空后缀 400；
     - 目标取**登记表视图**（含已降级 / 禁用），离线目标仍可预配置策略；跨租户目标不可见（400，不做存在性探针）。
     - **契约无变更**（§18.3「策略维度」原本就是这个形状，本批只补实现）。**验证**见 §6「M10 P0-3 策略端点收口」行。
+
+17. **设置页保存一直 422（2026-10-28 发现并修复，PR #84）**：`PUT /api/v1/settings` 的服务端 DTO 是 `{ "settings": { ... } }`（`platform-admin/src/dto.rs:640`），而前端 `settingsApi.update` 自初版起发的是**扁平 key**，axum 的 `Json` 提取直接返回 **422**。因此「系统设置」页的保存（限流参数与主题切换）在 2026-10-28 之前**始终不可用**，此前没有任何用例覆盖该路径。
+    - **修复**：`frontend/src/api/settings.ts` 包一层 `{ settings: data }`；`e2e/17-tool-policy-quota.spec.ts` 覆盖「填 0 → 保存 → 回读 0」后转绿。
+    - **教训**：`pnpm verify`（类型/构建）与后端契约不校验请求体形状，只有端到端用例能发现；新增 UI 保存路径时应同时补一条 e2e。
 
 
 
