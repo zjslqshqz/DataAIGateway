@@ -47,10 +47,13 @@ async fn postgres_builds_pool_and_lists_tables() {
         .connect(&admin_url)
         .await
         .expect("connect to seed");
-    sqlx::query("CREATE TABLE seeded (id INT PRIMARY KEY, name TEXT)")
-        .execute(&pool)
-        .await
-        .expect("create table");
+    for stmt in [
+        "CREATE TABLE seeded (id INT PRIMARY KEY, name TEXT)",
+        "CREATE SCHEMA secret",
+        "CREATE TABLE secret.hidden (id INT PRIMARY KEY)",
+    ] {
+        sqlx::query(stmt).execute(&pool).await.expect("seed schema");
+    }
 
     std::env::set_var("DS_TEST_PG_PW", "postgres");
     let registry = DataSourceRegistry::new();
@@ -83,6 +86,53 @@ async fn postgres_builds_pool_and_lists_tables() {
         tables.iter().any(|t| t.name == "seeded"),
         "seeded table missing"
     );
+
+    // B1 (`docs/interfaces.md` §8.3 #5): the registration above has an empty
+    // allow-list and therefore still sees `secret` — that is the control half,
+    // so the filtered assertions below cannot pass vacuously.
+    let open_schemas = handle.adapter().list_schemas().await.expect("list schemas");
+    assert!(
+        open_schemas.iter().any(|s| s == "secret"),
+        "{open_schemas:?}"
+    );
+    assert!(!handle
+        .adapter()
+        .search_schema("hidden")
+        .await
+        .expect("search")
+        .is_empty());
+
+    let mut restricted_spec = spec.clone();
+    restricted_spec.id = "pg-restricted".into();
+    restricted_spec.allowed_schemas = vec!["public".into()];
+    let restricted = registry
+        .register_from_spec(&restricted_spec, &EnvResolver)
+        .await
+        .expect("register restricted postgres");
+
+    let schemas = restricted
+        .adapter()
+        .list_schemas()
+        .await
+        .expect("list schemas");
+    assert!(schemas.iter().any(|s| s == "public"), "{schemas:?}");
+    assert!(
+        !schemas.iter().any(|s| s == "secret"),
+        "`secret` leaked into list_schemas: {schemas:?}"
+    );
+    assert!(
+        restricted
+            .adapter()
+            .search_schema("hidden")
+            .await
+            .expect("search")
+            .is_empty(),
+        "`secret.hidden` leaked into search_schema"
+    );
+    assert!(matches!(
+        restricted.adapter().list_tables(Some("secret")).await,
+        Err(PlatformError::Forbidden)
+    ));
 
     let report = registry.health_check("pg").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
@@ -149,96 +199,4 @@ async fn mysql_builds_pool_and_lists_tables() {
 
     let report = registry.health_check("mysql").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
-}
-
-/// B1 (`docs/interfaces.md` §8.3 #5) against a real PostgreSQL: the allow-list
-/// filters discovery and rejects out-of-scope `schema` arguments.
-///
-/// Reverse case: the second registration has an **empty** allow-list and does
-/// see `secret` — remove the filter and the first half of this test goes red.
-#[tokio::test]
-#[ignore = "requires Docker (testcontainers)"]
-async fn postgres_schema_allow_list_filters_discovery() {
-    let container =
-        with_optional_port(Postgres::default(), 5432, "PLATFORM_TESTCONTAINERS_PG_PORT")
-            .start()
-            .await
-            .expect("start postgres");
-    let host = host_of(&container).await;
-    let port = container
-        .get_host_port_ipv4(5432)
-        .await
-        .expect("postgres port");
-
-    let admin_url = format!("postgres://postgres:postgres@{host}:{port}/postgres");
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(1)
-        .connect(&admin_url)
-        .await
-        .expect("connect to seed");
-    for stmt in [
-        "CREATE SCHEMA secret",
-        "CREATE TABLE seeded (id INT PRIMARY KEY)",
-        "CREATE TABLE secret.hidden (id INT PRIMARY KEY)",
-    ] {
-        sqlx::query(stmt).execute(&pool).await.expect("seed schema");
-    }
-
-    std::env::set_var("DS_TEST_PG_PW", "postgres");
-    let registry = DataSourceRegistry::new();
-    let mut spec = DataSourceSpec::new(
-        "pg-b1",
-        "t1",
-        DatabaseType::Postgres,
-        CredentialRef::Env {
-            var: "DS_TEST_PG_PW".into(),
-        },
-    );
-    spec.host = Some(host);
-    spec.port = Some(port);
-    spec.database = Some("postgres".into());
-    spec.username = Some("postgres".into());
-    spec.pool = pool_config();
-    spec.allowed_schemas = vec!["public".into()];
-
-    let handle = registry
-        .register_from_spec(&spec, &EnvResolver)
-        .await
-        .expect("register postgres");
-    let adapter = handle.adapter();
-
-    let schemas = adapter.list_schemas().await.expect("list schemas");
-    assert!(schemas.iter().any(|s| s == "public"), "{schemas:?}");
-    assert!(
-        !schemas.iter().any(|s| s == "secret"),
-        "`secret` leaked into list_schemas: {schemas:?}"
-    );
-    assert!(
-        adapter
-            .search_schema("hidden")
-            .await
-            .expect("search")
-            .is_empty(),
-        "`secret.hidden` leaked into search_schema"
-    );
-    assert!(matches!(
-        adapter.list_tables(Some("secret")).await,
-        Err(PlatformError::Forbidden)
-    ));
-
-    // Control: with no allow-list the same server does expose `secret`.
-    spec.id = "pg-b1-open".into();
-    spec.allowed_schemas = Vec::new();
-    let open = registry
-        .register_from_spec(&spec, &EnvResolver)
-        .await
-        .expect("register open postgres");
-    let schemas = open.adapter().list_schemas().await.expect("list schemas");
-    assert!(schemas.iter().any(|s| s == "secret"), "{schemas:?}");
-    assert!(!open
-        .adapter()
-        .search_schema("hidden")
-        .await
-        .expect("search")
-        .is_empty());
 }
