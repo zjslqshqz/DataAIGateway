@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use platform_core::{GrantKind, GrantStore, PlatformError, PolicyStore, TenantContext, ToolPolicy};
-use platform_datasource::DataSourceRegistry;
+use platform_datasource::{DataSourceRegistry, QueryLimits};
 use serde_json::{json, Value};
 
 use crate::sql_guard::guard_sql;
@@ -302,7 +302,20 @@ impl DatabaseTools {
                 "execute_query" => {
                     let sql = req_str(args, "sql")?;
                     guard_sql(handle.db_type(), &sql, handle.allowed_schemas())?;
-                    json!(adapter.execute_readonly(&sql, limit).await?)
+                    // §19.1: the adapter stops reading at the budget instead of
+                    // materialising the whole result; `enforce_byte_limit`
+                    // below stays as the second line of defence.
+                    json!(
+                        adapter
+                            .execute_readonly(
+                                &sql,
+                                QueryLimits {
+                                    max_rows: limit,
+                                    max_bytes,
+                                },
+                            )
+                            .await?
+                    )
                 }
                 "sample_data" => {
                     let table = req_str(args, "table")?;
