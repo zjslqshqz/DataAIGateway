@@ -12,6 +12,19 @@ use sqlx::{AssertSqlSafe, Column, MySqlPool, PgPool, Row, SqlitePool};
 /// Number of rows fetched from the database before truncation is applied.
 const HARD_FETCH_CAP: usize = 10_000;
 
+/// Outcome of one privileged statement (`docs/interfaces.md` §20.4 #8).
+///
+/// Only the **first** result set is returned; statements that produce no rows
+/// (DDL / DML) leave `columns` and `rows` empty and report `rows_affected`.
+#[derive(Debug, Clone, Default)]
+pub struct StatementOutcome {
+    pub rows_affected: u64,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<serde_json::Value>>,
+    pub truncated: bool,
+    pub duration_ms: u64,
+}
+
 /// Read-only access to one database.
 #[async_trait]
 pub trait DatabaseAdapter: Send + Sync {
@@ -33,6 +46,20 @@ pub trait DatabaseAdapter: Send + Sync {
     /// Executes an already-validated read-only statement, truncating to `limit` rows.
     async fn execute_readonly(&self, sql: &str, limit: usize)
         -> Result<QueryResult, PlatformError>;
+
+    /// Execute **one** already-classified write statement on the writable pool
+    /// (§20.4). Callers split and vet the SQL; this only runs it. `max_bytes`
+    /// caps the size of the returned `rows` array (same accounting as §19.1).
+    ///
+    /// `expect_rows` selects the streaming path (statements that return a result
+    /// set, e.g. `CALL` or `DML ... RETURNING`); otherwise the driver's
+    /// `rows_affected` is returned without buffering anything.
+    async fn execute_statement(
+        &self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError>;
 
     async fn sample_data(
         &self,
@@ -152,9 +179,58 @@ fn sqlite_value(row: &sqlx::sqlite::SqliteRow, idx: usize) -> serde_json::Value 
     serde_json::Value::Null
 }
 
-// ---------------------------------------------------------------------------
-// PostgreSQL
-// ---------------------------------------------------------------------------
+/// Drain a statement row stream into (columns, rows, truncated), capped by
+/// max_bytes -- the same accounting as the read path (section 20.4 #8).
+macro_rules! collect_write {
+    ($stream:expr, $max_bytes:expr, $convert:expr) => {{
+        let max_bytes = $max_bytes.max(1);
+        let mut columns: Vec<String> = Vec::new();
+        let mut rows: Vec<Vec<serde_json::Value>> = Vec::new();
+        let mut bytes = 2usize;
+        let mut truncated = false;
+        let mut failure: Option<PlatformError> = None;
+
+        let stream = $stream;
+        futures_util::pin_mut!(stream);
+        while let Some(item) = futures_util::StreamExt::next(&mut stream).await {
+            let row = match item {
+                Ok(row) => row,
+                Err(err) => {
+                    failure = Some(err.into());
+                    break;
+                }
+            };
+            if columns.is_empty() {
+                columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+            }
+            if rows.len() >= HARD_FETCH_CAP {
+                truncated = true;
+                break;
+            }
+            let values: Vec<serde_json::Value> = (0..row.columns().len())
+                .map(|i| $convert(&row, i))
+                .collect();
+            let len = serde_json::to_string(&values).map(|s| s.len()).unwrap_or(0);
+            let sep = if rows.is_empty() { 0 } else { 1 };
+            if !rows.is_empty() && bytes + sep + len > max_bytes {
+                truncated = true;
+                break;
+            }
+            bytes += sep + len;
+            let oversize = bytes > max_bytes;
+            rows.push(values);
+            if oversize {
+                truncated = true;
+                break;
+            }
+        }
+
+        match failure {
+            Some(err) => Err(err),
+            None => Ok((columns, rows, truncated)),
+        }
+    }};
+}
 
 pub struct PgAdapter {
     pool: PgPool,
@@ -422,6 +498,41 @@ impl DatabaseAdapter for PgAdapter {
         result.row_count = result.rows.len();
         result.truncated = truncated;
         Ok(result)
+    }
+
+    async fn execute_statement(
+        &self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError> {
+        let started = std::time::Instant::now();
+        let mut tx = self.pool.begin().await?;
+        let timeout_ms = (self.timeout_secs.max(1) * 1000) as i64;
+        sqlx::query(AssertSqlSafe(format!(
+            "SET LOCAL statement_timeout = {timeout_ms}"
+        )))
+        .execute(&mut *tx)
+        .await?;
+        let (rows_affected, columns, rows, truncated) = if expect_rows {
+            let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *tx);
+            let (columns, rows, truncated) = collect_write!(stream, max_bytes, pg_value)?;
+            (0, columns, rows, truncated)
+        } else {
+            let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+                .execute(&mut *tx)
+                .await?;
+            (result.rows_affected(), Vec::new(), Vec::new(), false)
+        };
+        // One statement per call: committing is the autocommit of section 20.4 #3.
+        tx.commit().await?;
+        Ok(StatementOutcome {
+            rows_affected,
+            columns,
+            rows,
+            truncated,
+            duration_ms: started.elapsed().as_millis() as u64,
+        })
     }
 
     async fn sample_data(
@@ -712,6 +823,57 @@ impl DatabaseAdapter for MySqlAdapter {
         Ok(result)
     }
 
+    async fn execute_statement(
+        &self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError> {
+        let started = std::time::Instant::now();
+        let mut conn = self.pool.acquire().await?;
+        // No READ ONLY here: this pool exists to write (section 20.2).
+        sqlx::raw_sql("START TRANSACTION")
+            .execute(&mut *conn)
+            .await?;
+        let outcome = async {
+            if expect_rows {
+                let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *conn);
+                let (columns, rows, truncated) = collect_write!(stream, max_bytes, mysql_value)?;
+                Ok::<StatementOutcome, PlatformError>(StatementOutcome {
+                    rows_affected: 0,
+                    columns,
+                    rows,
+                    truncated,
+                    duration_ms: 0,
+                })
+            } else {
+                let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+                    .execute(&mut *conn)
+                    .await?;
+                Ok::<StatementOutcome, PlatformError>(StatementOutcome {
+                    rows_affected: result.rows_affected(),
+                    duration_ms: 0,
+                    ..StatementOutcome::default()
+                })
+            }
+        }
+        .await;
+        let outcome: StatementOutcome = match outcome {
+            Ok(outcome) => {
+                sqlx::raw_sql("COMMIT").execute(&mut *conn).await?;
+                outcome
+            }
+            Err(err) => {
+                let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *conn).await;
+                return Err(err);
+            }
+        };
+        Ok(StatementOutcome {
+            duration_ms: started.elapsed().as_millis() as u64,
+            ..outcome
+        })
+    }
+
     async fn sample_data(
         &self,
         schema: Option<&str>,
@@ -947,6 +1109,47 @@ impl DatabaseAdapter for SqliteAdapter {
         result.row_count = result.rows.len();
         result.truncated = truncated;
         Ok(result)
+    }
+
+    async fn execute_statement(
+        &self,
+        sql: &str,
+        expect_rows: bool,
+        max_bytes: usize,
+    ) -> Result<StatementOutcome, PlatformError> {
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(self.timeout_secs.max(1)),
+            async {
+                if expect_rows {
+                    let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&self.pool);
+                    let (columns, rows, truncated) =
+                        collect_write!(stream, max_bytes, sqlite_value)?;
+                    Ok::<StatementOutcome, PlatformError>(StatementOutcome {
+                        rows_affected: 0,
+                        columns,
+                        rows,
+                        truncated,
+                        duration_ms: 0,
+                    })
+                } else {
+                    let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+                        .execute(&self.pool)
+                        .await?;
+                    Ok::<StatementOutcome, PlatformError>(StatementOutcome {
+                        rows_affected: result.rows_affected(),
+                        duration_ms: 0,
+                        ..StatementOutcome::default()
+                    })
+                }
+            },
+        )
+        .await
+        .map_err(|_| PlatformError::Internal("statement timed out".into()))??;
+        Ok(StatementOutcome {
+            duration_ms: started.elapsed().as_millis() as u64,
+            ..outcome
+        })
     }
 
     async fn sample_data(

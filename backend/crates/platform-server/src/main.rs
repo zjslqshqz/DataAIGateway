@@ -187,6 +187,7 @@ async fn main() -> anyhow::Result<()> {
                 max_rows: cfg.mcp.max_result_rows,
                 max_bytes: cfg.mcp.max_result_bytes,
                 timeout_secs: cfg.mcp.query_timeout_secs,
+                privileged_write_enabled: cfg.mcp.privileged_write_enabled,
             },
         )
         .with_policies(policies.clone())

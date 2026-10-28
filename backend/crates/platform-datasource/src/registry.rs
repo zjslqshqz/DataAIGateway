@@ -26,6 +26,9 @@ pub struct DataSourceHandle {
     /// Master-key version backing an encrypted credential, if any.
     key_version: Option<i32>,
     adapter: Arc<dyn DatabaseAdapter>,
+    /// Separate, non-read-only pool for the privileged write tool (§20.2).
+    /// `None` unless the data source opted in with `write_enabled`.
+    write_adapter: Option<Arc<dyn DatabaseAdapter>>,
 }
 
 impl std::fmt::Debug for DataSourceHandle {
@@ -35,6 +38,7 @@ impl std::fmt::Debug for DataSourceHandle {
             .field("tenant_id", &self.tenant_id)
             .field("db_type", &self.db_type)
             .field("readonly", &self.readonly)
+            .field("write_enabled", &self.write_adapter.is_some())
             .field("key_version", &self.key_version)
             .finish()
     }
@@ -69,6 +73,12 @@ impl DataSourceHandle {
     }
     pub fn adapter(&self) -> Arc<dyn DatabaseAdapter> {
         self.adapter.clone()
+    }
+
+    /// Writable adapter for the privileged write tool (§20.2). `None` when the
+    /// data source did not opt in — callers must treat that as "tool absent".
+    pub fn write_adapter(&self) -> Option<Arc<dyn DatabaseAdapter>> {
+        self.write_adapter.clone()
     }
 }
 
@@ -192,53 +202,13 @@ impl DataSourceRegistry {
         };
         let secret = password.as_ref().map(|p| p.expose_secret()).unwrap_or("");
 
-        let adapter: Arc<dyn DatabaseAdapter> = match spec.db_type {
-            DatabaseType::Postgres => {
-                let url = network_url("postgres", spec, secret, 5432)?;
-                let pool = sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(spec.pool.max_connections)
-                    .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
-                    .connect(&url)
-                    .await?;
-                Arc::new(PgAdapter::new(
-                    pool,
-                    spec.allowed_schemas.clone(),
-                    spec.statement_timeout_secs,
-                    spec.readonly,
-                ))
-            }
-            DatabaseType::Mysql => {
-                let url = network_url("mysql", spec, secret, 3306)?;
-                let pool = sqlx::mysql::MySqlPoolOptions::new()
-                    .max_connections(spec.pool.max_connections)
-                    .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
-                    .connect(&url)
-                    .await?;
-                Arc::new(MySqlAdapter::new(
-                    pool,
-                    spec.allowed_schemas.clone(),
-                    spec.statement_timeout_secs,
-                    spec.readonly,
-                ))
-            }
-            DatabaseType::Sqlite => {
-                let path = spec.database.clone().unwrap_or_default();
-                let mut opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
-                if spec.readonly {
-                    opts = opts.read_only(true).create_if_missing(false);
-                } else {
-                    opts = opts.create_if_missing(true);
-                }
-                let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                    .max_connections(spec.pool.max_connections)
-                    .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
-                    .connect_with(opts)
-                    .await?;
-                Arc::new(
-                    SqliteAdapter::new(pool, spec.statement_timeout_secs)
-                        .with_allowed_schemas(spec.allowed_schemas.clone()),
-                )
-            }
+        let adapter = build_adapter(spec, secret, spec.readonly).await?;
+        // §20.2: the write path gets its own pool; it never shares a read-only
+        // connection, so the read-only session default cannot leak into it.
+        let write_adapter = if spec.write_enabled {
+            Some(build_adapter(spec, secret, false).await?)
+        } else {
+            None
         };
 
         let handle = DataSourceHandle {
@@ -250,10 +220,68 @@ impl DataSourceRegistry {
             fingerprint,
             key_version,
             adapter,
+            write_adapter,
         };
         self.register(handle.clone());
         Ok(handle)
     }
+}
+
+/// Build one adapter over a fresh pool. `readonly` is passed explicitly so the
+/// write pool (§20.2) can use the same code path with the guarantee switched off.
+async fn build_adapter(
+    spec: &DataSourceSpec,
+    secret: &str,
+    readonly: bool,
+) -> Result<Arc<dyn DatabaseAdapter>, PlatformError> {
+    Ok(match spec.db_type {
+        DatabaseType::Postgres => {
+            let url = network_url("postgres", spec, secret, 5432)?;
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(spec.pool.max_connections)
+                .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
+                .connect(&url)
+                .await?;
+            Arc::new(PgAdapter::new(
+                pool,
+                spec.allowed_schemas.clone(),
+                spec.statement_timeout_secs,
+                readonly,
+            ))
+        }
+        DatabaseType::Mysql => {
+            let url = network_url("mysql", spec, secret, 3306)?;
+            let pool = sqlx::mysql::MySqlPoolOptions::new()
+                .max_connections(spec.pool.max_connections)
+                .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
+                .connect(&url)
+                .await?;
+            Arc::new(MySqlAdapter::new(
+                pool,
+                spec.allowed_schemas.clone(),
+                spec.statement_timeout_secs,
+                readonly,
+            ))
+        }
+        DatabaseType::Sqlite => {
+            let path = spec.database.clone().unwrap_or_default();
+            let mut opts = sqlx::sqlite::SqliteConnectOptions::new().filename(&path);
+            if readonly {
+                opts = opts.read_only(true).create_if_missing(false);
+            } else {
+                opts = opts.create_if_missing(true);
+            }
+            let pool = sqlx::sqlite::SqlitePoolOptions::new()
+                .max_connections(spec.pool.max_connections)
+                .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
+                .connect_with(opts)
+                .await?;
+            Arc::new(
+                SqliteAdapter::new(pool, spec.statement_timeout_secs)
+                    .with_allowed_schemas(spec.allowed_schemas.clone()),
+            )
+        }
+    })
 }
 
 /// Whether a registered handle must be replaced because its connection

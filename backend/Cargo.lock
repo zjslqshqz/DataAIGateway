@@ -3265,6 +3265,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "dashmap",
+ "futures-util",
  "hashicorp_vault",
  "k8s-openapi",
  "kube",
@@ -3322,6 +3323,7 @@ name = "platform-mcp-server"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "metrics",
  "platform-core",
  "platform-datasource",
  "rust-mcp-sdk",

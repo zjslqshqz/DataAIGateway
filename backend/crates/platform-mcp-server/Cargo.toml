@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 platform-core = { path = "../platform-core" }
+metrics = { workspace = true }
 platform-datasource = { path = "../platform-datasource" }
 rust-mcp-sdk = { workspace = true }
 sqlparser = { workspace = true }

@@ -4,13 +4,15 @@
 //! `docs/interfaces.md` §8.2) so that routing can recover the target.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use platform_core::{GrantKind, GrantStore, PlatformError, PolicyStore, TenantContext, ToolPolicy};
-use platform_datasource::DataSourceRegistry;
+use platform_core::{
+    GrantKind, GrantStore, Permission, PlatformError, PolicyStore, TenantContext, ToolPolicy,
+};
+use platform_datasource::{DataSourceHandle, DataSourceRegistry};
 use serde_json::{json, Value};
 
-use crate::sql_guard::guard_sql;
+use crate::sql_guard::{guard_sql, guard_statements, VettedStatement};
 
 /// Result-size limits applied to every tool call.
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +20,8 @@ pub struct Limits {
     pub max_rows: usize,
     pub max_bytes: usize,
     pub timeout_secs: u64,
+    /// Global master switch for the privileged write tool (section 20.1).
+    pub privileged_write_enabled: bool,
 }
 
 impl Default for Limits {
@@ -26,6 +30,7 @@ impl Default for Limits {
             max_rows: 1000,
             max_bytes: 5 * 1024 * 1024,
             timeout_secs: 15,
+            privileged_write_enabled: false,
         }
     }
 }
@@ -51,6 +56,11 @@ pub const BASE_TOOLS: [&str; 6] = [
     "search_schema",
 ];
 
+/// The privileged write tool (interfaces.md section 20.1). Not part of
+/// BASE_TOOLS: it is gated by four independent switches and never listed by
+/// default.
+pub const WRITE_TOOL: &str = "execute_statement";
+
 fn describe_base(base: &str) -> &'static str {
     match base {
         "list_schemas" => "List the schemas available in this data source.",
@@ -59,6 +69,9 @@ fn describe_base(base: &str) -> &'static str {
         "execute_query" => "Run a read-only SQL query (SELECT / SHOW / EXPLAIN only).",
         "sample_data" => "Return a small sample of rows from a table.",
         "search_schema" => "Search tables and columns by keyword.",
+        "execute_statement" => {
+            "Execute SQL statements with write access (DML/DDL). Dangerous: requires db:write."
+        }
         _ => "Database tool.",
     }
 }
@@ -102,6 +115,14 @@ fn schema_for(base: &str) -> Value {
             "type": "object",
             "properties": { "keyword": { "type": "string" } },
             "required": ["keyword"],
+            "additionalProperties": false
+        }),
+        "execute_statement" => json!({
+            "type": "object",
+            "properties": {
+                "sql": { "type": "string" }
+            },
+            "required": ["sql"],
             "additionalProperties": false
         }),
         _ => json!({ "type": "object", "additionalProperties": false }),
@@ -166,6 +187,13 @@ fn output_schema_for(base: &str) -> Option<Value> {
                 "row_count": { "type": "integer" },
                 "truncated": { "type": "boolean" },
                 "duration_ms": { "type": "integer" }
+            }
+        }),
+        "execute_statement" => json!({
+            "type": "object",
+            "properties": {
+                "committed": { "type": "string" },
+                "statements": { "type": "array" }
             }
         }),
         _ => return None,
@@ -244,6 +272,16 @@ impl DatabaseTools {
                     output_schema: output_schema_for(base),
                 });
             }
+            if let Some(handle) = self.registry.get_for_tenant(&ctx.tenant_id, &id) {
+                if self.write_tool_allowed(ctx, &handle) {
+                    tools.push(ToolSpec {
+                        name: format!("{id}_{WRITE_TOOL}"),
+                        description: format!("{} (data source {id})", describe_base(WRITE_TOOL)),
+                        input_schema: schema_for(WRITE_TOOL),
+                        output_schema: output_schema_for(WRITE_TOOL),
+                    });
+                }
+            }
         }
         tools
     }
@@ -262,6 +300,9 @@ impl DatabaseTools {
             .registry
             .get_for_tenant(&ctx.tenant_id, datasource_id)
             .ok_or_else(|| PlatformError::DataSourceNotFound(datasource_id.to_string()))?;
+        if base == WRITE_TOOL {
+            return self.call_write(ctx, &handle, tool_name, args).await;
+        }
         // §11: the data source layer and the tool layer both apply, through the
         // one shared rule (which falls back to the legacy matrix when no grant is
         // configured).
@@ -329,6 +370,98 @@ impl DatabaseTools {
         }
     }
 
+    /// Four gates of section 20.1: global switch, writable data source,
+    /// db:write, and an explicitly configured policy that is enabled.
+    fn write_tool_allowed(&self, ctx: &TenantContext, handle: &DataSourceHandle) -> bool {
+        if !self.limits.privileged_write_enabled || handle.write_adapter().is_none() {
+            return false;
+        }
+        if !self
+            .grants
+            .authorize(ctx, GrantKind::Datasource, handle.id())
+        {
+            return false;
+        }
+        if !self.grants.authorize_operation(ctx, Permission::DbWrite) {
+            return false;
+        }
+        self.policies
+            .is_configured(&ctx.tenant_id, handle.id(), WRITE_TOOL)
+            && self
+                .policies
+                .is_enabled(&ctx.tenant_id, handle.id(), WRITE_TOOL)
+    }
+
+    /// Run a vetted statement list on the writable pool (section 20.4).
+    async fn call_write(
+        &self,
+        ctx: &TenantContext,
+        handle: &DataSourceHandle,
+        tool_name: &str,
+        args: &Value,
+    ) -> Result<Value, PlatformError> {
+        if !self.write_tool_allowed(ctx, handle) {
+            record_statement_metric(handle.db_type(), "unknown", "denied");
+            return Err(PlatformError::ToolNotFound(tool_name.to_string()));
+        }
+        let policy = self
+            .policies
+            .resolve(&ctx.tenant_id, handle.id(), WRITE_TOOL);
+        if policy.confirm_required && !confirmed(args) {
+            return Err(PlatformError::ConfirmationRequired(WRITE_TOOL.to_string()));
+        }
+        let sql = req_str(args, "sql")?;
+        let vetted = guard_statements(handle.db_type(), &sql, handle.allowed_schemas())
+            .inspect_err(|_| record_statement_metric(handle.db_type(), "unknown", "denied"))?;
+        let adapter = handle
+            .write_adapter()
+            .ok_or_else(|| PlatformError::ToolNotFound(tool_name.to_string()))?;
+        let max_bytes = policy.bytes_limit(self.limits.max_bytes);
+        let timeout = policy.timeout_secs_or(self.limits.timeout_secs);
+
+        let mut statements = Vec::with_capacity(vetted.len());
+        let mut committed = "all";
+        for (index, statement) in vetted.iter().enumerate() {
+            let started = Instant::now();
+            let outcome = tokio::time::timeout(
+                Duration::from_secs(timeout),
+                adapter.execute_statement(&statement.sql, statement.expect_rows, max_bytes),
+            )
+            .await;
+            match outcome {
+                Ok(Ok(result)) => {
+                    record_statement_metric(handle.db_type(), statement.kind.as_str(), "ok");
+                    statements.push(json!({
+                    "index": index,
+                    "kind": statement.kind.as_str(),
+                    "sql": statement.sql,
+                    "rows_affected": result.rows_affected,
+                    "duration_ms": result.duration_ms,
+                    "columns": result.columns,
+                    "rows": result.rows,
+                        "truncated": result.truncated,
+                        "error": Value::Null,
+                    }));
+                }
+                Ok(Err(err)) => {
+                    record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                    statements.push(failed_statement(index, statement, &err, started));
+                    committed = if index == 0 { "none" } else { "partial" };
+                    break;
+                }
+                Err(_) => {
+                    record_statement_metric(handle.db_type(), statement.kind.as_str(), "error");
+                    let err =
+                        PlatformError::Internal(format!("statement timed out after {timeout}s"));
+                    statements.push(failed_statement(index, statement, &err, started));
+                    committed = if index == 0 { "none" } else { "partial" };
+                    break;
+                }
+            }
+        }
+        Ok(json!({ "committed": committed, "statements": statements }))
+    }
+
     fn row_limit(&self, args: &Value, policy: &ToolPolicy) -> usize {
         // A policy that caps at 0 rows is meaningless — keep the clamp bounds valid.
         let cap = policy.rows_limit(self.limits.max_rows).max(1);
@@ -342,6 +475,50 @@ impl DatabaseTools {
 
 /// §10: a `confirm_required` tool only runs when the call carries
 /// `{"confirm": true}`.
+/// One failed statement in the section 20.4 result shape.
+fn failed_statement(
+    index: usize,
+    statement: &VettedStatement,
+    err: &PlatformError,
+    started: Instant,
+) -> Value {
+    json!({
+        "index": index,
+        "kind": statement.kind.as_str(),
+        "sql": statement.sql,
+        "rows_affected": 0,
+        "duration_ms": started.elapsed().as_millis() as u64,
+        "columns": Vec::<String>::new(),
+        "rows": Vec::<Vec<Value>>::new(),
+        "truncated": false,
+        "error": { "code": error_code(err), "message": err.to_string() },
+    })
+}
+
+fn error_code(err: &PlatformError) -> &'static str {
+    match err {
+        PlatformError::SqlRejected(_) => "SqlRejected",
+        PlatformError::SqlParseError(_) => "SqlParseError",
+        PlatformError::Forbidden => "Forbidden",
+        PlatformError::BadRequest(_) => "BadRequest",
+        PlatformError::ConfirmationRequired(_) => "ConfirmationRequired",
+        PlatformError::ToolNotFound(_) => "ToolNotFound",
+        PlatformError::Internal(_) => "Internal",
+        _ => "Error",
+    }
+}
+
+/// interfaces.md section 20.6 #4: one counter per statement outcome.
+fn record_statement_metric(db: platform_core::DatabaseType, kind: &str, outcome: &str) {
+    metrics::counter!(
+        "platform_privileged_statements_total",
+        "db_type" => db.as_str(),
+        "kind" => kind.to_string(),
+        "outcome" => outcome.to_string()
+    )
+    .increment(1);
+}
+
 fn confirmed(args: &Value) -> bool {
     args.get("confirm").and_then(Value::as_bool) == Some(true)
 }
@@ -349,7 +526,11 @@ fn confirmed(args: &Value) -> bool {
 /// Split `<datasource_id>_<base>` by matching known base-tool suffixes, so that
 /// data source ids containing underscores still route correctly.
 fn split_tool_name(tool_name: &str) -> Result<(&str, &str), PlatformError> {
-    for base in BASE_TOOLS {
+    for base in BASE_TOOLS
+        .iter()
+        .copied()
+        .chain(std::iter::once(WRITE_TOOL))
+    {
         if let Some(id) = tool_name.strip_suffix(base) {
             if let Some(id) = id.strip_suffix('_') {
                 if !id.is_empty() {

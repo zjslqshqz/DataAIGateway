@@ -63,6 +63,7 @@ fn v1_record(id: &str, tenant: &str, cipher: &CredentialCipher) -> DataSourceRec
         key_version: Some(1),
         pool_config: serde_json::json!({}),
         readonly: true,
+        write_enabled: false,
         allowed_schemas: vec![],
         status: DataSourceStatus::Enabled,
         created_at: now,

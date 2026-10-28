@@ -94,6 +94,7 @@ fn sample_source(id: &str, tenant: &str) -> DataSourceRecord {
         key_version: None,
         pool_config: json!({}),
         readonly: true,
+        write_enabled: false,
         allowed_schemas: vec!["public".into()],
         status: DataSourceStatus::Enabled,
         created_at: Utc::now(),

@@ -167,6 +167,15 @@ impl PolicyStore {
             .unwrap_or_default()
     }
 
+    /// Whether an explicit policy exists. The privileged write tool is hidden
+    /// unless one does (interfaces.md §20.1, the one exception to §10).
+    pub fn is_configured(&self, tenant_id: &str, datasource_id: &str, tool_name: &str) -> bool {
+        self.table
+            .load()
+            .get(tenant_id, datasource_id, tool_name)
+            .is_some()
+    }
+
     /// Whether a tool may be listed/called. Unconfigured tools are enabled.
     pub fn is_enabled(&self, tenant_id: &str, datasource_id: &str, tool_name: &str) -> bool {
         self.resolve(tenant_id, datasource_id, tool_name).enabled

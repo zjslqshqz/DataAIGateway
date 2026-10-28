@@ -388,6 +388,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **审计**：每语句一条 `audit_logs`（SQL 截断 4096 字符，`rows_affected` 进 `arguments`，不改列结构），拒绝类调用同样留痕；指标 `platform_privileged_statements_total{db_type,kind,outcome}`。
     - **已确认**：wire 名 `db:write`；P1 拒绝 TCL（P2 做会话事务）；denylist 不可配置。
     - 与 PR #88（B2）同改 `docs/progress.md` 尾部，合并时可能有一处**文本冲突**，按「加法合并」处理即可。
+    - **P1 后端已实现（分支 `feat/m12-p1-privileged-write`，待合并；本 PR 基于契约分支）**：
+      权限点 `db:write`（`Permission` 6→7，回退矩阵仅 admin）、配置 `mcp.privileged_write_enabled`（缺省 false）、迁移 `010_privileged_write.sql`（`datasources.write_enabled`，缺省 false）、`DataSourceSpec.write_enabled` + 指纹、注册表**独立写池** `write_adapter()`、`DatabaseAdapter::execute_statement`（三方言；`expect_rows` 分流「流式取结果集」与「rows_affected」）、`sql_guard::guard_statements`（多语句拆分 / TCL→400 / 主机能力 denylist / schema 白名单 / 函数黑名单）、第 7 个工具 `<ds>_execute_statement` + 四重门、管理面 `write_enabled` DTO 与「必须同时 readonly=false」校验、网关**逐语句审计**、指标 `platform_privileged_statements_total{db_type,kind,outcome}`。
+    - **P1 未完成（下一 PR）**：前端「允许写操作」开关与 `/mcp-tools` 危险标记、e2e；**真 PG16/MySQL 写路径容器用例**（当前只有 SQLite 集成用例）；`CALL` 多结果集只回第一个；P2 会话事务。
+    - **验证（本 PR）**：`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` / `cargo test --workspace` 全绿；新增 `platform-mcp-server --test privileged_write` 4 例（四重门隐藏、直调 404、写池落库并可被只读工具读回、TCL/ATTACH 拒绝、策略配置但未启用仍隐藏）；`sql_guard` 新增 host-capability + 多语句分类用例。**反向用例**：去掉「必须显式配置策略」后 `privileged_tool_hidden_unless_all_four_gates_pass` 立即 FAILED，恢复后转绿。
 
 ---
 
