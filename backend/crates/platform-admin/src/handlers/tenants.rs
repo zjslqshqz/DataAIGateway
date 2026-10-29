@@ -320,15 +320,13 @@ pub async fn delete(
         return Err(conflict("the default tenant cannot be deleted"));
     }
 
-    // Snapshot before any branch: the row is needed for the change log (§22.8)
-    // and its absence must stay a 404 on both paths.
-    let tenant = state
-        .tenants
-        .get(&id)
-        .await?
-        .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
-
     if !params.cascade.unwrap_or(false) {
+        // §22.8 needs the row for the change log; "not found" stays a 404.
+        let tenant = state
+            .tenants
+            .get(&id)
+            .await?
+            .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
         // `delete_if_empty` yields `Err(Conflict)` → 409 when the tenant still
         // owns rows, and `false` when it does not exist.
         if state.tenants.delete_if_empty(&id).await? {
@@ -352,6 +350,14 @@ pub async fn delete(
             "audit.archive_dir is empty; configure it before cascading a tenant delete",
         ));
     }
+
+    // Snapshot for the change log (§22.8); a missing row is a 404, checked after
+    // the cheap 400/409 guards so they never touch storage.
+    let tenant = state
+        .tenants
+        .get(&id)
+        .await?
+        .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
 
     // Snapshot the tenant's data-source ids *before* the delete: the registry is
     // keyed by id across all tenants, so only these handles may be removed.
