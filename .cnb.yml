@@ -890,17 +890,25 @@ $:
           image: aquasec/trivy@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8
           timeout: 15m
           script: |
-            # 为什么把 credsStore 显式钉成 none：作业容器里存在
-            # /root/.docker/config.json（CNB 的 runner 配置），其中指向
-            # `docker-credential-desktop.exe` 这类 credential helper —— 那种二进制在
-            # 容器里不存在，trivy 解析配置就会失败，于是**静默丢弃** auths/凭据，
-            # 退化成匿名拉取（`UNAUTHORIZED: unauthorized to access package …, action: pull`）。
-            # 用一个干净的临时 DOCKER_CONFIG + none，让 auths 走镜像内生成的那份。
+            # 为什么用干净的临时 DOCKER_CONFIG：作业容器里若带了 CNB runner 的
+            # /root/.docker/config.json，其中可能指向 `docker-credential-desktop.exe`
+            # 这类 credential helper —— 二进制在容器里不存在，trivy 解析配置就会
+            # 失败，于是**静默丢弃** auths/凭据，退化成匿名拉取
+            # （`UNAUTHORIZED: unauthorized to access package …, action: pull`）。
+            # 注意：**不要**写 `"credsStore":"none"`（2026-10-29 tag 发布红，ISSUE #154）——
+            # docker 会把 "none" 当成 helper 名，去 exec `docker-credential-none`，
+            # 于是 `docker login` 直接失败：
+            #   error saving credentials: exec: "docker-credential-none": executable file not found
+            # 正确的做法是 auths 里直接写 base64 凭据（免 helper），见下面的 login 命令。
             set -eu
             export DOCKER_CONFIG=/tmp/trivy-docker-config
             mkdir -p "$DOCKER_CONFIG"
-            printf '{"credsStore":"none","auths":{}}' > "$DOCKER_CONFIG/config.json"
-            docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}" >/dev/null
+            printf '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
+            # 用 --password-stdin + 直接写 auths，避免任何 credential helper 介入；
+            # trivy 与 docker login 共用这份 config，凭据只落内存可见的临时文件。
+            printf '%s' "${CNB_TOKEN}" \
+              | docker login --password-stdin \
+                  -u "${CNB_TOKEN_USER_NAME}" "${CNB_DOCKER_REGISTRY}" >/dev/null
             trivy image \
               --image-src remote \
               --severity HIGH,CRITICAL \
@@ -1027,14 +1035,15 @@ $:
           timeout: 15m
           script: |
             set -eu
-            # 同 release-amd64 的 trivy：钉死 credsStore=none + 干净 DOCKER_CONFIG，
-            # 否则宿主 /root/.docker/config.json 里的 credential helper 不存在，
-            # trivy 会静默丢凭据、退化成匿名拉取（UNAUTHORIZED）。本 stage 有一个
-            # 前置 `docker login`，auths 由它写进同一份临时 config。
+            # 同 release-amd64 的 trivy：干净 DOCKER_CONFIG + auths 直写，**不用**
+            # `"credsStore":"none"`（会把 "none" 当 helper 名去 exec
+            # `docker-credential-none`，login 直接失败，ISSUE #154）。
             export DOCKER_CONFIG=/tmp/trivy-docker-config
             mkdir -p "$DOCKER_CONFIG"
-            printf '{"credsStore":"none","auths":{}}' > "$DOCKER_CONFIG/config.json"
-            docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}" >/dev/null
+            printf '{"auths":{}}' > "$DOCKER_CONFIG/config.json"
+            printf '%s' "${CNB_TOKEN}" \
+              | docker login --password-stdin \
+                  -u "${CNB_TOKEN_USER_NAME}" "${CNB_DOCKER_REGISTRY}" >/dev/null
             # 注意：shell 变量一律用无花括号的 `$arch` 形式——CNB 只替换 `${...}`
             # （未定义会被抹成空），`$arch` 才会原样交给 shell。
             for arch in amd64 arm64; do
