@@ -1,6 +1,7 @@
 import axios, { type AxiosInstance, type AxiosRequestConfig, type InternalAxiosRequestConfig } from 'axios'
 import { message } from 'ant-design-vue'
 import { getToken, removeToken } from '@/utils/auth'
+import { supportHeaderApplicable, supportSession } from '@/utils/supportSession'
 import i18n from '@/locales'
 import type { ApiResponse } from '@/types/api'
 
@@ -15,6 +16,12 @@ instance.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const token = getToken()
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
+  }
+  // §30：开了支持访问窗口后，管理面请求整体切到目标租户（只读，服务端强制）。
+  // `/auth/*` 与 `/platform/*` 例外，见 supportHeaderApplicable。
+  const support = supportHeaderApplicable(config.url)
+  if (support && supportSession.value) {
+    config.headers['X-Support-Session'] = supportSession.value.id
   }
   return config
 })

@@ -7,6 +7,7 @@
     <a-layout>
       <HeaderBar />
       <a-layout-content class="content">
+        <SupportBanner />
         <ErrorBoundary>
           <router-view />
         </ErrorBoundary>
@@ -20,6 +21,7 @@ import { useAppStore } from '@/stores/app'
 import ErrorBoundary from '@/components/ErrorBoundary.vue'
 import HeaderBar from '@/layout/HeaderBar.vue'
 import SideMenu from '@/layout/SideMenu.vue'
+import SupportBanner from '@/layout/SupportBanner.vue'
 
 const appStore = useAppStore()
 </script>

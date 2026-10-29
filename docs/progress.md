@@ -316,6 +316,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **E2 切片 2 前端（2026-10-29，`pnpm verify` + 本地真栈 e2e）** | ✅ `corepack pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。新增一级菜单「平台概览」(`/platform`，仅 admin 可见)：按租户展示 §29 的 9 个字段、`days` 7/30/90 切换重拉、空态与错误态走 `AppListPage`；**403 渲染成权限边界提示**（`a-result status="403"`）而不是「加载失败」，因为它只对 default 租户 admin 开放。变更审计页把 `platform.tenant_overview` 标成蓝标「读操作」（与「不可回滚的写」区分）并补进动作筛选。新增 e2e `21-platform-overview.spec.ts`：菜单进入 → default 租户行可见 → 切 90 天窗口 → API 断言 `admin-changes?action=platform.tenant_overview` 有行且 `reversible=false` → 变更页显示「读操作」。**本地实跑**（真 PG16 + 真 server + vite）：21 spec **1 passed**；回归 `13-tenants` / `09-smoke` / 21 共 **6 passed / 1 flaky**（09-smoke /audit 重试后通过，与本批无关）。**CI**：PR #133 全部 success（`e2e-ci` **4m4s**——含新增 spec 实跑；`frontend-ci` 2m4s / `docs-ci` 20.4s；`backend-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `9539e09`。**未验证**：真集群。 |
 | **B4 补口：列脱敏策略试算（2026-10-29，Docker rust 1.94 + 真 PG16 + 本地真栈 e2e）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；`platform-admin` 全量 **133 passed / 0 failed**（13 个 binary，真 PG16），`column_mask_http` **8/8**（新增 5 例：已保存策略 / 显式未保存策略 + `null` 真 null / 无掩码列 400 + 未知策略 400 / 跨租户 404 / 257 字符 400 + 256 通过）。**反向验证**：① 把 `mask_value` 换成原值直出 ⇒ `preview_uses_saved_strategy` FAILED（`masked:"alice@example.com"` vs `"al*************om"`）；② 去掉 `owned_source` ⇒ `preview_is_tenant_scoped` FAILED（200 vs 404）。前端 `pnpm verify` 全绿；e2e `19-column-masks`（含新增试算步骤）**1 passed**。**首跑红**：i18n 文案里的 `alice@example.com` 触发 vue-i18n linked-message 编译错，整页白屏 —— 改 `alice{'@'}example.com` 后转绿。**CI**：PR #135 全部 success（`backend-ci` 4m12s / `frontend-ci` 43.9s / `e2e-ci` 3m22s / `coverage-ci` 53.9s / `docs-ci` 10.2s；`security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `45d6a45`。**未验证**：真集群。 |
 | **E2 30a 支持访问后端（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；`platform-admin` 全量 **140 passed / 0 failed**（14 个 binary，真 PG16），新增 `support_access_http` **7/7**（窗口只换租户不换人 / 写与非 GET 一律 403 且文案为 read-only / 过期与吊销即时失效 / 会话绑定本人 / 理由与 TTL 边界 400 / 平台视图不可链式访问 / 开与关各留一行审计）；`platform-storage` **30 + 2 + 27 + 1 全绿**。**反向验证**：① 去掉中间件的 `ctx` 覆写 ⇒ `support_session_scopes_reads` FAILED（读到的是本租户空列表）；② 去掉非 GET 拦截 ⇒ `support_session_blocks_writes` FAILED（工具调用直达 handler，返回 `404 tool not found` 而非 403 read-only —— 这正是数据面风险）；③ 去掉 `expires_at/revoked_at` 判定 ⇒ 过期会话仍 200；④ 去掉理由长度校验 ⇒ 空理由也能开窗。四处恢复后 7/7 转绿。**CI**：PR #138 全部 success（`backend-ci` 3m35s / `e2e-ci` 4m32s / `coverage-ci` 35.7s / `docs-ci` 12.3s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `74426ec`。**未验证**：前端入口与横幅（30b）、真集群。 |
+| **E2 30b 支持访问前端（2026-10-29，`pnpm verify` + 本地真栈 e2e）** | ✅ `corepack pnpm --dir frontend verify` 全绿（format/lint/stylelint/type-check/build）。平台概览每行新增「支持访问」→ 弹窗（时长 15/30/60 + 理由必填 ≥ 8 字符）→ 开窗；顶部 `SupportBanner` 显示目标租户、倒计时与「结束」，到期自动消失。`api/request.ts` 统一挂 `X-Support-Session`，**排除 `/auth/*` 与 `/platform/*`**（否则会把「我是谁」和「开窗/关窗」也换成目标租户）；会话存 `sessionStorage`，刷新后以 `GET /platform/support-sessions` 校正（本地有、服务端无 ⇒ 清掉）。**e2e**（真 PG16 + 真 server + vite）：`22-support-access` 覆盖 开窗 → 横幅 → 带会话读目标租户（`total=0`）→ 写请求 403 → 结束 → 横幅消失，**1 passed**；同批回归 `21-platform-overview` / `09-smoke` / `13-tenants` / `15-api-keys` 共 **9 passed / 0 failed**。**未验证**：真集群。 |
 
 ---
 
@@ -683,6 +684,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **审计**：开 / 关各写 `admin_changes`（`support.open` / `support.close`、`target=<目标租户>`、`reversible=false`）；逐请求只 `tracing::info!`。
     - **实测要点**：去掉非 GET 拦截后，工具调用会直达 handler（`404 tool not found`）——证明「viewer 角色」挡不住数据面，必须靠这一条显式只读门。
     - **未覆盖**：前端入口 / 横幅（30b）；双人复核；按数据源细粒度授权；真集群。
+
+51. **E2 30b：支持访问前端（2026-10-29）**：把 §30 的只读窗口接进控制台。
+    - **入口**：平台概览每行「支持访问」→ 弹窗选时长（15/30/60 分钟）+ 填理由（< 8 字符前端先拦）→ `POST /platform/support-sessions`。
+    - **横幅**：`SupportBanner` 挂在 `BasicLayout`，显示目标租户 + `剩余 mm:ss` + 「结束」；到期自动清本地状态（服务端每次请求另有一道判定）。
+    - **请求头**：`request.ts` 统一挂 `X-Support-Session`，只对非 `/auth/*`、非 `/platform/*` 路径生效——前者要「我是谁」，后者是开窗/关窗本身。
+    - **刷新恢复**：会话存 `sessionStorage`；`SupportBanner` 挂载时用 `GET /platform/support-sessions` 校正，本地有服务端无则清掉。
+    - **e2e**：`22-support-access.spec.ts` 覆盖 UI 开窗 + 横幅 + 读切租户 + 写 403 + 结束；租户自建、`finally` 删除。
+    - **未覆盖**：多标签页同步（同一浏览器两个标签各自持有会话，结束只影响当前标签的本地状态）；真集群。
 
 ---
 
