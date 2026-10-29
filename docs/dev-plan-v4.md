@@ -71,7 +71,7 @@
 |---|---|---|---|---|
 | B1 | **`allowed_schemas` 真生效** | 现在只有 3/6 工具校验；`execute_query` 直接进 adapter，`search_schema`/`list_schemas` 无过滤（待复核） | S | 在 `Guard` 加 relation 访问器；`pg_catalog`/`information_schema` 默认拒 |
 | B2 | **结果集治理** | 三方言都用 `fetch_all` 再截断；数组型结果不受 `max_bytes` 约束（待复核） | M/L | 优先流式累计行/字节，避免改写 SQL（见 §9 待决策 3） |
-| B3 | **查询成本治理** | policy 超时只包在 tokio 外层，DB 侧仍在跑；MySQL 包派生表失败还会原样重跑（待复核） | M | PG 用 `SET LOCAL statement_timeout`，MySQL 用 `max_execution_time` |
+| B3 | **查询成本治理** | ~~policy 超时只包在 tokio 外层~~ **2026-10-29 复核**：PG 已有 `SET LOCAL statement_timeout`、MySQL 已有 `MAX_EXECUTION_TIME` 提示（清单描述过时）；真实缺陷是 MySQL 兜底会把超时错误当成「不能包装」而原样重跑 | S | 已修（`interfaces.md §32`，`progress.md` §7 #53）；SQLite 无语句级超时，作为非目标写明 |
 | C2 | **回滚守卫 + `db status`** | 库比二进制新时静默启动（§1 #8 已验证） | S | 加 `unexpected_applied()`，非空即拒启 + 逃生开关 |
 | C3 | **真自检 + 探针分离** | `/health` 恒真，DB/密钥全挂仍 Ready（§1 #7 已验证） | S/M | 新增 `/api/v1/system/check`（db/schema/密钥/池/归档目录），readiness 改指它 |
 | A4 | **入口硬化 bundle** | 默认弱密钥 + 限速 key 恒 127.0.0.1（§1 #11–#12 已验证） | S | 拒占位符、信任代理链、CSP/HSTS 响应头 |

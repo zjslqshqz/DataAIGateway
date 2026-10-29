@@ -149,6 +149,40 @@ pub trait StatementSession: Send {
 
 /// Reject identifiers that are not plain SQL identifiers (prevents injection in
 /// statements where we must interpolate a table name).
+/// Whether the MySQL derived-table wrapper can contain `sql` (§32.2).
+///
+/// Only projections can be a subquery; `SHOW` / `DESCRIBE` / `EXPLAIN` and the
+/// like run as-is. Leading whitespace, `--` line comments and `/* */` blocks are
+/// skipped so a commented statement is classified by its real first keyword.
+fn mysql_wrappable(sql: &str) -> bool {
+    let mut rest = sql.trim_start();
+    loop {
+        if let Some(tail) = rest.strip_prefix("--") {
+            rest = tail
+                .split_once('\n')
+                .map_or("", |(_, after)| after)
+                .trim_start();
+        } else if let Some(tail) = rest.strip_prefix('#') {
+            rest = tail
+                .split_once('\n')
+                .map_or("", |(_, after)| after)
+                .trim_start();
+        } else if let Some(tail) = rest.strip_prefix("/*") {
+            rest = tail
+                .split_once("*/")
+                .map_or("", |(_, after)| after)
+                .trim_start();
+        } else {
+            break;
+        }
+    }
+    let head = rest.get(..6).unwrap_or(rest).to_ascii_lowercase();
+    head.starts_with("select")
+        || rest
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case("with"))
+}
+
 fn safe_ident(name: &str) -> Result<(), PlatformError> {
     let ok = !name.is_empty()
         && name
@@ -802,8 +836,11 @@ impl MySqlAdapter {
         let started = std::time::Instant::now();
         // MySQL has no transaction-scoped statement timeout; use a per-connection hint.
         let timeout_ms = self.timeout_secs.max(1) * 1000;
+        // A trailing semicolon is legal in the raw statement but not inside the
+        // derived-table wrapper, so it is stripped before wrapping (§32.2).
+        let body = sql.trim().trim_end_matches(';');
         let sql_with_hint =
-            format!("SELECT /*+ MAX_EXECUTION_TIME({timeout_ms}) */ * FROM ({sql}) AS _guarded");
+            format!("SELECT /*+ MAX_EXECUTION_TIME({timeout_ms}) */ * FROM ({body}) AS _guarded");
 
         let mut conn = self.pool.acquire().await?;
         if self.readonly {
@@ -820,7 +857,12 @@ impl MySqlAdapter {
         };
         let collected = match attempt {
             Ok(collected) => Ok(collected),
-            // Statements such as SHOW cannot be wrapped; run them directly.
+            // §32.2: only statements the wrapper cannot contain (SHOW /
+            // DESCRIBE / EXPLAIN …) may run raw. A wrappable SELECT that failed
+            // — most importantly the timeout (MySQL 3024) — must **not** be
+            // retried, because the retry has no MAX_EXECUTION_TIME and would
+            // silently let the query run unbounded.
+            Err(err) if mysql_wrappable(sql) => Err(err),
             Err(_) => {
                 let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *conn);
                 collect_stream!(stream, limits, DatabaseType::Mysql, mysql_value)
@@ -1595,6 +1637,28 @@ impl StatementSession for SqliteSession {
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    /// §32.2: only projections may be wrapped; everything else runs raw.
+    #[test]
+    fn mysql_wrappable_classifies_statements() {
+        for sql in [
+            "SELECT 1",
+            "  select * from t",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "-- leading comment\nSELECT 1",
+            "/* block */ SELECT 1",
+        ] {
+            assert!(mysql_wrappable(sql), "should be wrappable: {sql:?}");
+        }
+        for sql in [
+            "SHOW TABLES",
+            "DESCRIBE t",
+            "EXPLAIN SELECT 1",
+            "  show databases",
+        ] {
+            assert!(!mysql_wrappable(sql), "must run raw: {sql:?}");
+        }
+    }
 
     async fn mem_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
