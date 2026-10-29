@@ -1,0 +1,127 @@
+<template>
+  <a-drawer
+    :open="open"
+    :title="$t('masks.title', { name: sourceName })"
+    width="520"
+    @close="emit('update:open', false)"
+  >
+    <a-space direction="vertical" style="width: 100%" :size="12">
+      <a-alert type="info" show-icon :message="$t('masks.hint')" />
+
+      <a-table
+        :data-source="rows"
+        row-key="column"
+        size="small"
+        :pagination="false"
+        data-testid="mask-table"
+        :locale="{ emptyText: $t('masks.empty') }"
+      >
+        <a-table-column key="column" :title="$t('masks.column')" data-index="column" />
+        <a-table-column key="strategy" :title="$t('masks.strategy')">
+          <template #default="{ record }">
+            <a-select v-model:value="record.strategy" size="small" style="width: 150px">
+              <a-select-option v-for="item in STRATEGIES" :key="item" :value="item">
+                {{ $t(`masks.strategies.${item}`) }}
+              </a-select-option>
+            </a-select>
+          </template>
+        </a-table-column>
+        <a-table-column key="actions" :width="70">
+          <template #default="{ index }">
+            <a class="danger" data-testid="mask-remove" @click="rows.splice(index, 1)">
+              {{ $t('common.delete') }}
+            </a>
+          </template>
+        </a-table-column>
+      </a-table>
+
+      <a-space>
+        <a-input
+          v-model:value="draft"
+          data-testid="mask-column"
+          style="width: 240px"
+          :placeholder="$t('masks.columnPlaceholder')"
+          @press-enter="add"
+        />
+        <a-button data-testid="mask-add" @click="add">{{ $t('masks.add') }}</a-button>
+      </a-space>
+
+      <a-button type="primary" data-testid="mask-save" :loading="saving" @click="save">
+        {{ $t('common.save') }}
+      </a-button>
+    </a-space>
+  </a-drawer>
+</template>
+
+<script setup lang="ts">
+import { ref, watch } from 'vue'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import * as maskApi from '@/api/columnMasks'
+import type { ColumnMask, MaskStrategy } from '@/api/columnMasks'
+import { errorMessage } from '@/utils/errorMessage'
+
+const props = defineProps<{
+  open: boolean
+  sourceId: string
+  sourceName: string
+}>()
+const emit = defineEmits<{ (event: 'update:open', value: boolean): void }>()
+
+const { t } = useI18n()
+const STRATEGIES: MaskStrategy[] = ['full', 'partial', 'null']
+const rows = ref<ColumnMask[]>([])
+const draft = ref('')
+const saving = ref(false)
+
+async function load() {
+  if (!props.sourceId) return
+  try {
+    const result = await maskApi.list(props.sourceId)
+    rows.value = result.items.map((item) => ({ ...item }))
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
+}
+
+watch(
+  () => props.open,
+  (open) => {
+    if (!open) return
+    draft.value = ''
+    rows.value = []
+    void load()
+  },
+  { immediate: true },
+)
+
+function add() {
+  const column = draft.value.trim().toLowerCase()
+  if (!column) return
+  if (rows.value.some((row) => row.column === column)) {
+    message.warning(t('masks.duplicate'))
+    return
+  }
+  rows.value.push({ column, strategy: 'full' })
+  draft.value = ''
+}
+
+async function save() {
+  saving.value = true
+  try {
+    const result = await maskApi.replace(props.sourceId, rows.value)
+    rows.value = result.items.map((item) => ({ ...item }))
+    message.success(t('masks.saved'))
+  } catch (e) {
+    message.error(errorMessage(e))
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<style scoped>
+.danger {
+  color: #cf1322;
+}
+</style>

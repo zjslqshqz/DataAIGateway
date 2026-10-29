@@ -136,6 +136,8 @@
         <a-divider type="vertical" />
         <a @click="onTest(record)">{{ $t('datasource.testConnection') }}</a>
         <a-divider type="vertical" />
+        <a data-testid="ds-mask" @click="openMasks(record)">{{ $t('masks.entry') }}</a>
+        <a-divider type="vertical" />
         <a-popconfirm
           :title="$t('datasource.deleteConfirm', { name: record.name })"
           @confirm="onDelete(record)"
@@ -146,6 +148,11 @@
     </a-table-column>
   </AppListPage>
   <DataSourceForm v-model:open="drawerOpen" :editing="editing" @saved="load" />
+  <ColumnMaskDrawer
+    v-model:open="maskOpen"
+    :source-id="maskRecord?.id ?? ''"
+    :source-name="maskRecord?.name ?? ''"
+  />
 </template>
 
 <script setup lang="ts">
@@ -157,6 +164,7 @@ import { PlusOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import AppListPage from '@/components/AppListPage.vue'
 import { useServerSort } from '@/composables/useTableQuery'
 import DataSourceForm from './components/DataSourceForm/index.vue'
+import ColumnMaskDrawer from './components/ColumnMaskDrawer.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
 import type { DataSource, DataSourceHealth, DataSourceStatus, DataSourceType } from '@/types/datasource'
@@ -169,6 +177,8 @@ const router = useRouter()
 
 const drawerOpen = ref(false)
 const editing = ref<DataSource | null>(null)
+const maskOpen = ref(false)
+const maskRecord = ref<DataSource | null>(null)
 const healthMap = reactive<Record<string, DataSourceHealth>>({})
 const page = ref(1)
 const pageSize = ref(20)
@@ -310,6 +320,11 @@ async function refreshHealth() {
       }
     }),
   )
+}
+
+function openMasks(record: DataSource) {
+  maskRecord.value = record
+  maskOpen.value = true
 }
 
 onMounted(load)
