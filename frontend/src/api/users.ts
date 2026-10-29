@@ -38,3 +38,11 @@ export function updateRole(id: string, role: Role) {
 export function remove(id: string) {
   return request<void>({ url: `/users/${encodeURIComponent(id)}`, method: 'delete' })
 }
+
+/** 吊销该用户的全部已签发令牌（§23.3）：下一个请求即 401，需重新登录。 */
+export function revokeTokens(id: string) {
+  return request<void>({
+    url: `/users/${encodeURIComponent(id)}/tokens/revoke`,
+    method: 'post',
+  })
+}
