@@ -108,9 +108,10 @@ spec:
               mountPath: /var/cache/nginx
             - name: nginx-lib
               mountPath: /var/lib/nginx
+          # §31：readiness 走自检（依赖挂了就摘流量，但不重启）；liveness 仍走 /health。
           readinessProbe:
             httpGet:
-              path: /api/v1/health
+              path: /api/v1/system/check
               port: 3000
             initialDelaySeconds: 10
             periodSeconds: 10

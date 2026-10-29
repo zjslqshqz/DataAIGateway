@@ -8,6 +8,7 @@
 
 mod cli;
 mod config;
+mod health;
 mod logging;
 mod metrics;
 mod reconcile;
@@ -311,8 +312,27 @@ async fn main() -> anyhow::Result<()> {
     // before responding (§18.3).
     .with_federation(federation.clone());
 
+    let check_state = health::CheckState {
+        storage: storage.clone(),
+        cipher: cipher.clone(),
+        registry: registry.clone(),
+        archive_dir: {
+            let dir = cfg.audit.archive_dir.trim();
+            if dir.is_empty() {
+                None
+            } else {
+                Some(std::path::PathBuf::from(dir))
+            }
+        },
+    };
+
     let admin_app = Router::new()
         .route("/api/v1/health", get(health))
+        // §31: readiness points here, liveness stays on /health.
+        .route(
+            "/api/v1/system/check",
+            get(health::system_check).with_state(check_state),
+        )
         .merge(build_router(state))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http());
