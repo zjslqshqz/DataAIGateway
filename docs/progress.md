@@ -645,6 +645,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **留痕**：每次**成功**读取写 `admin_changes`（`action=platform.tenant_overview`、`reversible=false`、`after={days,scope}`），复用既有「记录但拒绝回滚」路径，无新表、无迁移。
     - **不碰数据面**：既有 handler 一行未改，§18.1 的双租户用例保持绿。
     - **未覆盖**：前端「平台」页与变更页读写文案（2b）；跨租户明细 / support-access（另立决策）。
+    - **CI**：PR #131 全部 success（`backend-ci` **6m31s**——含 `db-tests` 与 `replay` stage 实跑；`e2e-ci` 3m44s / `coverage-ci` 1m21s / `docs-ci` 4.4s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `2ea7488`。
 
 ---
 
