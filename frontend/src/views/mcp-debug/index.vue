@@ -151,13 +151,15 @@ function httpSnippet(): string {
 }
 
 function stdioSnippet(): string {
+  // §6.1 / f1：发行版只有 platform-server（HTTP/SSE）与 platform-cli，
+  // `serve_stdio` 仅以库形式提供——片段里必须写清，不能给出一个不存在的入口。
   return JSON.stringify(
     {
       mcpServers: {
         dataaigateway: {
-          command: '<平台 stdio 入口>',
+          command: '<需自行嵌入 platform_gateway::serve_stdio；发行版未提供 stdio 入口>',
           args: [],
-          env: { PLATFORM_JWT_SECRET: '<secret>' },
+          env: { PLATFORM_TOKEN: '<JWT>' },
         },
       },
     },

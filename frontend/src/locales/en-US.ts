@@ -545,7 +545,7 @@ export default {
     host: 'MCP address',
     protoTitle: 'Protocol version requirement',
     protoNotice:
-      'The server only supports the MCP draft protocol 2026-07-28, handshaking via server/discover (no initialize). Claude / Cursor use 2025-06-18 and will be rejected as unsupported (decision D4).',
+      'Only the current MCP stable spec 2026-07-28 is supported (stateless, no initialize): the handshake is server/discover; every request needs an Mcp-Method: <method> header, and params._meta must carry io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities. Clients pinned to 2025-11-25 or earlier without a switch are rejected as unsupported; clients with a negotiation switch can discover 2026-07-28.',
     mcpNameNotice:
       'resources/read and prompts/get must carry the Mcp-Name header (SEP-2243); list methods only need Mcp-Method. The stdio entry serve_stdio is currently library-only — no CLI ships with the release.',
     tplName: 'Name',

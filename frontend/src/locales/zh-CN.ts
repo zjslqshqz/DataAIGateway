@@ -514,7 +514,7 @@ export default {
     host: 'MCP 地址',
     protoTitle: '协议版本要求',
     protoNotice:
-      '服务仅支持 MCP 草稿协议 2026-07-28，握手用 server/discover（无 initialize）。Claude / Cursor 使用 2025-06-18，会被判为不支持版本而拒连（决策 D4）。',
+      '仅支持 MCP 当前稳定规范 2026-07-28（无状态、无 initialize）：握手用 server/discover；每个请求需带 Mcp-Method: <method> 头，且 params._meta 必须含 io.modelcontextprotocol/protocolVersion 与 io.modelcontextprotocol/clientCapabilities。停留在 2025-11-25 及更早且无法切换的客户端会被判为不支持版本；带协商开关的客户端可探测到 2026-07-28。',
     mcpNameNotice:
       'resources/read 与 prompts/get 必须携带 Mcp-Name 头（SEP-2243），list 系仅需 Mcp-Method；stdio 入口 serve_stdio 目前仅以库形式提供，未随发行版提供 CLI。',
     tplName: '名称',
