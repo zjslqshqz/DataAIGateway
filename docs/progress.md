@@ -627,6 +627,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **e2e**：`20-users-permissions.spec.ts` 覆盖「建 viewer → 抽屉断言 → 吊销 → 401 → 清理」；用自建用户，避免踢掉自己的会话。
     - **未覆盖**：E2 切片 2（跨租户治理视图，产品/安全决策）、列脱敏策略预览。
 
+45. **E2 切片 2 决策：跨租户治理视图（2026-10-29，文档）**：新增 `docs/e2-slice2-decision.md`，把 `dev-plan-v4` §9 待决策 2 定成可实施方案（**未动码**；2a 才冻结 `interfaces.md §29`）。
+    - **D1 只读汇总**：每租户 9 个字段封顶（tenant_id / name / created_at / datasources / users / api_keys / mcp_targets / usage.calls / last_admin_change_at），不含配置、凭证、用户名或任何查询结果。**不做**明细开放——那要在 ~30 个既有 handler 上引入「目标租户」覆写，正是 P0-1（`20b9071`）修过的形状。
+    - **D2 独立命名空间** `/api/v1/platform/*`：跨租户面收敛成一条路由、一个模块，可枚举可 review 可整体回滚；既有 handler 一行不改 ⇒ P0-1 零回归。弃用 `?tenant=` 覆写 `ctx.tenant_id`。
+    - **D3 复用 `authorize_operator`**（`tenant:manage` + `ctx.tenant_id == default`）：该 guard 今天已守着跨租户**删租户**，只读汇总不可能更危险；§21 词表维持 9 个权限点，不新增 `platform:read`（否则要动矩阵、前端与现网 `role_grants` 语义，零安全收益）。
+    - **D4 复用 `admin_changes` 留痕**（`action=platform.tenant_overview`、`reversible=false`、`after={days,scope}`）：`reversible=false` 是现成的「记录但拒绝回滚」路径（`handlers/admin_changes.rs:93`），不新建表、不加迁移；弃用 `audit_logs`（那是 MCP 调用日志，会污染审计语义，还会被 `replay capture` 当成不可回放工具跳过）。
+    - **顺带发现的契约漏记**：§18.1「管理面可以『看所有租户』」目前只兑现到租户清单/元数据（`GET /tenants` 等），不含租户内资源——2a 需同批收紧措辞（`§14.1 #9`）。
+    - **下一步**：2a = 冻结 §29 + 后端端点（5 条 `GROUP BY` 聚合 + 留痕）+ 真 PG 用例 + 5 条反向用例；2b = 「平台」页 + 变更页读写文案；support-access（限时只读排障）另立决策。
+
 ---
 
 ## 8. 配置与环境变量
