@@ -18,15 +18,18 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use platform_core::{Permission, PlatformError, TenantContext};
 use platform_storage::{
-    ArchiveWriter, AuditRepo, DataSourceFilter, NewTenant, Tenant, TenantCascadeCounts, TenantSort,
+    ArchiveWriter, AuditRepo, DataSourceFilter, NewAdminChange, NewTenant, Tenant,
+    TenantCascadeCounts, TenantSort,
 };
 use serde::Serialize;
+use serde_json::json;
 use tracing::warn;
 
 use crate::dto::{
     is_valid_tenant_id, normalize_paging, parse_sort, CreateTenantRequest, DeleteTenantQuery,
     TenantListQuery, UpdateTenantRequest,
 };
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
 
@@ -42,6 +45,23 @@ fn not_found(message: impl Into<String>) -> ApiError {
         code: 404,
         message: message.into(),
     }
+}
+
+/// §22.8 snapshot: id + name only (no members, no counts).
+fn tenant_snapshot(tenant: &Tenant) -> serde_json::Value {
+    json!({ "id": tenant.id, "name": tenant.name })
+}
+
+/// Record a tenant deletion — irreversible on both the empty and cascade paths.
+async fn record_tenant_delete(state: &AdminState, ctx: &TenantContext, tenant: &Tenant) {
+    record_change(
+        state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "tenant.delete")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&tenant.id)
+            .with_before(tenant_snapshot(tenant)),
+    )
+    .await;
 }
 
 /// True when the storage error is a Postgres unique-constraint violation
@@ -63,7 +83,7 @@ fn is_duplicate(err: &PlatformError) -> bool {
 ///
 /// `default_tenant` is the existing [`AdminState`] field `auth/login` already
 /// resolves against, so this is a first-class concept, not a hard-coded string.
-fn authorize_operator(state: &AdminState, ctx: &TenantContext) -> Result<(), ApiError> {
+pub(crate) fn authorize_operator(state: &AdminState, ctx: &TenantContext) -> Result<(), ApiError> {
     state.authorize(ctx, Permission::TenantManage)?;
     if ctx.tenant_id == state.default_tenant {
         Ok(())
@@ -138,6 +158,17 @@ pub async fn create(
         Err(err) => return Err(err.into()),
     };
 
+    // §22.8: creating a tenant is auditable but not reversible — "undo create"
+    // would mean deleting a tenant, which is a cascade operation of its own.
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "tenant.create")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&tenant.id)
+            .with_after(tenant_snapshot(&tenant)),
+    )
+    .await;
+
     Ok(Json(ApiResponse::ok(tenant)))
 }
 
@@ -171,6 +202,11 @@ pub async fn update(
         return Err(ApiError::bad_request("`name` must not be empty"));
     }
 
+    let previous = state
+        .tenants
+        .get(&id)
+        .await?
+        .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
     if !state.tenants.update_name(&id, name).await? {
         return Err(not_found(format!("tenant `{id}` not found")));
     }
@@ -179,6 +215,16 @@ pub async fn update(
         .get(&id)
         .await?
         .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "tenant.update")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&tenant.id)
+            .with_before(tenant_snapshot(&previous))
+            .with_after(tenant_snapshot(&tenant))
+            .reversible(true),
+    )
+    .await;
     Ok(Json(ApiResponse::ok(tenant)))
 }
 
@@ -275,9 +321,16 @@ pub async fn delete(
     }
 
     if !params.cascade.unwrap_or(false) {
+        // §22.8 needs the row for the change log; "not found" stays a 404.
+        let tenant = state
+            .tenants
+            .get(&id)
+            .await?
+            .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
         // `delete_if_empty` yields `Err(Conflict)` → 409 when the tenant still
         // owns rows, and `false` when it does not exist.
         if state.tenants.delete_if_empty(&id).await? {
+            record_tenant_delete(&state, &ctx, &tenant).await;
             return Ok(Json(ApiResponse::ok(None)));
         }
         return Err(not_found(format!("tenant `{id}` not found")));
@@ -298,11 +351,13 @@ pub async fn delete(
         ));
     }
 
-    // Resolve the tenant before touching the filesystem, so an unknown id never
-    // leaves an empty archive behind.
-    if state.tenants.get(&id).await?.is_none() {
-        return Err(not_found(format!("tenant `{id}` not found")));
-    }
+    // Snapshot for the change log (§22.8); a missing row is a 404, checked after
+    // the cheap 400/409 guards so they never touch storage.
+    let tenant = state
+        .tenants
+        .get(&id)
+        .await?
+        .ok_or_else(|| not_found(format!("tenant `{id}` not found")))?;
 
     // Snapshot the tenant's data-source ids *before* the delete: the registry is
     // keyed by id across all tenants, so only these handles may be removed.
@@ -339,6 +394,8 @@ pub async fn delete(
         deleted = ?counts,
         "tenant cascade delete"
     );
+
+    record_tenant_delete(&state, &ctx, &tenant).await;
 
     Ok(Json(ApiResponse::ok(Some(CascadeDeleteResult {
         tenant_id: id,

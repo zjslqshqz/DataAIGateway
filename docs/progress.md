@@ -302,6 +302,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **M12 A1 管理员变更审计 + 回滚（v1，2026-10-28，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **302 passed**。**真 PG16**：新增 `platform-admin --test admin_changes_http -- --test-threads=1` **4/4**（① 改角色 → `GET /admin-changes?action=user.role` 出现 `before.role=viewer / after.role=operator` → 回滚后角色恢复 → 二次回滚 **409**；② 授权替换 → 记录 → 回滚恢复为空；③ operator 可读列表（`audit:read`）、回滚 **403**；④ `user.create` 回滚 **400**）。**反向验证**：① 去掉 `update_role` 的记录调用 ⇒ `role_change_is_recorded_and_rolled_back` FAILED；② 去掉回滚的 `user:manage` 判定 ⇒ `rollback_requires_the_matching_permission` FAILED（403 → 200）；恢复后 4/4 转绿。**CI**：PR #103 全部 success（`backend-ci` 2m18s / `e2e-ci` 2m27s / `frontend-ci` 49.8s / `security-ci` 1m16s / `coverage-ci` 39.1s / `docs-ci` 5.8s）。**未验证**：前端页面（v1 仅 API，见 §7 #31）；`e2e-ci` 无相关 spec。 |
 | **M12 A1 v2 设置变更 + 变更审计页（2026-10-28，Docker rust 1.94 + 真 PG16 + 前端 verify）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` 全绿；`cargo test --workspace --lib` **302 passed**；`cargo test -p platform-admin --test admin_changes_http -- --test-threads=1` **5/5**（新增 `settings_change_is_recorded_and_rolled_back`：`rate_limit.global_qps` 50→60，记录 before/after，回滚恢复 50）。**反向验证**：去掉 `settings.update` 的记录调用 ⇒ 该用例 FAILED；恢复后 5/5。**前端**：新增 `/admin-changes` 页（列表 / action 筛选 / 详情 before-after / 可回滚项确认回滚 / 已回滚标记）+ 路由（admin, operator）+ 菜单 + 中英文案；`pnpm verify` 全绿（首跑 prettier 1 处、ts 1 处已修）。**CI**：PR #104 全部 success（`backend-ci` 2m2s / `e2e-ci` 2m55s / `frontend-ci` 54.8s / `coverage-ci` 33.5s / `docs-ci` 5.4s）。**未验证**：`e2e-ci` 未新增该页 spec（仅渲染兜底）。 |
 | **M12 A1 v3 数据面变更记录 + 回滚（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **302 passed / 0 failed**；`platform-admin --test admin_changes_http -- --test-threads=1` **9/9**（新增 4 例：① 数据源改名 → 记录 `datasource.update` → 回滚恢复 → 二次回滚 409，并断言日志不含 `credential_enc` / `password` / 凭证变量名；② `datasource.status` enabled→disabled → 回滚回 enabled；③ 策略首次 PUT（`before.policy = null`）→ 回滚删行 → GET 回默认，再两次 PUT 后回滚恢复旧行；④ 无 `datasource:write` 的 viewer 回滚 403）。**反向验证**：① 去掉 `datasource.update` 的记录调用 ⇒ `datasource_update_is_recorded_and_rolled_back` FAILED（列表里查不到该 change）；② 去掉 `datasource.status` 回滚的 `DatasourceWrite` 判定 ⇒ `datasource_rollback_requires_datasource_write` FAILED（200 vs 403）；恢复后 9/9 转绿。前端 `pnpm verify` 全绿（`ACTIONS` 词表 +5）。**CI**：PR #105 全部 success（`backend-ci` 2m0s / `frontend-ci` 47s / `e2e-ci` 3m2s / `coverage-ci` 51.8s / `docs-ci` 9.4s；`security-ci` / `image-build-ci` 按 `ifModify` 跳过——本批未动依赖清单与镜像输入）。**未验证**：真集群。 |
+| **M12 A1 v3b 身份面与外部目标变更记录 + 回滚（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **302 passed / 0 failed**；`platform-admin --test admin_changes_http -- --test-threads=1` **13/13**（新增 4 例：① 租户改名 → 记录 `tenant.update` → 回滚恢复旧名 → 二次回滚 409；② 签发 API Key → 记录 `api_key.create`（before=null，日志不含 `raw_key` / `pk_` / `hash`）→ 回滚后该 key 变为已吊销；③ 注册外部目标 → 记录 → 回滚后列表不再包含它；④ 无 `tenant:manage` 的 operator 回滚 403）。**反向验证**：① 去掉 `tenant.update` 的记录调用 ⇒ `tenant_update_is_recorded_and_rolled_back` FAILED；② 去掉该回滚的 `authorize_operator` ⇒ `identity_rollback_requires_matching_permission` FAILED（200 vs 403）；恢复后 13/13 转绿。前端 `pnpm verify` 全绿（`ACTIONS` 词表 +7）。**未验证**：CNB 流水线、e2e（本批未改交互）。 |
 
 ---
 
@@ -522,7 +523,18 @@ docker compose up -d          # 界面 http://<host>:8080
     - **回滚定位**：`tool_policy.update` 的 before/after 带 `{datasource_id, tool, policy}`，不从限定名反解（数据源 id 可含下划线）。权限映射：`datasource.*` → `datasource:write`，`tool_policy.update` → `settings:manage`。
     - **前端**：`/admin-changes` 的 action 筛选词表补 5 项；后端仍按字符串精确匹配，旧前端只是筛不到新动作，不报错。
     - **验证与反向用例**见 §6「M12 A1 v3 数据面变更记录 + 回滚」行。
-    - **仍未覆盖（v3b）**：`tenant` / `api-key` / `mcp-external` 的变更记录；跨租户汇总视图仍不做。
+    - **v3b（后续）**：`tenant` / `api-key` / `mcp-external` 的变更记录已在 §7 #34 交付；**跨租户汇总视图**仍不做。
+
+34. **M12 A1 v3b：身份面与外部目标变更记录 + 回滚（2026-10-29）**：契约先冻结（`interfaces.md §22.8`，同步 §22.1 动作表 / §22.4 权限映射 / §22.5 范围 / §22.6 验收），再动码。
+    - **动作（7 个）**：`tenant.create` / `tenant.update` / `tenant.delete`、`api_key.create` / `api_key.revoke`、`mcp_external.create` / `mcp_external.delete`。
+    - **可回滚三项**：`tenant.update`（改回旧名）、`api_key.create`（吊销该 key，明文不恢复）、`mcp_external.create`（删除目标并刷新联邦快照）。其余四项不可回滚：创建租户 = 删租户语义、删租户 = 级联 + 归档、吊销密钥不复活、删外部目标的 `auth_ref` 不可复原。
+    - **快照不含秘密**：API Key 只记 `name / role / datasource_ids`（无明文、hash）；外部目标只记 `auth_kind`（`auth_ref.type`），不记 `.var` / `.value`；租户只记 `id / name`。
+    - **权限复用原端点**：`tenant.*` 走 `tenant:manage` + default 租户守卫（`authorize_operator` 提为 `pub(crate)`）；`api_key.*` → `settings:manage`；`mcp_external.*` → `datasource:write`。
+    - **存储**：`ApiKeyRepo::get_in_tenant`（吊销前取快照，跨租户 = None）。
+    - **前端**：`/admin-changes` 的 action 筛选词表再补 7 项。
+    - **验证与反向用例**见 §6「M12 A1 v3b 身份面与外部目标变更记录 + 回滚」行。
+    - **仍未覆盖**：跨租户汇总视图（不做，见 §22.5）。
+
 
 
 ---

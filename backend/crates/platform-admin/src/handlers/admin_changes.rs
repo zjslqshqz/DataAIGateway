@@ -19,6 +19,7 @@ use crate::dto::{normalize_paging, AdminChangeQueryParams, GrantDto};
 use crate::handlers::datasource::register_record;
 use crate::handlers::mcp::refresh_policies;
 use crate::handlers::roles::refresh_grants;
+use crate::handlers::tenants::authorize_operator;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
 
@@ -236,6 +237,52 @@ pub async fn rollback(
                     .await?;
             }
             refresh_policies(&state).await?;
+        }
+        "tenant.update" => {
+            authorize_operator(&state, &ctx)?;
+            let before = change
+                .before
+                .as_ref()
+                .ok_or_else(|| bad_request("stored change has no previous tenant"))?;
+            let name = before
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad_request("stored change has no previous tenant name"))?;
+            if !state.tenants.update_name(&target, name).await? {
+                return Err(not_found(format!("tenant `{target}` not found")));
+            }
+        }
+        "api_key.create" => {
+            state.authorize(&ctx, Permission::SettingsManage)?;
+            if state
+                .api_keys
+                .get_in_tenant(&ctx.tenant_id, &target)
+                .await?
+                .is_none()
+            {
+                return Err(not_found(format!("api key `{target}` not found")));
+            }
+            // Revoking is the only available undo: the plaintext is gone forever,
+            // so the key must not silently stay usable (§22.8).
+            if !state
+                .api_keys
+                .revoke_in_tenant(&ctx.tenant_id, &target)
+                .await?
+            {
+                return Err(not_found(format!("api key `{target}` not found")));
+            }
+        }
+        "mcp_external.create" => {
+            state.authorize(&ctx, Permission::DatasourceWrite)?;
+            let missing = || not_found(format!("external target `{target}` not found"));
+            match state.external.get(&target).await? {
+                Some(existing) if existing.tenant_id == ctx.tenant_id => {}
+                _ => return Err(missing()),
+            }
+            if !state.external.delete(&target).await? {
+                return Err(missing());
+            }
+            state.refresh_federation().await;
         }
         _ => return Err(bad_request("this change is not reversible")),
     }
