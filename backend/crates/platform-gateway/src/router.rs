@@ -161,6 +161,8 @@ pub struct McpRouter {
     backends: Vec<Arc<dyn ToolBackend>>,
     governor: Option<Arc<ToolGovernor>>,
     grants: GrantStore,
+    /// §25: masks applied to every result set on the way out.
+    masks: Option<Arc<dyn crate::masking::MaskProvider>>,
 }
 
 impl std::fmt::Debug for McpRouter {
@@ -180,6 +182,7 @@ impl McpRouter {
             backends: Vec::new(),
             governor: None,
             grants: GrantStore::new(),
+            masks: None,
         }
     }
 
@@ -191,7 +194,15 @@ impl McpRouter {
             backends: vec![backend],
             governor: None,
             grants: GrantStore::new(),
+            masks: None,
         }
+    }
+
+    /// Attach the column-mask provider (B4, §25). The same instance must be
+    /// shared with the admin API so a `PUT` applies to the very next call.
+    pub fn with_masks(mut self, masks: Arc<dyn crate::masking::MaskProvider>) -> Self {
+        self.masks = Some(masks);
+        self
     }
 
     /// Share the authorization rule with the admin API (§11). Attach the *same*
@@ -371,7 +382,21 @@ impl McpRouter {
                 )
                 .await;
         }
-        outcome
+        // §25: mask on the single exit path shared by MCP and the REST mirror.
+        // A policy-lookup failure fails the call: unmasked rows never leak.
+        match outcome {
+            Ok(mut value) => {
+                if let Some(masks) = &self.masks {
+                    let list = masks
+                        .masks_for(&ctx.tenant_id, &target)
+                        .await
+                        .map_err(GatewayError::Platform)?;
+                    crate::masking::apply_masks(&mut value, &list);
+                }
+                Ok(value)
+            }
+            Err(e) => Err(e),
+        }
     }
 }
 

@@ -127,6 +127,9 @@ async fn demoted_admin_loses_privileges_immediately() {
         return;
     };
     ensure_tenant(&pool).await;
+    // Keep a second admin around: demoting the tenant last admin is a 409 by
+    // design, and on a fresh database the target would otherwise be the only one.
+    let _anchor = create_user(&pool, Role::Admin, "a3-anchor").await;
     let id = create_user(&pool, Role::Admin, "a3-demote").await;
     let harness = db_harness(pool.clone());
     let jwt = login(&harness.app, username_of(&id)).await;
