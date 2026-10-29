@@ -1781,3 +1781,51 @@ CREATE TABLE column_masks (
 - `column_mask_api_is_tenant_scoped`（真 PG）：另一租户的数据源 ⇒ 404。**反向**：去掉租户条件 ⇒ 该用例变红。
 - `column_mask_rejects_unknown_strategy`：非法策略 ⇒ 400。
 - 反向：去掉 `dispatch` 里的掩码调用 ⇒ `dispatch_masks_rows_by_column_name` 变红。
+
+## 26. M12 C1 备份与恢复（2026-10-29 冻结）
+
+> 依据 `docs/dev-plan-v4.md` §4 C1 / §9 待决策 4。**决策：本批只做「本地目录」目标**（卷 / 挂载路径），S3 / 对象存储留给编排层（`aws s3 cp` / `rclone`），不引入 SDK 依赖。PITR / WAL 归档明确不做。
+
+### 26.1 CLI
+
+```bash
+platform-cli db backup  --out <DIR>                     # 目录不存在则创建
+platform-cli db restore --from <FILE> --force           # 缺 --force 拒绝执行
+```
+
+- 数据库地址仍取 `DATABASE_URL`（与其它子命令一致）；**URL 不打印、不进 `ps` 参数**（通过 `PGDATABASE` 环境变量传给客户端）。
+- 退出码：`0` 成功；`1` 客户端缺失 / 命令失败 / 文件损坏；`2` 用法拒绝（restore 缺 `--force`、`--from` 不存在）。
+- 二进制解析顺序：`PLATFORM_PG_DUMP` / `PLATFORM_PG_RESTORE` 环境变量 → `PATH` 上的 `pg_dump` / `pg_restore`。**客户端主版本必须等于服务端主版本**（实测：PG17 的 `pg_restore` 会向 PG16 发 `SET transaction_timeout`，直接报错；PG17 的 `pg_dump` 产出的归档同样带 17 的头部）。
+
+### 26.2 产物
+
+- 格式：`pg_dump --format=custom --no-owner --no-privileges`，文件名 `backup-<UTC时间戳>.dump`。
+- 同目录写 `MANIFEST.txt`：`created_at / file / bytes / sha256 / tool`（纯文本 `key: value`，方便人工与脚本读）。
+- 备份失败不留下半成品：先写临时文件，成功后原子改名；失败删除临时文件并返回 `1`。
+
+### 26.3 恢复语义
+
+- `pg_restore --clean --if-exists --no-owner --no-privileges --exit-on-error`：覆盖同名对象，**非空库也会被就地覆盖**——所以必须显式 `--force`。
+- 恢复前**不**自动备份；runbook 要求先备份再恢复（见 §26.5）。
+- 恢复不校验 manifest 的 sha256（手工可校验）；只拒绝**空文件 / 不存在**（`2` 与 `1` 区分：前者是用法错，后者是文件有问题）。
+
+### 26.4 镜像
+
+- `deploy/Dockerfile.allinone` 的运行阶段新增 **`postgresql-client-16`**：trixie 主仓只有 17，故从 `apt.postgresql.org`（`trixie-pgdg`，GPG 校验）安装，版本与服务端对齐。
+- 代价：镜像体积与 trivy 扫描面增加；`image-build-ci` 与发布侧 `trivy image` 仍是门禁，新增的可修复 HIGH/CRITICAL 会直接拦发布。
+- dev 镜像（`deploy/Dockerfile.dev`）同样补 `postgresql-client-16`，便于本地演练。
+
+### 26.5 runbook
+
+`docs/backup-restore.md`：前置检查（磁盘 / 版本 / 权限）、备份步骤、恢复演练步骤（**先备份、再恢复到临时库验证、最后切主库**）、校验清单、已知限制（无 PITR、无 S3、恢复期间需停写）。
+
+### 26.6 非目标
+
+- 定时备份（交给 cron / CronJob 调用 CLI）；S3 / 对象存储直传；PITR / WAL 归档；跨版本恢复保证（只保证同主版本）。
+
+### 26.7 验收与反向用例
+
+- `restore_requires_force`（纯函数 / 参数层）：缺 `--force` ⇒ 退出码 2 且**不**调用 `pg_restore`。
+- `backup_writes_manifest_with_checksum`：真实 `pg_dump` 跑到临时目录 ⇒ 产出 `.dump` + `MANIFEST.txt`，`bytes` 与文件大小一致、`sha256` 与本地重算一致。
+- `restore_round_trip`：备份 A 库 → 恢复到空库 B → B 中表结构与样例行与 A 一致。
+- 反向：把 `--force` 判定改成恒真 ⇒ `restore_requires_force` 变红。

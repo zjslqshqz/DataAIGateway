@@ -30,6 +30,7 @@ use sqlx::postgres::PgPoolOptions;
 
 mod api_key;
 mod audit;
+mod backup;
 mod config_cmd;
 mod credential;
 mod datasource;
@@ -281,6 +282,25 @@ enum DbCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Logical backup of the platform database (interfaces §26).
+    ///
+    /// Writes <out>/backup-<utc>.dump (pg_dump custom format) plus MANIFEST.txt.
+    Backup {
+        /// Directory that receives the dump and manifest (created if missing).
+        #[arg(long)]
+        out: std::path::PathBuf,
+    },
+    /// Restore a dump produced by 'db backup' (interfaces §26).
+    ///
+    /// Overwrites the target in place, so --force is mandatory.
+    Restore {
+        /// Dump file to restore.
+        #[arg(long)]
+        from: std::path::PathBuf,
+        /// Required acknowledgement that the target will be overwritten.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -392,6 +412,22 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             DbCmd::Status { json } => {
                 let url = require_db_url(cli.database_url)?;
                 db_status::status(&url, json).await
+            }
+            DbCmd::Backup { out } => {
+                let url = require_db_url(cli.database_url)?;
+                let path = backup::backup(&url, &out)?;
+                println!("backup written: {}", path.display());
+                Ok(ExitCode::SUCCESS)
+            }
+            DbCmd::Restore { from, force } => {
+                if let Err(message) = backup::force_guard(force) {
+                    eprintln!("{message}");
+                    return Ok(ExitCode::from(2));
+                }
+                let url = require_db_url(cli.database_url)?;
+                backup::restore(&url, &from)?;
+                println!("restore complete: {}", from.display());
+                Ok(ExitCode::SUCCESS)
             }
         },
     }
