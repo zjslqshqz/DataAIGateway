@@ -12,6 +12,8 @@ main:
       ifModify:
         - backend/**
         - config/**
+        # E1a（§28）：只改 fixture 的 PR 也必须重跑回放。
+        - fixtures/**
         - .cnb.yml
       # testcontainers 需要 Docker-in-Docker
       services:
@@ -221,6 +223,68 @@ main:
             cd backend && cargo test -p platform-datasource
             --test containers --test describe_table_containers --test vault
             -- --ignored
+        # E1a（interfaces §28）：审计回放回归集 —— 确定性种子 + 3 条只读用例。
+        # 与 db-tests 同源（PG16 + 本仓二进制），但用独立端口 5433，避免与
+        # container-tests 的 5432/8080/3001 抢占；退出码 0/1/2 直接决定成败（阻断）。
+        - name: replay
+          image: $BACKEND_CACHE_IMAGE
+          # 增量成本：起 PG + 起服务 + 3 次调用；db-tests 已把二进制编好，取 6m 上限。
+          timeout: 6m
+          env:
+            PLATFORM_REPLAY_USERNAME: replay
+            PLATFORM_REPLAY_PASSWORD: replay-pass-1
+            # sqlite 不需要密码，但凭证解析要求变量存在（§8.1）。
+            REPLAY_UNUSED: unused
+          script: |
+            set -eu
+            cleanup() { docker rm -f replay-pg >/dev/null 2>&1 || true; }
+            trap cleanup EXIT
+            docker run -d --name replay-pg \
+              -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform_replay \
+              -p 5433:5432 postgres:16
+            ready=0
+            for i in $(seq 1 60); do
+              if docker exec replay-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform_replay >/dev/null 2>&1; then
+                ready=1; break
+              fi
+              sleep 1
+            done
+            if [ "$ready" -ne 1 ]; then
+              echo "postgres 未在 60s 内就绪" >&2
+              docker logs --tail 50 replay-pg || true
+              exit 1
+            fi
+
+            cd backend
+            cargo build -p platform-server -p platform-cli
+            export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/platform_replay
+            ./target/debug/platform-cli db migrate
+            ./target/debug/platform-cli replay seed --out /tmp/replay
+            # 输出很长（整个数据源记录），只保留 stderr；失败时退出码仍会中断 stage。
+            ./target/debug/platform-cli datasource add \
+              --id demo_sqlite --type sqlite --database /tmp/replay/demo.sqlite \
+              --credential-ref '{"type":"env","var":"REPLAY_UNUSED"}' > /dev/null
+            # 每次都是全新的 PG 容器；这里仍写成幂等，便于局部重跑同一 stage。
+            ./target/debug/platform-cli user add \
+              --username "$PLATFORM_REPLAY_USERNAME" \
+              --password "$PLATFORM_REPLAY_PASSWORD" --role admin \
+              || echo "replay user already present, continuing"
+
+            ./target/debug/platform-server -f ../config/default.yaml > /tmp/replay-server.log 2>&1 &
+            started=0
+            for i in $(seq 1 40); do
+              # 显式走 bash：/dev/tcp 是 bash 特性，作业外壳若是 dash 会静默失败。
+              if bash -c '(exec 3<>/dev/tcp/127.0.0.1/3000)' 2>/dev/null; then started=1; break; fi
+              sleep 1
+            done
+            if [ "$started" -ne 1 ]; then
+              echo "platform-server 未在 40s 内监听 3000" >&2
+              tail -40 /tmp/replay-server.log || true
+              exit 1
+            fi
+
+            ./target/debug/platform-cli replay run --file ../fixtures/replay/demo-sqlite.json
+
 
     - name: frontend-ci
       # 资源优化（2026-10-27）：纯文档 PR 不跑前端。

@@ -35,6 +35,7 @@ mod config_cmd;
 mod credential;
 mod datasource;
 mod db_status;
+mod replay;
 mod user;
 
 #[derive(Parser)]
@@ -88,6 +89,11 @@ enum Command {
     Db {
         #[command(subcommand)]
         cmd: DbCmd,
+    },
+    /// Audit-replay regression sets (interfaces §28).
+    Replay {
+        #[command(subcommand)]
+        cmd: replay::ReplayCmd,
     },
 }
 
@@ -430,6 +436,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
+        // §28: needs no metadata-database connection of its own — both
+        // subcommands work against the filesystem and the HTTP API.
+        Command::Replay { cmd } => replay::dispatch(cmd).await,
     }
 }
 
