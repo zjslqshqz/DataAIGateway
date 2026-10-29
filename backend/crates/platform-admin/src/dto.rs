@@ -959,6 +959,16 @@ impl From<ColumnMask> for ColumnMaskDto {
 pub struct ColumnMaskListDto {
     pub items: Vec<ColumnMaskDto>,
 }
+/// Response of `GET /api/v1/users/{id}/permissions` (§27.1).
+#[derive(Debug, Serialize)]
+pub struct PermissionPreviewDto {
+    pub user_id: String,
+    pub tenant_id: String,
+    pub role: String,
+    pub operations: Vec<String>,
+    pub tools: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

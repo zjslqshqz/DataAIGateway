@@ -1829,3 +1829,45 @@ platform-cli db restore --from <FILE> --force           # 缺 --force 拒绝执�
 - `backup_writes_manifest_with_checksum`：真实 `pg_dump` 跑到临时目录 ⇒ 产出 `.dump` + `MANIFEST.txt`，`bytes` 与文件大小一致、`sha256` 与本地重算一致。
 - `restore_round_trip`：备份 A 库 → 恢复到空库 B → B 中表结构与样例行与 A 一致。
 - 反向：把 `--force` 判定改成恒真 ⇒ `restore_requires_force` 变红。
+
+## 27. M12 E2 权限试算（2026-10-29 冻结；切片 1）
+
+> 依据 `docs/dev-plan-v4.md` §4 E2。**本批只做「某用户能做什么」的只读试算**；跨租户治理视图（§9 待决策 2）仍不做——P0-1 的租户硬边界不因本批放宽。
+
+### 27.1 端点
+
+`GET /api/v1/users/{id}/permissions`：权限 **`user:manage`**，仅本租户（跨租户 / 不存在 ⇒ **404**，不泄露存在性）。
+
+响应（`data`）：
+
+```json
+{
+  "user_id": "u-1",
+  "tenant_id": "default",
+  "role": "operator",
+  "operations": ["datasource:read", "tool:call", "audit:read"],
+  "tools": ["prod-pg_list_tables", "prod-pg_execute_query"]
+}
+```
+
+- `operations`：§11 的**实际生效**结果（穷举 `Permission::ALL`，含 `role_grants` 的显式 allow/deny 与作用域），按 §11.1 的稳定 wire 名输出，顺序固定为 `Permission::ALL`。
+- `tools`：以该用户身份调用 `tools/list` 得到的结果（含 §10 策略的 enabled 过滤与租户归属判定），按名称升序。
+- **只读**：不签发令牌、不写入任何状态、不触发审计（它不是「调用」，是查询）。
+
+### 27.2 语义与边界
+
+- 试算用的主体 = `(tenant_id, user_id, role)`，`datasource_ids` 取空（用户没有该属性；数据源 allow-list 只存在于 API Key，见 §18.2）。
+- 结果必须与「该用户真拿令牌调用」一致：operations 走同一个 `GrantStore` 规则，tools 走同一个 `McpRouter::list_tools`。
+- **不**新增跨租户能力：调用者只能是本租户 admin；被查看用户必须属于调用者租户。
+- 不回显用户的密码哈希、API Key 或任何凭证。
+
+### 27.3 兼容性
+
+纯新增端点；无迁移、无既有响应变化、不改授权矩阵。
+
+### 27.4 验收与反向用例
+
+- `permission_preview_reflects_role_matrix`（真 PG）：viewer 的 operations 含 `datasource:read` / `tool:call`，不含 `settings:manage` / `tenant:manage`。
+- `permission_preview_honours_role_grants`（真 PG）：给 viewer 显式 allow `settings:manage` ⇒ 出现；清空授权 ⇒ 消失。
+- `permission_preview_is_tenant_scoped`（真 PG）：他租户用户 ⇒ 404。
+- 反向：把试算主体换成**调用者**上下文 ⇒ 第一条用例变红（admin 的权限被算到 viewer 头上）；去掉租户判定 ⇒ 第三条变红。
