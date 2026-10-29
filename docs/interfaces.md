@@ -2145,3 +2145,91 @@ platform-cli replay capture --out <FILE> --datasource <ALIAS> \
 - `overview_usage_matches_tool_usage_daily`：窗口外与被拒调用不计入 `usage.calls`。**反向**：改读 `audit_logs` ⇒ 用例变红。
 - `overview_rejects_out_of_range_days`：`days=0` / `days=91` ⇒ 400。
 - 回归：§18.1 的双租户数据面用例保持绿（本切片未碰数据面）。
+
+## 30. M12 E2 支持访问：限时只读跨租户排障（2026-10-29 冻结）
+
+> 依据 `docs/support-access-decision.md`（D1–D5 已拍板）。这是管理面**第二个**跨租户能力：只读、限时、有理由、可秒级吊销，且**对数据面完全无效**（MCP 端口 3001 不认这个头）。
+
+### 30.1 存储
+
+迁移 `015_support_sessions.sql`：
+
+```sql
+CREATE TABLE support_sessions (
+    id             TEXT PRIMARY KEY,
+    actor_user_id  TEXT NOT NULL,
+    actor_tenant   TEXT NOT NULL,
+    target_tenant  TEXT NOT NULL,
+    reason         TEXT NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at     TIMESTAMPTZ NOT NULL,
+    revoked_at     TIMESTAMPTZ
+);
+CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, created_at DESC);
+```
+
+有效 = `revoked_at IS NULL AND expires_at > NOW()`。过期不删行（审计对象），也不需要定时任务。
+
+### 30.2 端点
+
+全部要求 `authorize_operator`（`tenant:manage` + 调用者租户 == `default`，§5.4 / §29.1 同一守卫）。
+
+**`POST /api/v1/platform/support-sessions`**
+
+```json
+{ "tenant_id": "acme", "reason": "排查 acme 的生产库查询超时", "ttl_secs": 900 }
+```
+
+- `tenant_id`：目标租户，必须存在 ⇒ 否则 **400**（租户清单对 operator 可见，不构成存在性探针）。
+- `reason`：必填，去空白后 **≥ 8 字符**，≤ 200 字符 ⇒ 否则 **400**。
+- `ttl_secs`：选填，缺省 **900**，范围 `60..=3600` ⇒ 越界 **400**。
+- 响应 `data`：`{ "id": "...", "target_tenant": "acme", "reason": "...", "expires_at": "...", "ttl_secs": 900 }`。
+
+**`GET /api/v1/platform/support-sessions`** — 列出调用者**本人**未过期未吊销的会话（前端刷新后恢复横幅）。
+
+**`DELETE /api/v1/platform/support-sessions/{id}`** — 吊销。仅限本人会话；不存在 / 已吊销 / 非本人 ⇒ **404**（不区分，避免探测）。成功 **204**，重复调用 404。
+
+> 吊销请求**不带** `X-Support-Session` 头：不带头的请求保持原语义，`ctx.tenant_id` 仍是 `default`，operator 判定自然通过。
+
+### 30.3 请求语义
+
+- 头：`X-Support-Session: <id>`。
+- 校验顺序（任一失败 ⇒ **403**，消息统一为「support session is not valid」，不区分不存在 / 过期 / 吊销）：
+  1. JWT 已通过常规认证；
+  2. 会话存在；
+  3. `actor_user_id` == 当前用户（会话与用户绑定，id 泄漏也冒用不了）；
+  4. `actor_tenant` == 当前 `ctx.tenant_id`；
+  5. 未吊销、未过期。
+- 通过后：`ctx.tenant_id` := `target_tenant`，`ctx.role` := `viewer`（只读最小角色），其余不变。
+- **不带该头的请求行为完全不变**；支持会话因此只影响「带着它发出的请求」。
+
+### 30.4 只读边界
+
+- 带会话的请求若 `method != GET` ⇒ **403**，消息明确为只读（不是权限不足）。
+- 覆盖 `/api/v1/mcp/*` 的 POST（工具调用镜像）——它们会触达数据面，按同一条规则挡掉。
+- MCP 端口 **3001 不读取该头**：支持会话对数据面没有任何效力。
+- 支持会话下不能再开新会话：`/platform/*` 需要 `ctx.tenant_id == default`，此时已是目标租户 ⇒ 403（自然结果，不需要额外分支）。
+
+### 30.5 审计
+
+- 开：`admin_changes` 一行，`action = support.open`、`target = <目标租户>`、`after = {target_tenant, reason, ttl_secs}`、`reversible = false`、`tenant_id = default`（操作者租户）。
+- 关：`action = support.close`、`target = <目标租户>`、`after = {revoked: true}`、`reversible = false`。
+- 逐请求**不写库**：`tracing::info!` 记 `support access`（会话 id、目标租户、路径、方法）；理由见决策单 §3 D5。
+
+### 30.6 兼容性
+
+- 新增一张表 + 三个端点；**不改**任何既有端点的语义（不带头就与今天完全一致）。
+- 不新增权限点（§21 词表仍 9 个）；不改 §11 授权矩阵。
+- 数据面（§18.1）不受影响：本能力只作用于管理面 REST，MCP 端口与 `/api/v1/mcp/*` 的读取都是目标租户自身的元数据。
+
+### 30.7 验收与反向用例
+
+- `support_session_scopes_reads`（真 PG）：B 租户建数据源，default admin 用会话读 `GET /datasources` ⇒ 只看到 B 的；不带会话 ⇒ 看不到。**反向**：去掉中间件的 `ctx` 覆写 ⇒ 变红。
+- `support_session_blocks_writes`（真 PG）：带会话 `POST /datasources` ⇒ 403。**反向**：去掉非 GET 拦截 ⇒ 变红（200）。
+- `expired_session_is_rejected`：把 `expires_at` 改到过去 ⇒ 403。**反向**：去掉过期判定 ⇒ 变红。
+- `revoked_session_is_rejected`：`DELETE` 后同一 id ⇒ 403。
+- `session_is_bound_to_actor`：另一用户的 JWT + 同一会话 id ⇒ 403。
+- `open_requires_reason`：`reason` 空 / 7 字符 ⇒ 400。**反向**：去掉长度校验 ⇒ 变红。
+- `open_is_operator_only`：非 default 租户 admin ⇒ 403。
+- `open_and_close_are_audited`：开 / 关各留一行 `support.open` / `support.close`，`reversible=false`。
+- `support_ttl_bounds`：`ttl_secs` 59 / 3601 ⇒ 400，60 / 3600 ⇒ 200。
