@@ -96,6 +96,14 @@ export default {
     duplicate: 'Column already present',
     saved: 'Saved; the next call is masked',
     strategies: { full: 'Full', partial: 'Keep ends', null: 'Null' },
+    preview: 'Preview',
+    previewTitle: 'Preview · {column}',
+    previewHint:
+      'Run one sample value through the current (possibly unsaved) strategy. The result is exactly what callers receive; no data source is read.',
+    previewPlaceholder: "Sample value, e.g. alice{'@'}example.com",
+    previewRun: 'Preview',
+    previewResult: 'Masked',
+    previewNull: 'null (the column is returned as null)',
   },
   datasource: {
     list: 'Data sources',

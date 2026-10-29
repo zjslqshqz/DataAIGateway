@@ -27,6 +27,17 @@ test('列脱敏：添加 email → 保存 → 重开可见 → 删除', async ({
   await row.getByTestId('ds-mask').click()
   await page.getByTestId('mask-column').fill('email')
   await page.getByTestId('mask-add').click()
+
+  // §25.8 试算：**保存之前**就能看到效果，靠显式传 strategy（库里此刻没有这条掩码）
+  const maskRow = page.locator('[data-testid="mask-table"] tr', { hasText: 'email' }).first()
+  await maskRow.locator('.ant-select').click()
+  await page.locator('.ant-select-item-option').filter({ hasText: '保留首尾' }).click()
+  await page.getByTestId('mask-preview').first().click()
+  await page.getByTestId('mask-preview-input').fill('alice@example.com')
+  await page.getByTestId('mask-preview-run').click()
+  await expect(page.getByTestId('mask-preview-result')).toHaveText('al*************om')
+  await page.locator('.ant-modal-close').click()
+
   await page.getByTestId('mask-save').click()
   await expect(page.getByText('email', { exact: true })).toBeVisible()
 

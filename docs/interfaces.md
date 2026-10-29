@@ -1782,6 +1782,42 @@ CREATE TABLE column_masks (
 - `column_mask_rejects_unknown_strategy`：非法策略 ⇒ 400。
 - 反向：去掉 `dispatch` 里的掩码调用 ⇒ `dispatch_masks_rows_by_column_name` 变红。
 
+### 25.8 策略试算（2026-10-29 冻结，B4 补口）
+
+`POST /api/v1/datasources/{id}/column-masks/preview`
+
+- 权限 **`datasource:read`**；数据源不存在或跨租户 ⇒ **404**（同 §25.3，不做存在性探针）。
+- 请求体：
+
+```json
+{ "column": "email", "value": "alice@example.com", "strategy": "partial" }
+```
+
+| 字段 | 必填 | 语义 |
+|---|---|---|
+| `column` | 是 | 列名，按 §25.2 的**大小写不敏感**比较；空串 / 纯空白 ⇒ 400 |
+| `value` | 是 | 待试算的样例值，**≤ 256 字符**，超长 ⇒ 400（防把大字段塞进预览） |
+| `strategy` | 否 | `full` / `partial` / `null`（§25.2 三值）；其他值 ⇒ 400 |
+
+- `strategy` **省略** ⇒ 用该列在本数据源**已保存**的策略；该列没有掩码 ⇒ **400**（不是空结果——没有策略就没有「效果」可言）。
+- 响应 `data`：`{ "column": "email", "strategy": "partial", "masked": "al*************om" }`。
+
+语义：
+
+- `masked` 与**调用出口完全一致**：直接调用 `platform_gateway::masking::mask_value`，不复制一套规则。试算与真实返回不一致，比没有试算更糟。
+- `strategy = null`，或 `value` 为空串以外的空值（当前 JSON 里 `null` 不通过 `value` 传入，见 §25.2 的 `null` 语义）⇒ `masked = null`。
+- **纯函数**：不连接数据源、不查表、不写任何状态、**不写审计**（它是查询，不是调用）。
+- 用途：抽屉里在**保存之前**试算尚未落库的策略，因此 `strategy` 必须能显式传入。
+
+验收与反向用例：
+
+- `preview_uses_saved_strategy`（真 PG）：保存 `email=partial` → `POST preview {column:"email", value:"alice@example.com"}` ⇒ `masked = "al*************om"`、`strategy="partial"`。
+- `preview_accepts_unsaved_strategy`（真 PG）：保存的是 `partial`，请求显式带 `strategy:"full"` ⇒ `masked = "***"`（证明不需要先保存）。
+- `preview_rejects_column_without_mask`：未配置的列且不带 `strategy` ⇒ 400。
+- `preview_is_tenant_scoped`：他租户的数据源 ⇒ 404。**反向**：去掉 `owned_source` ⇒ 变红。
+- `preview_rejects_overlong_value`：257 字符 ⇒ 400。
+- 反向：把 `mask_value` 换成原值直出 ⇒ 第一条变红（试算与出口脱钩就会被这条挡住）。
+
 ## 26. M12 C1 备份与恢复（2026-10-29 冻结）
 
 > 依据 `docs/dev-plan-v4.md` §4 C1 / §9 待决策 4。**决策：本批只做「本地目录」目标**（卷 / 挂载路径），S3 / 对象存储留给编排层（`aws s3 cp` / `rclone`），不引入 SDK 依赖。PITR / WAL 归档明确不做。

@@ -987,6 +987,26 @@ pub struct ColumnMaskUpdate {
     pub masks: Vec<ColumnMaskEntry>,
 }
 
+/// Body of `POST /api/v1/datasources/{id}/column-masks/preview` (§25.8).
+#[derive(Debug, Deserialize)]
+pub struct ColumnMaskPreviewRequest {
+    pub column: String,
+    pub value: String,
+    /// Omit to preview the **saved** strategy for `column`; pass one to preview a
+    /// strategy that has not been persisted yet (the drawer's whole point).
+    #[serde(default)]
+    pub strategy: Option<String>,
+}
+
+/// Response of `POST /api/v1/datasources/{id}/column-masks/preview` (§25.8).
+#[derive(Debug, Serialize)]
+pub struct ColumnMaskPreviewDto {
+    pub column: String,
+    pub strategy: String,
+    /// Exactly what a caller would receive for this cell (§25.2).
+    pub masked: Value,
+}
+
 impl ColumnMaskUpdate {
     /// Validate + normalise. Column names are stored lowercase (§25.1) and
     /// duplicates (case-insensitive) are rejected rather than silently merged.

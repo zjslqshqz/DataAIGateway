@@ -26,8 +26,10 @@
             </a-select>
           </template>
         </a-table-column>
-        <a-table-column key="actions" :width="70">
-          <template #default="{ index }">
+        <a-table-column key="actions" :width="130">
+          <template #default="{ record, index }">
+            <a data-testid="mask-preview" @click="openPreview(record)">{{ $t('masks.preview') }}</a>
+            <a-divider type="vertical" />
             <a class="danger" data-testid="mask-remove" @click="rows.splice(index, 1)">
               {{ $t('common.delete') }}
             </a>
@@ -51,6 +53,32 @@
       </a-button>
     </a-space>
   </a-drawer>
+
+  <a-modal
+    v-model:open="previewOpen"
+    :title="$t('masks.previewTitle', { column: previewRow?.column ?? '' })"
+    :footer="null"
+    width="460"
+  >
+    <a-space direction="vertical" style="width: 100%" :size="12">
+      <a-alert type="info" show-icon :message="$t('masks.previewHint')" />
+      <a-input
+        v-model:value="previewValue"
+        data-testid="mask-preview-input"
+        :placeholder="$t('masks.previewPlaceholder')"
+        @press-enter="runPreview"
+      />
+      <a-button type="primary" data-testid="mask-preview-run" :loading="previewing" @click="runPreview">
+        {{ $t('masks.previewRun') }}
+      </a-button>
+      <p v-if="previewDone" class="preview-result">
+        <span class="preview-label">{{ $t('masks.previewResult') }}：</span>
+        <code data-testid="mask-preview-result">{{
+          previewResult === null ? $t('masks.previewNull') : previewResult
+        }}</code>
+      </p>
+    </a-space>
+  </a-modal>
 </template>
 
 <script setup lang="ts">
@@ -73,6 +101,14 @@ const STRATEGIES: MaskStrategy[] = ['full', 'partial', 'null']
 const rows = ref<ColumnMask[]>([])
 const draft = ref('')
 const saving = ref(false)
+
+/** §25.8 试算：纯函数预览，可以预览**尚未保存**的策略。 */
+const previewOpen = ref(false)
+const previewRow = ref<ColumnMask | null>(null)
+const previewValue = ref('')
+const previewResult = ref<string | null>(null)
+const previewDone = ref(false)
+const previewing = ref(false)
 
 async function load() {
   if (!props.sourceId) return
@@ -106,6 +142,34 @@ function add() {
   draft.value = ''
 }
 
+function openPreview(record: ColumnMask) {
+  previewRow.value = record
+  previewValue.value = ''
+  previewResult.value = null
+  previewDone.value = false
+  previewOpen.value = true
+}
+
+async function runPreview() {
+  const row = previewRow.value
+  if (!row) return
+  previewing.value = true
+  try {
+    const res = await maskApi.preview(props.sourceId, {
+      column: row.column,
+      value: previewValue.value,
+      strategy: row.strategy,
+    })
+    previewResult.value = res.masked
+    previewDone.value = true
+  } catch (e) {
+    previewDone.value = false
+    message.error(errorMessage(e))
+  } finally {
+    previewing.value = false
+  }
+}
+
 async function save() {
   saving.value = true
   try {
@@ -123,5 +187,16 @@ async function save() {
 <style scoped>
 .danger {
   color: #cf1322;
+}
+
+.preview-label {
+  color: var(--app-text-tertiary, rgb(0 0 0 / 45%));
+}
+
+.preview-result code {
+  background: var(--app-fill, rgb(0 0 0 / 4%));
+  border-radius: 4px;
+  padding: 2px 6px;
+  word-break: break-all;
 }
 </style>
