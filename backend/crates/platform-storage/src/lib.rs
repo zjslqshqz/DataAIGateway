@@ -59,7 +59,7 @@ pub use settings::{
     RETENTION_OVERRIDE_PREFIX,
 };
 pub use sort::{SortDirection, SortSpec};
-pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantRepo, TenantSort};
+pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantOverview, TenantRepo, TenantSort};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo, UserSort};
 

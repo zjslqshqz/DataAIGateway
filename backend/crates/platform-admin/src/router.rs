@@ -113,6 +113,10 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::tenants::list).post(handlers::tenants::create),
         )
         .route(
+            "/api/v1/platform/tenants/overview",
+            get(handlers::platform::tenants_overview),
+        )
+        .route(
             "/api/v1/tenants/{id}",
             get(handlers::tenants::get)
                 .patch(handlers::tenants::update)
@@ -163,6 +167,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/users"),
     ("PATCH", "/api/v1/users/{id}/role"),
     ("DELETE", "/api/v1/users/{id}"),
+    ("GET", "/api/v1/platform/tenants/overview"),
     ("GET", "/api/v1/tenants"),
     ("POST", "/api/v1/tenants"),
     ("GET", "/api/v1/tenants/{id}"),

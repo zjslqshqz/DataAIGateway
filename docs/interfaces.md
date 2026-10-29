@@ -982,7 +982,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 1. **租户硬边界**：数据源所属租户 `handle.tenant_id` 必须等于调用者 `ctx.tenant_id`；
 2. 通过后再走 §11 授权（`datasource` 层 + `tool` / `operation` 层）。
 
-硬边界**在授权之前**，且**对所有角色生效（含 `admin`）**：管理面可以「看所有租户」，数据面不行——MCP 端口与 `/api/v1/mcp/*` 镜像都只服务调用者本租户。
+硬边界**在授权之前**，且**对所有角色生效（含 `admin`）**。管理面**默认**同样按租户隔离（各 handler 以 `ctx.tenant_id` 取数）；跨租户能力只有两处**显式登记**的例外——租户 CRUD（§5.4）与平台只读汇总（§29）；数据面**没有**例外：MCP 端口与 `/api/v1/mcp/*` 镜像都只服务调用者本租户。
 
 **受影响面（全部必须走同一判定）**
 
@@ -2031,3 +2031,81 @@ platform-cli replay capture --out <FILE> --datasource <ALIAS> \
 - `capture_falls_back_to_audit_only`（单测）：重放失败 ⇒ 该条 `mode=audit-only`、`row_count` 取自审计行。
 - 反向：去掉白名单判定 ⇒ 第四条变红；去掉去重 ⇒ 第二条变红。
 - 端到端（人工，记录在 progress）：真 server 上跑 3 次工具调用 → `replay capture` 生成 fixture → `replay run` 直接 3/3 PASS。
+
+## 29. M12 E2 切片 2 跨租户治理视图（2026-10-29 冻结）
+
+> 依据 `docs/e2-slice2-decision.md`（D1–D4 已拍板）。这是管理面**唯一**的跨租户读取面，只返回各租户的**计数**：不含任何租户内资源、配置、凭证或查询结果。数据面（P0-1，§18.1）不受影响。
+
+### 29.1 端点
+
+`GET /api/v1/platform/tenants/overview?days=<1..=90>&page=&page_size=`
+
+- 权限：**平台运维护栏**，与 §5.4 同一判定 —— `authorize(TenantManage)` **且** 调用者 `ctx.tenant_id == default_tenant`（`platform-admin/src/handlers/tenants.rs` 的 `authorize_operator`）。未认证 ⇒ 401；非默认租户（含其 admin）⇒ **403**。
+- 被 `role_grants` 显式授予 `tenant:manage` 的**默认租户**非 admin 也可读——与「可删租户」同级，属已接受的取舍。
+- 命名空间规则：`/api/v1/platform/*` 只放平台级**只读**能力，写操作一律不进该命名空间。
+
+### 29.2 响应
+
+```json
+{
+  "days": 7,
+  "from": "2026-10-23",
+  "to": "2026-10-29",
+  "items": [
+    {
+      "tenant_id": "default",
+      "name": "Default",
+      "created_at": "2026-10-01T00:00:00Z",
+      "datasources": 3,
+      "users": 5,
+      "api_keys": 2,
+      "mcp_targets": 1,
+      "usage": { "calls": 120 },
+      "last_admin_change_at": "2026-10-29T08:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "page_size": 20
+}
+```
+
+- **字段白名单固定为以上 9 项**（外加分页四件套）。新增字段必须同批改本节与 §29.6 的键集用例，否则用例变红。
+- `items` 按 `tenant_id ASC`（主键，稳定）；分页按 §2。
+- `usage.calls` 口径同 §24.2：唯一来源 `tool_usage_daily`，**只计成功进入治理层的调用**；限流 / 被拒 / 404 不计。
+- `days` 缺省 7；非整数或不在 `1..=90` ⇒ **400**。`from` / `to` 为 UTC 日期（含两端），`to` = 今天。
+- 无数据 ⇒ `items = []`、`total = 0`（不是 404）。
+- `last_admin_change_at`：该租户 `admin_changes` 最新一行的 `created_at`；无记录 ⇒ `null`。
+
+### 29.3 边界与非目标
+
+- **不返回**：数据源 id / 名称 / 类型 / 状态、用户名 / 角色、API Key、联邦目标地址、审计明细、任何查询结果。
+- **不做** `?tenant=` 覆写：既有端点仍严格按 `ctx.tenant_id` 取数（§18.1）。
+- 不放宽数据面；不做跨租户写（租户 CRUD 仍走 §5.4）。
+- 排障级明细读取（support-access：限时 + 只读 + 双人复核）**不在本切片**，另行决策。
+
+### 29.4 审计
+
+每次**成功**读取写一行 `admin_changes`：
+
+- `action = platform.tenant_overview`、`target = NULL`、`reversible = false`、`after = {"days": n, "scope": "all"}`；
+- `tenant_id` = 调用者租户（`default`），`actor_user_id` / `actor_role` 取请求上下文；
+- 写入 best-effort：失败只 `tracing::warn!`，**不把成功读取变成 5xx**（与 §22.5 同口径）。
+
+因此读记录会出现在 `GET /api/v1/admin-changes` 中；`reversible=false` 让 `POST /admin-changes/{id}/rollback` 返回 **400**（§22.4 既有行为，不新增分支）。
+
+### 29.5 兼容性
+
+纯新增端点与响应类型：无迁移、无表结构变更、无既有响应变化、不改 §11 授权矩阵、不新增权限点（§21 词表维持 9 个）。
+
+§18.1 本次只做**措辞收紧**（「管理面可以看所有租户」→ 明确列出两处例外），语义与实现行为不变，无接口影响。
+
+### 29.6 验收与反向用例
+
+- `overview_counts_each_tenant`（真 PG）：3 个租户各造数据源 / 用户 / 密钥 / 用量 / 变更行 ⇒ 计数、`usage.calls`、`last_admin_change_at` 均正确。
+- `overview_requires_default_tenant`：非默认租户 admin ⇒ 403。**反向**：把守卫换成 `state.authorize(ctx, TenantManage)` ⇒ 用例变红。
+- `overview_is_audited`：调用后存在 `platform.tenant_overview` 行，`reversible=false` 且回滚 400。**反向**：删掉 `record_change` ⇒ 用例变红。
+- `overview_exposes_only_allowlisted_fields`：`items[0]` 的键集恰为 9 项。**反向**：加任何明细字段 ⇒ 用例变红。
+- `overview_usage_matches_tool_usage_daily`：窗口外与被拒调用不计入 `usage.calls`。**反向**：改读 `audit_logs` ⇒ 用例变红。
+- `overview_rejects_out_of_range_days`：`days=0` / `days=91` ⇒ 400。
+- 回归：§18.1 的双租户数据面用例保持绿（本切片未碰数据面）。
