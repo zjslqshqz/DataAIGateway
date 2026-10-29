@@ -10,7 +10,9 @@ use platform_core::{
     Role, ToolPolicy,
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
-use platform_storage::{ApiKey, DataSourceRecord, SortDirection, SortSpec, UsageSummary, User};
+use platform_storage::{
+    ApiKey, ColumnMask, DataSourceRecord, MaskStrategy, SortDirection, SortSpec, UsageSummary, User,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -892,6 +894,71 @@ impl UsageSummaryDto {
     }
 }
 
+/// One entry of the `PUT /api/v1/datasources/{id}/column-masks` body (§25.3).
+#[derive(Debug, Deserialize)]
+pub struct ColumnMaskEntry {
+    pub column: String,
+    pub strategy: String,
+}
+
+/// Body of `PUT /api/v1/datasources/{id}/column-masks`.
+#[derive(Debug, Deserialize)]
+pub struct ColumnMaskUpdate {
+    #[serde(default)]
+    pub masks: Vec<ColumnMaskEntry>,
+}
+
+impl ColumnMaskUpdate {
+    /// Validate + normalise. Column names are stored lowercase (§25.1) and
+    /// duplicates (case-insensitive) are rejected rather than silently merged.
+    pub fn into_masks(self) -> Result<Vec<ColumnMask>, ApiError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(self.masks.len());
+        for entry in self.masks {
+            let column = entry.column.trim();
+            if column.is_empty() {
+                return Err(ApiError::bad_request("`column` must not be empty"));
+            }
+            let normalised = column.to_ascii_lowercase();
+            if !seen.insert(normalised.clone()) {
+                return Err(ApiError::bad_request(format!(
+                    "duplicate column `{column}`"
+                )));
+            }
+            let strategy = MaskStrategy::parse(entry.strategy.trim()).ok_or_else(|| {
+                ApiError::bad_request(format!("unknown mask strategy `{}`", entry.strategy))
+            })?;
+            out.push(ColumnMask {
+                column: normalised,
+                strategy,
+                updated_at: None,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// One stored mask, as returned by the API.
+#[derive(Debug, Serialize)]
+pub struct ColumnMaskDto {
+    pub column: String,
+    pub strategy: String,
+}
+
+impl From<ColumnMask> for ColumnMaskDto {
+    fn from(mask: ColumnMask) -> Self {
+        Self {
+            column: mask.column,
+            strategy: mask.strategy.as_str().to_string(),
+        }
+    }
+}
+
+/// Response of the GET / PUT endpoints (§25.3).
+#[derive(Debug, Serialize)]
+pub struct ColumnMaskListDto {
+    pub items: Vec<ColumnMaskDto>,
+}
 #[cfg(test)]
 mod tests {
     use super::*;

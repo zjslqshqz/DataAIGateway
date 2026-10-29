@@ -28,6 +28,10 @@ pub fn build_router(state: AdminState) -> Router {
                 .delete(handlers::datasource::delete),
         )
         .route(
+            "/api/v1/datasources/{id}/column-masks",
+            get(handlers::column_masks::list).put(handlers::column_masks::replace),
+        )
+        .route(
             "/api/v1/api-keys",
             get(handlers::api_keys::list).post(handlers::api_keys::create),
         )

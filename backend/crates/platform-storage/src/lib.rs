@@ -21,6 +21,7 @@ pub mod api_key;
 pub mod archive;
 pub mod audit;
 pub mod bootstrap;
+pub mod column_mask;
 pub mod datasource;
 pub mod external_target;
 pub mod page;
@@ -40,6 +41,7 @@ pub use admin_change::{AdminChange, AdminChangeQuery, AdminChangeRepo, NewAdminC
 pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
 pub use archive::{ArchiveWriter, CSV_HEADER};
 pub use audit::{AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
+pub use column_mask::{ColumnMask, ColumnMaskRepo, MaskStrategy};
 pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo, DataSourceSort};
 pub use external_target::{
     ExternalTarget, ExternalTargetRepo, ExternalTransport, NewExternalTarget,
@@ -132,6 +134,10 @@ impl Storage {
 
     pub fn quota(&self) -> QuotaRepo {
         QuotaRepo::new(self.pool.clone())
+    }
+
+    pub fn column_masks(&self) -> ColumnMaskRepo {
+        ColumnMaskRepo::new(self.pool.clone())
     }
 
     pub fn role_grants(&self) -> RoleGrantRepo {

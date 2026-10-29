@@ -21,6 +21,7 @@ pub mod error;
 pub mod federation;
 pub mod handler;
 pub mod identity;
+pub mod masking;
 pub mod middleware;
 pub mod router;
 pub mod transport;
@@ -33,6 +34,7 @@ pub use federation::{
 };
 pub use handler::GatewayServerHandler;
 pub use identity::DbIdentity;
+pub use masking::{apply_masks, DbMaskProvider, MaskProvider};
 pub use middleware::{
     status, ApiKeyAuth, ApiKeyPrincipal, ApiKeyProvider, ApiKeyVerifier, AuditRecord, AuditSink,
     AuthHeaders, AuthMethod, CompositeAuth, CompositeSdkAuthProvider, HttpJwksSource, JwksSource,

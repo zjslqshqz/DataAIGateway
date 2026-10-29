@@ -29,8 +29,8 @@ use platform_datasource::{
 };
 use platform_gateway::{
     serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend, DbIdentity,
-    FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter,
-    StorageApiKeyVerifier, ToolBackend, ToolGovernor,
+    DbMaskProvider, FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider,
+    McpRouter, StorageApiKeyVerifier, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog, TransactionConfig};
 use platform_storage::{run_retention_loop, NewUser, Storage};
@@ -262,7 +262,8 @@ async fn main() -> anyhow::Result<()> {
 
     let mut mcp = McpRouter::with_backend(registry.ids(), backend)
         .with_governor(governor)
-        .with_grants(grants.clone());
+        .with_grants(grants.clone())
+        .with_masks(Arc::new(DbMaskProvider::new(storage.column_masks())));
     mcp.add_backend(federation.clone());
     let mcp = Arc::new(mcp);
 
@@ -298,6 +299,7 @@ async fn main() -> anyhow::Result<()> {
         storage.role_grants(),
         storage.admin_changes(),
         storage.quota(),
+        storage.column_masks(),
         grants,
         DEFAULT_TENANT,
         cfg.mcp.allow_inline_credentials,

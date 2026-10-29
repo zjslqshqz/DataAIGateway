@@ -1714,3 +1714,70 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `usage_summary_is_tenant_scoped`：另一租户写入更大的计数，断言不出现在本租户响应里。**反向**：去掉 `tenant_id` 过滤 ⇒ 该用例变红。
 - `usage_rejects_out_of_range_days`：`days=0` 与 `days=91` ⇒ 400。
 - `usage_defaults_to_seven_days`：不传 `days` ⇒ `days=7`、`to=from+6`。
+
+## 25. M12 B4 列级脱敏（2026-10-29 冻结）
+
+> 依据 `docs/dev-plan-v4.md` §4 B4。目标：PII 列在**返回给调用方之前**被掩码，且策略按租户 / 数据源隔离。**本批只做后端 + API**（无前端页面，见 §25.5）。
+
+### 25.1 存储
+
+迁移 `014_column_masks.sql`：
+
+```sql
+CREATE TABLE column_masks (
+    tenant_id     TEXT NOT NULL,
+    datasource_id TEXT NOT NULL,
+    column_name   TEXT NOT NULL,      -- 小写规范化（比对不区分大小写）
+    strategy      TEXT NOT NULL CHECK (strategy IN ('full','partial','null')),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, datasource_id, column_name)
+);
+```
+
+**按列名匹配**（不是「表.列」）：结果集里的 `columns` 只带列名，别名 / JOIN / 子查询下拿不到可靠的表归属。**这是有意的粗粒度**，代价是「同名但不同表」的列一起被掩码——宁可多掩，不漏掩。
+
+### 25.2 策略语义
+
+| strategy | 字符串 | 数字 / 布尔 / null |
+|---|---|---|
+| `full` | `"***"` | `"***"`（JSON 字符串） |
+| `partial` | 长度 > 8 保留前 2 + 后 2，中间等长替换为 `*`；否则 `"***"` | `"***"` |
+| `null` | JSON `null` | JSON `null` |
+
+- 已是 `null` 的值保持 `null`（不把缺失变成 `"***"`）。
+- 掩码后**不改列名、不改行数、不改截断标志**。
+
+### 25.3 管理 API
+
+- `GET /api/v1/datasources/{id}/column-masks`：权限 **`datasource:read`**，返回 `{items:[{column, strategy}]}`（按列名升序）。
+- `PUT /api/v1/datasources/{id}/column-masks`：权限 **`datasource:write`**，body `{masks:[{column, strategy}]}`，**整体替换**该数据源的掩码集合（空数组 = 清空）；列名去空白后非空、不区分大小写去重（后者 400）；未知策略 400。
+- 数据源不存在 / 跨租户 ⇒ **404**（不泄露存在性）。
+- 写入成功后**立即**刷新生效（下一次工具调用即掩码），无缓存等待。
+
+### 25.4 执行点
+
+- 掩码在 **MCP 路由分发之后、返回之前**统一执行（`platform-gateway::McpRouter::dispatch`），因此 **MCP 端口与 REST 镜像**（`/api/v1/mcp/tools/{name}/call`）自动同口径。
+- 只处理同时含 `columns`（字符串数组）与 `rows`（数组的数组）的 JSON 对象；写工具的 `statements[].rows` 同形状，一并覆盖。
+- 取数顺序：先按 `(tenant, datasource)` 读策略（每次调用一次主键前缀查询，与 §23 的身份复核同量级），再掩码。
+- **不**改写 SQL、**不**影响 `tools/list`、**不**改变审计写入的原始 `arguments`。
+
+### 25.5 非目标（本批）
+
+- 前端管理页面（先开放 API；下一批做 UI + e2e）。
+- 按表 / 按角色的细粒度策略；正则 / 哈希 / 假名化策略。
+- 审计行里记录「本次掩了哪些列」（需要审计 schema 变更，另立批次）。
+- 出站 CSV 导出（`/audit/logs/export`）**不**经过掩码——审计是按权限保护的原始记录，见 §19.4。
+
+### 25.6 兼容性
+
+- 纯加法：新表 + 新端点；无数据源 / 无掩码时行为与之前逐字节一致（空集合 = 不掩码）。
+- 无缓存：写后立即生效，多副本天然一致（同一张表）。
+
+### 25.7 验收与反向用例
+
+- `apply_masks_masks_full_partial_and_null`（纯函数）：三种策略 × 字符串 / 数字 / null 的边界（含短串、长度 8/9 的边界）。
+- `dispatch_masks_rows_by_column_name`：用返回 `{columns, rows}` 的桩后端 + 静态策略，断言分发结果被掩码、列名与行数不变。
+- `column_mask_api_replaces_and_lists`（真 PG）：PUT 两条 → GET 两条（升序）→ PUT 空数组 → GET 为空。
+- `column_mask_api_is_tenant_scoped`（真 PG）：另一租户的数据源 ⇒ 404。**反向**：去掉租户条件 ⇒ 该用例变红。
+- `column_mask_rejects_unknown_strategy`：非法策略 ⇒ 400。
+- 反向：去掉 `dispatch` 里的掩码调用 ⇒ `dispatch_masks_rows_by_column_name` 变红。
