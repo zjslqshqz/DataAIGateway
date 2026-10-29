@@ -57,7 +57,12 @@ test('支持访问：开窗 → 只读切租户 → 写被拒 → 结束', async
     // 写：同一会话下必须 403（只读门）
     const denied = await request.post('/api/v1/datasources', {
       headers: { authorization: `Bearer ${token}`, 'x-support-session': session!.id },
-      data: { id: 'should-not-exist', name: 'x', db_type: 'sqlite', credential_ref: { type: 'env', var: 'X' } },
+      data: {
+        id: 'should-not-exist',
+        name: 'x',
+        db_type: 'sqlite',
+        credential_ref: { type: 'env', var: 'X' },
+      },
       failOnStatusCode: false,
     })
     expect(denied.status(), '支持访问只读').toBe(403)
