@@ -15,8 +15,14 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /调试联调|Debug/ })).toBeVisible()
 
   // 协议版本约束与 Mcp-Name 提示必须出现（§15.3 / D4）
-  await expect(page.getByTestId('debug-proto-warning')).toContainText('2026-07-28')
-  await expect(page.getByTestId('debug-proto-warning')).toContainText(/Mcp-Name/)
+  const warning = page.getByTestId('debug-proto-warning')
+  await expect(warning).toContainText('2026-07-28')
+  await expect(warning).toContainText(/Mcp-Name/)
+  // f1 §3：三项要求必须写清，且不得再写「草稿协议」（§6.1 已订正）
+  await expect(warning).toContainText('server/discover')
+  await expect(warning).toContainText('_meta')
+  await expect(warning).toContainText('clientCapabilities')
+  await expect(warning).not.toContainText('草稿')
 
   const snippet = page.getByTestId('debug-snippet')
   await expect(snippet).toContainText('mcpServers')
@@ -26,4 +32,6 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   // pointer-events:none（见 ant-design-vue radio/style），不可点击，需点击可见的 wrapper。
   await page.locator('.ant-radio-button-wrapper', { hasText: 'stdio' }).click()
   await expect(snippet).toContainText('command')
+  // f1：stdio 入口并未随发行版提供，片段不能暗示它存在
+  await expect(snippet).toContainText('serve_stdio')
 })
