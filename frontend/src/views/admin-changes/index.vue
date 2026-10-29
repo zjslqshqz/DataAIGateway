@@ -39,7 +39,8 @@
     </a-table-column>
     <a-table-column key="state" :title="$t('adminChanges.state')">
       <template #default="{ record }">
-        <a-tag v-if="record.rolled_back_at" color="default">{{ $t('adminChanges.rolledBack') }}</a-tag>
+        <a-tag v-if="isRead(record.action)" color="blue">{{ $t('adminChanges.readOnly') }}</a-tag>
+        <a-tag v-else-if="record.rolled_back_at" color="default">{{ $t('adminChanges.rolledBack') }}</a-tag>
         <a-tag v-else-if="record.reversible" color="green">{{ $t('adminChanges.reversible') }}</a-tag>
         <a-tag v-else color="orange">{{ $t('adminChanges.irreversible') }}</a-tag>
       </template>
@@ -76,7 +77,8 @@
           detail.target || '—'
         }}</a-descriptions-item>
         <a-descriptions-item :label="$t('adminChanges.state')">
-          <a-tag v-if="detail.rolled_back_at" color="default">{{ $t('adminChanges.rolledBack') }}</a-tag>
+          <a-tag v-if="isRead(detail.action)" color="blue">{{ $t('adminChanges.readOnly') }}</a-tag>
+          <a-tag v-else-if="detail.rolled_back_at" color="default">{{ $t('adminChanges.rolledBack') }}</a-tag>
           <a-tag v-else-if="detail.reversible" color="green">{{ $t('adminChanges.reversible') }}</a-tag>
           <a-tag v-else color="orange">{{ $t('adminChanges.irreversible') }}</a-tag>
         </a-descriptions-item>
@@ -120,8 +122,19 @@ const ACTIONS = [
   'api_key.revoke',
   'mcp_external.create',
   'mcp_external.delete',
+  'platform.tenant_overview',
   'admin_change.rollback',
 ]
+
+/**
+ * 读操作：进变更日志只为留痕（§29.4），不改变任何状态，也不可回滚。与「不可回滚
+ * 的写」区分开，否则运维会以为回滚能力丢了。
+ */
+const READ_ACTIONS = new Set(['platform.tenant_overview'])
+
+function isRead(action: string): boolean {
+  return READ_ACTIONS.has(action)
+}
 
 const items = ref<AdminChange[]>([])
 const total = ref(0)
