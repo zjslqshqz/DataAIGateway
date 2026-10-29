@@ -179,10 +179,22 @@ main:
             # E2（interfaces §27）：权限试算（角色矩阵 + 授权覆盖 + 租户隔离）。
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-admin --test permission_preview_http -- --test-threads=1
+            # E2 切片 2（interfaces §29）：跨租户只读汇总（计数 / 字段白名单 / 非默认租户 403 / 留痕）。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test platform_overview_http -- --test-threads=1
+            # E2 支持访问（interfaces §30）：限时只读窗口（换租户 / 只读门 / 过期与吊销 / 开窗审计）。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test support_access_http -- --test-threads=1
+            # D1（interfaces §33）：仪表盘按日聚合（补齐缺失日 / 租户隔离 / days 边界）。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-admin --test dashboard_http -- --test-threads=1
             # C2：库比二进制新时启动即拒（interfaces §19.2）。用例自建/自删临时库，
             # 另起真 platform-server 进程核对退出码与日志，故与其它用例串行。
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-server --test schema_ahead -- --test-threads=1
+            # C3（interfaces §31）：自检端点——真二进制 + 一次性库，覆盖 200（全 ok）与 503（逐项降级）。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-server --test system_check -- --test-threads=1
 
             # 防「假绿」：各用例的 setup() 在连不上库时会 early return，cargo 依旧
             # 绿灯。真跑过的话 migrator() 已在 public schema 建表；查不到表即说明
@@ -222,6 +234,7 @@ main:
           script: >-
             cd backend && cargo test -p platform-datasource
             --test containers --test describe_table_containers --test vault
+            --test statement_timeout_containers
             -- --ignored
         # E1a（interfaces §28）：审计回放回归集 —— 确定性种子 + 3 条只读用例。
         # 与 db-tests 同源（PG16 + 本仓二进制），但用独立端口 5433，避免与

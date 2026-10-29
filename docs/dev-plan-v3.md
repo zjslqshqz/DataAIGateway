@@ -55,7 +55,7 @@
   - 做法：加 `DELETE /api/v1/tenants/{id}?cascade=true`（或 `POST /tenants/{id}:archive`）：单事务按 FK 顺序清 tenant 相关表，并**先**把 `audit_logs` 走 B3 的 CSV 归档再删；`default` 仍禁删。
   - 收益：租户生命周期闭环。 风险：**破坏性操作**——需二次确认 + 强制审计留痕。 依赖：归档复用 B3（已落地）。
 
-- **BE5（P2 · M）凭证轮换后连接池自愈 + 池健康指标** ✅（细节待补）
+- **BE5（P2 · M）凭证轮换后连接池自愈 + 池健康指标** ✅（2026-10-27 交付：每 30s 全租户对账 + 指纹变化即重建，`interfaces.md §9.5.1`，PR #48；真实轮换 E2E 实测自愈 29.94s）
   - 现状：`platform-cli credential reencrypt` 是**独立进程**，轮换写入 `key_version`（`platform-datasource/src/credential.rs:37`）后，**正在运行的 `platform-server` 连接池仍持有旧密文解出的连接**，不会自动重取。
   - 做法（待后端工程展开）：轮换后向运行实例发出**失效信号**（重载配置 / 版本比对触发重建），并对数据源连接池暴露健康/重建指标。
   - 收益：轮换真正生效、免重启。 风险：需定义「轮换 → 生效」的一致语义；`reencrypt` 细节待后端工程补全为正式方案。 依赖：A2（已落地）。
@@ -180,7 +180,7 @@
 | **BE4** 租户级联删除 | **已交付** | `1720123` / #47 | `DELETE /tenants/{id}?cascade=true&confirm=<id>`；先归档 `audit_logs` 再单事务删 9 张子表 + 租户；`archive_dir` 未配置 409；默认「仅空租户」不变；契约 §5.4.1；真实 PG 用例通过 |
 | **BE5** 轮换后池自愈 | **已交付** | `0244f90` / #48 | 30s 全租户 enabled 对账；指纹变化重建、删除/禁用移除；启动不再只加载 default；指标 `pool_reload_total` / `key_version`；契约 §9.5.1；真实 PG 用例通过 |
 | **FE5** i18n 收口 | **已交付** | `e7a1aba` / #49 | 角色/语言/单位统一 i18n；wire 值不译；`app.locale` 持久化并同步运行时 locale；契约 §16.3；`pnpm verify` 通过 |
-| **CI5** 交付运维 | **部分交付（CI5a + CI5b-1a + CI5b-2）** | `425f9b3` / #50、`04d8f5c` / #54、`108cabe` / #57 | k8s 最小清单 + Prometheus 告警 + compose；非 root 镜像；NetworkPolicy/PVC/Ingress/只读根已交付；**未做**：SBOM、Helm/HPA（需先把启动迁移拆成 Job） |
+| **CI5** 交付运维 | **已交付（CI5a + CI5b-1a/2/3 + SBOM）** | `425f9b3` / #50、`04d8f5c` / #54、`108cabe` / #57、#63（SBOM）、#64（Helm/HPA） | k8s 最小清单 + Prometheus 告警 + compose；非 root 镜像；NetworkPolicy/PVC/Ingress/只读根；~~**未做**：SBOM、Helm/HPA~~ → 均已于 2026-10-27 交付，见本表下方两行 |
 | **M9-DB 门禁** | **已交付** | `db9a03c` / #52 | backend-ci 新增 db-tests：PG16 + storage repos + admin tenant_api/audit_sink/sql_precheck，防假绿；首跑就绪判断已修（TCP + psql 重试） |
 | **M9-租户级联 UI** | **已交付** | `418dd61` / #53 | /tenants 危险弹窗 + 逐字符确认 + 归档结果 + e2e；default 双入口禁用；i18n 文案收口 |
 | **M9-非 root 镜像** | **已交付（CI5b-1a）** | `04d8f5c` / #54 | UID/GID 10001、nginx 8080、pid/temp /tmp、compose/k8s/README/端口契约同步；image-build 通过 |

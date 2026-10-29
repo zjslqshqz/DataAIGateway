@@ -1278,7 +1278,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ### 20.2 数据源侧（存储 + 连接池）
 
-1. 迁移：`datasources` 增列 `write_enabled BOOLEAN NOT NULL DEFAULT false`。**文件名取实现时下一个空号**（§19.4 D2 的 `010_...` 尚未开工；先落地者取号，禁止重编号已应用迁移）。
+1. 迁移：`datasources` 增列 `write_enabled BOOLEAN NOT NULL DEFAULT false`。本次实际取号 `010_privileged_write.sql`；§19.4 D2 的审计原因列随后取 `011_audit_error_reason.sql`。**先落地者取号，禁止重编号已应用迁移**（此后 §22–§30 依次用到 012–015）。
 2. `write_enabled = true` 要求 `readonly = false`；创建 / 更新时两者不一致 ⇒ **400**（`Validation`），错误消息指明字段名，不回显连接信息。
 3. 连接池：`write_enabled` 的数据源额外建**独立读写池**（不复用只读池的连接）。只读池保持 `SET LOCAL default_transaction_read_only = on` / `START TRANSACTION READ ONLY`；写池**不**设置只读。
 4. 指纹（§9.5.1）纳入 `write_enabled`：变更后 30s 对账自动重建/移除；写池健康状态独立上报，写池不可用只影响本工具。
@@ -1559,7 +1559,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 - 纯新增表与端点；既有响应、错误码、授权矩阵不变。
 - 记录失败仅 `warn!`（`could not record admin change`, 带 `action`）。
-- **v3 / v3b 范围（2026-10-29）**：v3 覆盖 `datasource.*` 与 `tool_policy.update`（§22.7）；v3b 覆盖 `tenant.*` / `api_key.*` / `mcp_external.*`（§22.8）。**仍不做**：跨租户汇总视图（每个租户只看到自己的变更）。
+- **v3 / v3b 范围（2026-10-29）**：v3 覆盖 `datasource.*` 与 `tool_policy.update`（§22.7）；v3b 覆盖 `tenant.*` / `api_key.*` / `mcp_external.*`（§22.8）。**本表仍不做跨租户汇总**：`GET /api/v1/admin-changes` 只返回调用者租户的行；跨租户的只读视图是**另一条路由**（§29 计数汇总、§30 支持访问），且都不返回本表的明细。
 - **settings 回滚细节（v2）**：`before` 为 `null` 的键表示此前不存在，回滚时**删除该键**而不是写入 null；这类键的运行时热配置不会自动回退（重启 / 下次热加载生效）。
 
 ### 22.6 验收与反向用例
@@ -1700,7 +1700,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 ### 24.2 数据来源与口径
 
 - 唯一来源是 `tool_usage_daily`（§10.2 的配额计数器），因此口径是**成功进入治理层的工具调用次数**：被限流 / 被策略拒绝 / 404 的调用**不计数**。
-- 只按 `tenant_id` 过滤；**不做跨租户汇总**（与 §22.5 的同一条边界）。
+- 只按 `tenant_id` 过滤；**本端点不做跨租户汇总**。平台级的跨租户视图在 §29 的独立路由上，且只含计数（不含工具 / 数据源明细）。
 - 不做预聚合表、不加缓存：一张按 `(tenant_id, day)` 前缀扫描的小表，直接聚合。
 
 ### 24.3 兼容性
@@ -1868,7 +1868,7 @@ platform-cli db restore --from <FILE> --force           # 缺 --force 拒绝执�
 
 ## 27. M12 E2 权限试算（2026-10-29 冻结；切片 1）
 
-> 依据 `docs/dev-plan-v4.md` §4 E2。**本批只做「某用户能做什么」的只读试算**；跨租户治理视图（§9 待决策 2）仍不做——P0-1 的租户硬边界不因本批放宽。
+> 依据 `docs/dev-plan-v4.md` §4 E2。**本节只做「某用户能做什么」的只读试算**，仍严格限调用者本租户；跨租户治理按 **§29（只读计数汇总）** 与 **§30（限时只读支持访问）** 另立契约，P0-1 的租户硬边界不因任何一批放宽。
 
 ### 27.1 端点
 
