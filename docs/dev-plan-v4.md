@@ -127,7 +127,7 @@
 ## 9. 待决策
 
 1. **API Key 的传输方式**：`Authorization: Bearer sk_...`（与现有中间件统一，建议）还是独立 `X-API-Key` 头？需冻结进 `interfaces.md §6`。
-2. **租户硬边界下的跨租户运维**：admin 是否保留「看所有租户」的能力？建议保留 + 强制审计，但要在契约里写明。
+2. **租户硬边界下的跨租户运维**：admin 是否保留「看所有租户」的能力？~~建议保留 + 强制审计~~ **2026-10-29 已决策**：保留，但收敛为「只读汇总 + 强制审计」——独立命名空间 `/api/v1/platform/*`、复用 `authorize_operator` 与 `admin_changes`、不做租户内明细，见 `docs/e2-slice2-decision.md`（2a 冻结 `interfaces.md §29`）。
 3. **结果集治理路线**：改写 SQL 注入 `LIMIT`（省网络但易错）vs 流式读取提前中断（不改 SQL，建议先做后者）。
 4. **备份目标**：本地卷 / S3 兼容对象存储 / 两者；决定 C1 的形态（CLI + CronJob 还是 sidecar）。
 5. **脱敏粒度**：列级标签（`column_policies`）起步，还是先做正则脱敏（快但易漏）？建议列级。
