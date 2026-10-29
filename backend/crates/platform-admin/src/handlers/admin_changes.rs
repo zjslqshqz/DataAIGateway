@@ -10,12 +10,14 @@ use std::str::FromStr;
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
-use platform_core::{Permission, Role, TenantContext};
+use platform_core::{DataSourceStatus, DatabaseType, Permission, Role, TenantContext, ToolPolicy};
 use platform_storage::user::UserMutation;
-use platform_storage::{AdminChangeQuery, NewAdminChange};
-use serde_json::json;
+use platform_storage::{AdminChangeQuery, NewAdminChange, NewToolPolicy};
+use serde_json::{json, Value};
 
 use crate::dto::{normalize_paging, AdminChangeQueryParams, GrantDto};
+use crate::handlers::datasource::register_record;
+use crate::handlers::mcp::refresh_policies;
 use crate::handlers::roles::refresh_grants;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::state::AdminState;
@@ -169,6 +171,72 @@ pub async fn rollback(
                 .await?;
             refresh_grants(&state).await?;
         }
+        "datasource.update" => {
+            state.authorize(&ctx, Permission::DatasourceWrite)?;
+            let mut record = tenant_data_source(&state, &ctx, &target).await?;
+            let before = change
+                .before
+                .as_ref()
+                .ok_or_else(|| bad_request("stored change has no previous data source"))?;
+            apply_snapshot(&mut record, before)?;
+            if !state.datasources.update(&record).await? {
+                return Err(not_found(format!("data source `{target}` not found")));
+            }
+            sync_pool(&state, &record).await;
+        }
+        "datasource.status" => {
+            state.authorize(&ctx, Permission::DatasourceWrite)?;
+            let before = change
+                .before
+                .as_ref()
+                .ok_or_else(|| bad_request("stored change has no previous status"))?;
+            let status: DataSourceStatus =
+                serde_json::from_value(before.get("status").cloned().unwrap_or(Value::Null))
+                    .map_err(|_| bad_request("stored change has no previous status"))?;
+            tenant_data_source(&state, &ctx, &target).await?;
+            if !state.datasources.set_status(&target, status).await? {
+                return Err(not_found(format!("data source `{target}` not found")));
+            }
+            if let Some(record) = state.datasources.get(&target).await? {
+                sync_pool(&state, &record).await;
+            }
+        }
+        "tool_policy.update" => {
+            state.authorize(&ctx, Permission::SettingsManage)?;
+            let before = change
+                .before
+                .as_ref()
+                .ok_or_else(|| bad_request("stored change has no previous policy"))?;
+            let datasource_id = before
+                .get("datasource_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad_request("stored change has no data source"))?;
+            let tool = before
+                .get("tool")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad_request("stored change has no tool name"))?;
+            let previous = before.get("policy").cloned().unwrap_or(Value::Null);
+            tenant_data_source(&state, &ctx, datasource_id).await?;
+            if previous.is_null() {
+                state
+                    .tool_policies
+                    .delete(&ctx.tenant_id, datasource_id, tool)
+                    .await?;
+            } else {
+                let policy: ToolPolicy = serde_json::from_value(previous)
+                    .map_err(|_| bad_request("stored change has malformed policy"))?;
+                state
+                    .tool_policies
+                    .upsert(&NewToolPolicy::new(
+                        &ctx.tenant_id,
+                        datasource_id,
+                        tool,
+                        policy,
+                    ))
+                    .await?;
+            }
+            refresh_policies(&state).await?;
+        }
         _ => return Err(bad_request("this change is not reversible")),
     }
 
@@ -194,4 +262,77 @@ pub async fn rollback(
     .await;
 
     Ok(Json(ApiResponse::ok(json!({ "rolled_back": id }))))
+}
+
+/// Fetch a data source that belongs to the caller's tenant (§15.1: a
+/// cross-tenant id is indistinguishable from an unknown one).
+async fn tenant_data_source(
+    state: &AdminState,
+    ctx: &TenantContext,
+    id: &str,
+) -> Result<platform_storage::DataSourceRecord, ApiError> {
+    match state.datasources.get(id).await? {
+        Some(record) if record.tenant_id == ctx.tenant_id => Ok(record),
+        _ => Err(not_found(format!("data source `{id}` not found"))),
+    }
+}
+
+/// Re-align the live pool with the row's status (enable ⇒ register, else drop).
+async fn sync_pool(state: &AdminState, record: &platform_storage::DataSourceRecord) {
+    match record.status {
+        DataSourceStatus::Enabled => register_record(state, record).await,
+        _ => {
+            state.registry.remove(&record.id);
+        }
+    }
+}
+
+/// §22.7 snapshot fields. Credentials are deliberately absent: a rollback keeps
+/// whatever credential the row currently holds.
+#[derive(serde::Deserialize)]
+struct DataSourceSnapshot {
+    name: String,
+    db_type: DatabaseType,
+    #[serde(default)]
+    host: Option<String>,
+    #[serde(default)]
+    port: Option<i32>,
+    #[serde(default)]
+    database: Option<String>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default = "empty_object")]
+    pool_config: Value,
+    #[serde(default)]
+    readonly: bool,
+    #[serde(default)]
+    write_enabled: bool,
+    #[serde(default)]
+    allowed_schemas: Vec<String>,
+    status: DataSourceStatus,
+}
+
+fn empty_object() -> Value {
+    json!({})
+}
+
+/// Overwrite the non-credential fields of `record` from a stored snapshot.
+fn apply_snapshot(
+    record: &mut platform_storage::DataSourceRecord,
+    before: &Value,
+) -> Result<(), ApiError> {
+    let snapshot: DataSourceSnapshot = serde_json::from_value(before.clone())
+        .map_err(|_| bad_request("stored change has a malformed data source snapshot"))?;
+    record.name = snapshot.name;
+    record.db_type = snapshot.db_type;
+    record.host = snapshot.host;
+    record.port = snapshot.port;
+    record.database = snapshot.database;
+    record.username = snapshot.username;
+    record.pool_config = snapshot.pool_config;
+    record.readonly = snapshot.readonly;
+    record.write_enabled = snapshot.write_enabled;
+    record.allowed_schemas = snapshot.allowed_schemas;
+    record.status = snapshot.status;
+    Ok(())
 }
