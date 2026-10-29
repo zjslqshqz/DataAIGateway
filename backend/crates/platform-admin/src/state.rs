@@ -4,18 +4,20 @@ use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
+use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 use platform_auth::{AuthService, IdentityGuard};
 use platform_core::{
-    GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, TenantContext,
+    GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, Role, TenantContext,
 };
 use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
 use platform_gateway::{FederationBackend, McpRouter};
 use platform_mcp_server::McpCatalog;
 use platform_storage::{
     AdminChangeRepo, ApiKeyRepo, AuditRepo, ColumnMaskRepo, DataSourceRepo, ExternalTargetRepo,
-    QuotaRepo, RoleGrantRepo, SettingsRepo, TenantRepo, ToolPolicyRepo, UserRepo,
+    QuotaRepo, RoleGrantRepo, SettingsRepo, SupportSessionRepo, TenantRepo, ToolPolicyRepo,
+    UserRepo,
 };
 
 use crate::response::ApiError;
@@ -70,6 +72,10 @@ pub struct AdminState {
     /// §23: resolves the live account state behind a verified token.
     /// Production wires `DbIdentity`; tests without a database use `NoopIdentity`.
     pub identity: Arc<dyn IdentityGuard>,
+    /// §30: time-boxed read-only cross-tenant support windows. Optional so
+    /// existing constructors keep working; without it the `X-Support-Session`
+    /// header is simply rejected.
+    pub support_sessions: Option<SupportSessionRepo>,
     /// External MCP federation backend, when the binary wired one
     /// (`docs/interfaces.md` §18.3). Optional so existing constructors keep
     /// working; without it the external-target write paths simply skip the
@@ -130,8 +136,16 @@ impl AdminState {
             default_tenant: default_tenant.into(),
             allow_inline_credentials,
             identity,
+            support_sessions: None,
             federation: None,
         }
+    }
+
+    /// Attach the §30 support-session repo. Additive, like [`Self::with_federation`],
+    /// so `AdminState::new` keeps its signature.
+    pub fn with_support_sessions(mut self, repo: SupportSessionRepo) -> Self {
+        self.support_sessions = Some(repo);
+        self
     }
 
     /// Attach the federation backend assembled by `platform-server`, so
@@ -176,6 +190,9 @@ impl AdminState {
     }
 }
 
+/// Header carrying the §30 support-session id (`X-Support-Session`).
+pub const SUPPORT_SESSION_HEADER: &str = "x-support-session";
+
 /// Reject a request whose `Authorization: Bearer <jwt>` is missing or invalid,
 /// otherwise inject the derived `TenantContext` into request extensions where
 /// handlers read it with `Extension<TenantContext>`.
@@ -194,6 +211,57 @@ pub async fn require_auth(
     let claims = state.auth.verify_jwt(token)?;
     // §23: the live account wins over the claims (role / deletion / revocation).
     let context = state.identity.resolve(&claims).await?;
+
+    // §30: a support session swaps the tenant — never the user — and is
+    // read-only. Everything below happens in this one place, so no handler needs
+    // a "target tenant" parameter (the shape §29 rejected).
+    let support_id = req
+        .headers()
+        .get(SUPPORT_SESSION_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let context = match support_id {
+        Some(id) => {
+            let Some(repo) = state.support_sessions.as_ref() else {
+                return Err(PlatformError::Forbidden.into());
+            };
+            let actor = context.user_id.as_deref().ok_or(PlatformError::Forbidden)?;
+            // Unknown / expired / revoked / somebody else's session all land
+            // here: one 403, no existence probe (§30.3).
+            let session = repo
+                .resolve_active(id, actor, &context.tenant_id)
+                .await?
+                .ok_or(PlatformError::Forbidden)?;
+
+            if req.method() != Method::GET {
+                return Err(ApiError {
+                    status: 403,
+                    code: 403,
+                    message: "support access is read-only".to_string(),
+                });
+            }
+
+            tracing::info!(
+                support_session = %session.id,
+                target_tenant = %session.target_tenant,
+                method = %req.method(),
+                path = %req.uri().path(),
+                "support access"
+            );
+
+            // Read-only principal: the operator's own identity stays the audit
+            // subject, but inside the window they act as a viewer of the target.
+            TenantContext {
+                tenant_id: session.target_tenant.clone(),
+                role: Role::Viewer,
+                ..context
+            }
+        }
+        None => context,
+    };
+
     req.extensions_mut().insert(context);
     Ok(next.run(req).await)
 }
