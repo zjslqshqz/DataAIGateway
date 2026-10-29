@@ -539,6 +539,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **存储**：`ApiKeyRepo::get_in_tenant`（吊销前取快照，跨租户 = None）。
     - **前端**：`/admin-changes` 的 action 筛选词表再补 7 项。
     - **验证与反向用例**见 §6「M12 A1 v3b 身份面与外部目标变更记录 + 回滚」行。
+    - **仍未覆盖**：跨租户汇总视图（不做，见 §22.5）。
 
 35. **M12 A3：令牌吊销 + 降权即时生效（2026-10-29）**：契约先冻结（`interfaces.md §23`，并同步 §22.1 / §22.6 的 `user.revoke_tokens`），再动码。
     - **存储**：迁移 `013_user_token_version.sql`（`users.token_version`，默认 0）；`UserRepo::bump_token_version`（原子 +1，跨租户返回 `None`）。
@@ -547,6 +548,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **端点**：`POST /api/v1/users/{id}/tokens/revoke`（`user:manage`、本租户、204、幂等），记 `user.revoke_tokens`（不可回滚）。角色变更不自动 bump（降权已由库内角色即时生效）。
     - **兼容性**：纯加法；无响应字段 / 错误码变化；升级不强制重登。
     - **代价**：每个受保护请求多一次 `users` 主键查询（与 API Key 路径同量级），无进程内缓存（避免多副本失效窗口）。
+    - **未覆盖**：前端没有「吊销会话」按钮（本批只开放 API / CLI 可用）；真集群多副本未实测。
 
 36. **M12 E3：用量可见（2026-10-29）**：契约先冻结（`interfaces.md §24`），再动码。
     - **端点**：`GET /api/v1/usage?days=<1..=90>`（缺省 7），权限 `datasource:read`，仅本租户；返回 `total` + `by_day`（升序）+ `by_tool` / `by_datasource`（降序，各前 20）。
@@ -555,6 +557,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **装配**：`AdminState` 新增 `quota: QuotaRepo`（构造参数 +1，main 与测试脚手架同步）。
     - **前端**：`api/usage.ts` + Dashboard「工具调用排行（本租户）」卡片（随 7/30 天切换刷新）；中英文案齐全。
     - **验证与反向用例**见 §6「M12 E3 用量可见」行。
+    - **未覆盖**：独立「用量」页面与 e2e spec；跨租户平台视图（§24.2 明确不做）。
 
 37. **M12 B4：列级脱敏（2026-10-29）**：契约先冻结（`interfaces.md §25`），再动码。
     - **存储**：迁移 `014_column_masks.sql`（`tenant_id, datasource_id, column_name, strategy`，PK 前三列）；`ColumnMaskRepo::{list, replace}`，策略 `full` / `partial` / `null`。
@@ -563,6 +566,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **管理 API**：`GET/PUT /api/v1/datasources/{id}/column-masks`（`datasource:read` / `datasource:write`，跨租户 404，整体替换，列名小写归一、重复 400）。
     - **装配**：`AdminState` 增加 `column_masks`；`platform-server` 给 router 挂 `DbMaskProvider`（每调用一次主键前缀查询，无缓存窗口）。
     - **非目标（写入 §25.5）**：前端页面、按表 / 按角色策略、正则 / 哈希策略、审计行记录掩码列、审计导出脱敏。
+    - **未覆盖**：前端管理页与 e2e；真集群。
 
 38. **M12 C1：备份与恢复（2026-10-29）**：契约先冻结（`interfaces.md §26`），再动码。
     - **CLI**：`platform-cli db backup --out DIR` / `db restore --from FILE --force`；退出码 0/1/2（2 = 用法拒绝）。
@@ -571,6 +575,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **恢复**：`--clean --if-exists --no-owner --no-privileges --exit-on-error`，缺 `--force` 直接退出 2（不调用 `pg_restore`）。
     - **实测发现的版本坑**：PG17 的 `pg_restore` 会向 PG16 发 `SET transaction_timeout = 0` ⇒ `unrecognized configuration parameter`。故镜像从 PGDG 装 **16**，契约改为「客户端主版本必须等于服务端」。
     - **runbook**：`docs/backup-restore.md`（前置检查 / 备份 / 先演练后切主库 / 停写窗口 / 已知限制）。
+    - **未覆盖**：定时备份（CronJob 交给编排）、S3 直传、PITR；`image-build-ci` 与真集群未实测。
 
 39. **M12 E2：权限试算（2026-10-29，切片 1）**：契约先冻结（`interfaces.md §27`），再动码。
     - **端点**：`GET /api/v1/users/{id}/permissions`（`user:manage`，仅本租户，404 不泄露存在性）；返回 `{user_id, tenant_id, role, operations[], tools[]}`。
@@ -578,6 +583,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **只读**：不签发令牌、不写状态、不进审计；主体 `datasource_ids` 取空（用户没有该属性，只有 API Key 有）。
     - **边界**：跨租户治理视图**不做**——P0-1 的租户硬边界保持不变（dev-plan-v4 §9 待决策 2 仍未定）。
     - **验证与反向用例**见 §6「M12 E2 权限试算」行。
+    - **未覆盖**：前端入口（用户页「查看权限」抽屉）、e2e；跨租户治理。
 
 40. **B4 前端：列脱敏抽屉（2026-10-29）**：把 §25 的 API 接进数据源列表，补齐「脱敏可演示」。
     - **入口**：数据源列表行操作新增「列脱敏」（`data-testid=ds-mask`），抽屉内可添加列（小写归一、重复提示）、选策略（全掩码 / 保留首尾 / 置空）、删除行、整体保存（`PUT /datasources/{id}/column-masks`）。
@@ -585,22 +591,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **e2e**：`19-column-masks.spec.ts` 覆盖「建数据源 → 加掩码 → 保存 → 重开可见 → 删除回空态」。
     - **边界**：UI 不改变掩码语义；保存是整体替换（与服务端 §25.3 一致）。
     - **未覆盖**：策略预览（展示脱敏后的样例值）、按表 / 按角色粒度。
-41. **E1 设计稿（2026-10-29，文档，待评审）**：新增 `docs/e1-replay-design.md` —— 审计→fixture→回放→diff 的完整提案：数据来源与两条录制路径（审计直录 / 捕获重放）、fixture JSON 格式、diff 维度（status / error_code / columns / row_count / first_row_hash；不含 duration）、两期拆分（E1a 回放骨架 + 3 条只读用例；E1b 捕获与报告）、只读工具边界与 fixture 敏感数据约定、4 个待决策项（捕获环境 / 存放位置 / CI 归属 / 失败策略）。**尚未动码，也未冻结契约**。
 
-
-
-    - **未覆盖**：前端入口（用户页「查看权限」抽屉）、e2e；跨租户治理。
-
-    - **未覆盖**：定时备份（CronJob 交给编排）、S3 直传、PITR；`image-build-ci` 与真集群未实测。
-
-    - **未覆盖**：前端管理页与 e2e；真集群。
-
-    - **未覆盖**：独立「用量」页面与 e2e spec；跨租户平台视图（§24.2 明确不做）。
-
-    - **未覆盖**：前端没有「吊销会话」按钮（本批只开放 API / CLI 可用）；真集群多副本未实测。
-
-    - **仍未覆盖**：跨租户汇总视图（不做，见 §22.5）。
-
+41. **E1 设计稿 + 4 项决策（2026-10-29，文档）**：新增 `docs/e1-replay-design.md` —— 审计→fixture→回放→diff 的完整设计。**§8 的 4 个待决策项已定稿**（取舍理由与弃用方案一并写入）：
+    - **捕获环境 = 运行时生成 SQLite 种子库**（`replay seed`，dataset 版本写在代码里）：零外部依赖、种子是可 review 的代码而非 100KB 二进制；弃用 PG 容器（端口 / 起停成本，且 `db-tests` 已占 5432）与提交 .sqlite（不可 diff）。
+    - **fixture 进 git**（`fixtures/replay/`），泄漏风险改用**配置**消除：`datasource` 必须是 `fixtures/replay/datasets.json` 登记过的别名，生产数据源不在白名单 ⇒ capture 根本录不到。
+    - **CI = `backend-ci` 新增 `replay` stage**（复用 `$BACKEND_CACHE_IMAGE` 与 `db-tests` 的 PG 口径，增量约 1 分钟）；弃用独立 `replay-ci`（要重做 cache image + hydrate，冷节点 2–4 分钟，按 §9 预算不划算）。
+    - **E1a 即阻断，不设「只报告」**：3 条只读用例 + 确定性种子已把不确定性设计掉；反误红靠「dataset 不符 / 别名未登记 ⇒ exit 2 报环境未就绪」与「`stable_order=false` 时按排序后首行算哈希」。**dataset 不符不再 SKIP**——同仓 fixture 与种子生成器不一致本身就是待修的错。
+    - **尚未动码、未冻结契约**：实现前先把 §8 的 4 条契约影响落成 `interfaces.md §28`。
 
 
 ---
