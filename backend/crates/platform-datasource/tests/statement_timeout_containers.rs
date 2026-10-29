@@ -25,7 +25,11 @@ use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
 
 /// Build a MySQL-backed handle with an explicit per-statement timeout.
-async fn adapter(host: &str, port: u16, timeout_secs: u64) -> platform_datasource::DataSourceHandle {
+async fn adapter(
+    host: &str,
+    port: u16,
+    timeout_secs: u64,
+) -> platform_datasource::DataSourceHandle {
     std::env::set_var("DS_B3_MYSQL_PW", "");
     let registry = DataSourceRegistry::new();
     let mut spec = DataSourceSpec::new(
@@ -54,10 +58,11 @@ async fn adapter(host: &str, port: u16, timeout_secs: u64) -> platform_datasourc
 #[tokio::test]
 #[ignore = "needs Docker (MySQL container)"]
 async fn mysql_statement_timeout_cancels_slow_select_without_losing_the_raw_path() {
-    let container = with_optional_port(Mysql::default(), 3306, "PLATFORM_TESTCONTAINERS_MYSQL_PORT")
-        .start()
-        .await
-        .expect("start mysql");
+    let container =
+        with_optional_port(Mysql::default(), 3306, "PLATFORM_TESTCONTAINERS_MYSQL_PORT")
+            .start()
+            .await
+            .expect("start mysql");
     let host = host_of(&container).await;
     let port = container
         .get_host_port_ipv4(3306)
