@@ -105,6 +105,10 @@ pub fn build_router(state: AdminState) -> Router {
             post(handlers::users::revoke_tokens),
         )
         .route(
+            "/api/v1/users/{id}/permissions",
+            get(handlers::permissions::preview),
+        )
+        .route(
             "/api/v1/tenants",
             get(handlers::tenants::list).post(handlers::tenants::create),
         )

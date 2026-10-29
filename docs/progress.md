@@ -307,6 +307,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **M12 E3 用量可见（2026-10-29，Docker rust 1.94 + 真 PG16 + 前端 verify）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **302 passed / 0 failed**；新增 `platform-admin --test usage_http -- --test-threads=1` **4/4**（基线增量断言：按天 / 工具 / 数据源聚合正确、按天升序、租户隔离、`days=0/91` ⇒ 400、缺省 7 天窗口）。前端 `pnpm verify` 全绿（Dashboard 新增「工具调用排行（本租户）」卡片，走 `/api/v1/usage`）。**反向验证**：① 去掉 `tenant_id` 过滤 ⇒ `usage_summary_is_tenant_scoped` FAILED；② 去掉 `days` 范围校验 ⇒ `usage_rejects_out_of_range_days` FAILED；恢复后 4/4。**CI**：PR #111 全部 success（`backend-ci` 3m56s / `frontend-ci` 55s / `e2e-ci` 3m52s / `security-ci` 58.7s / `coverage-ci` 37.1s / `docs-ci` 17.9s；`image-build-ci` 按 `ifModify` 跳过）。**未验证**：真集群。 |
 | **M12 B4 列级脱敏（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**（新增 3 条 gateway 掩码单测：三种策略 / 大小写匹配 / dispatch 出口掩码）；`platform-admin --test column_mask_http -- --test-threads=1` **3/3**（PUT 两条 → GET 小写升序 → PUT 空数组清空；跨租户 404；未知策略与大小写重复 400）。**反向验证**：① 去掉 `dispatch` 里的 `apply_masks` ⇒ `dispatch_masks_rows_by_column_name` FAILED；② 去掉数据源租户判定 ⇒ `column_mask_api_is_tenant_scoped` FAILED。**顺带修复**：`token_identity_http` 的降权用例在干净库上会因目标是唯一 admin 被 409 挡住（`update_role` 的末位 admin 守卫），补一个 anchor admin —— 这是本批两次「干净库首跑红、复跑绿」的根因。**CI**：PR #113 全部 success（`backend-ci` 9m27s / `frontend-ci` 1m0s / `e2e-ci` 2m30s / `security-ci` 54.6s / `coverage-ci` 1m43s / `docs-ci` 9.2s；`image-build-ci` 按 `ifModify` 跳过）。**未验证**：前端页面（本批只有 API）、真集群。 |
 | **M12 C1 备份与恢复（2026-10-29，Docker + 真 PG16 + postgresql-client-16）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test -p platform-cli --bin platform-cli backup` **3/3**（缺 `--force` 拒绝、文件缺失拒绝、URL 密码 percent-decode 且不进 argv）。**真实演练（PG16 + client 16）**：备份产出 24.6KB dump + `MANIFEST.txt`（`sha256` 与 `sha256sum` 一致）→ 无 `--force` 退出 **2** → `--force` 恢复退出 **0**，目标库 `tenants`=2（`default` + `bk-marker`）、`_sqlx_migrations` 成功 14 条。**镜像**：`Dockerfile.allinone` / `Dockerfile.dev` 从 PGDG 装 `postgresql-client-16`（trixie 主仓只有 17，PG17 客户端恢复 PG16 会因 `transaction_timeout` 直接失败）。**CI**：PR #115 全部 success（`backend-ci` 9m15s / `image-build-ci` **6m25s（实跑含 PGDG 装 client 16 的全量镜像）** / `e2e-ci` 7m47s / `security-ci` 54.6s / `coverage-ci` 49s / `docs-ci` 4.8s；`frontend-ci` 按 `ifModify` 跳过）。**未验证**：真集群 CronJob 与恢复演练。 |
+| **M12 E2 权限试算（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；新增 `platform-admin --test permission_preview_http -- --test-threads=1` **3/3**（viewer 的 operations 符合 §11 矩阵、显式 allow 出现且清空后消失、跨租户与未知用户 404）。**反向验证**：① 把试算主体换成调用者上下文 ⇒ `permission_preview_reflects_role_matrix` FAILED；② 去掉 `get_scoped` 的租户条件 ⇒ `permission_preview_is_tenant_scoped` FAILED。**边界**：本批只做只读试算，**不**放宽 P0-1 的租户硬边界（跨租户治理仍待决策）。**未验证**：CNB 流水线、前端（无 UI）、真集群。 |
 
 ---
 
@@ -569,6 +570,15 @@ docker compose up -d          # 界面 http://<host>:8080
     - **恢复**：`--clean --if-exists --no-owner --no-privileges --exit-on-error`，缺 `--force` 直接退出 2（不调用 `pg_restore`）。
     - **实测发现的版本坑**：PG17 的 `pg_restore` 会向 PG16 发 `SET transaction_timeout = 0` ⇒ `unrecognized configuration parameter`。故镜像从 PGDG 装 **16**，契约改为「客户端主版本必须等于服务端」。
     - **runbook**：`docs/backup-restore.md`（前置检查 / 备份 / 先演练后切主库 / 停写窗口 / 已知限制）。
+
+39. **M12 E2：权限试算（2026-10-29，切片 1）**：契约先冻结（`interfaces.md §27`），再动码。
+    - **端点**：`GET /api/v1/users/{id}/permissions`（`user:manage`，仅本租户，404 不泄露存在性）；返回 `{user_id, tenant_id, role, operations[], tools[]}`。
+    - **一致性**：operations 穷举 `Permission::ALL` 走**同一个** `GrantStore` 规则；tools 走**同一个** `McpRouter::list_tools`，因此结果与「该用户真拿令牌调用」一致（不是另写一套判定）。
+    - **只读**：不签发令牌、不写状态、不进审计；主体 `datasource_ids` 取空（用户没有该属性，只有 API Key 有）。
+    - **边界**：跨租户治理视图**不做**——P0-1 的租户硬边界保持不变（dev-plan-v4 §9 待决策 2 仍未定）。
+    - **验证与反向用例**见 §6「M12 E2 权限试算」行。
+    - **未覆盖**：前端入口（用户页「查看权限」抽屉）、e2e；跨租户治理。
+
     - **未覆盖**：定时备份（CronJob 交给编排）、S3 直传、PITR；`image-build-ci` 与真集群未实测。
 
     - **未覆盖**：前端管理页与 e2e；真集群。
