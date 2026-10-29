@@ -163,6 +163,22 @@ impl ApiKeyRepo {
         Ok(res.rows_affected() > 0)
     }
 
+    /// One key **owned by `tenant_id`** (§18.2: a cross-tenant id is a 404).
+    pub async fn get_in_tenant(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<ApiKey>, PlatformError> {
+        let row = sqlx::query_as::<_, ApiKeyRow>(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLUMNS} FROM api_keys WHERE tenant_id = $1 AND id = $2"
+        )))
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(ApiKeyRow::into_key).transpose()
+    }
+
     pub async fn list_by_tenant(&self, tenant_id: &str) -> Result<Vec<ApiKey>, PlatformError> {
         let rows = sqlx::query_as::<_, ApiKeyRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {COLUMNS} FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC"

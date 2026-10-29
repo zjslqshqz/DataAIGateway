@@ -1492,7 +1492,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ## 22. M12 A1 管理员变更审计 + 回滚（2026-10-28 冻结；v1 范围）
 
-> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。**v1**（本日）覆盖用户与角色授权；**v2**（2026-10-28 增补）增加 `settings.update` 与前端页面 `/admin-changes`；**v3**（2026-10-29 增补）覆盖**数据面**：数据源（建 / 改 / 启停 / 删）与工具策略；租户 / API Key / 外部目标留待 v3b（见 §22.5）。
+> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。**v1**（本日）覆盖用户与角色授权；**v2**（2026-10-28 增补）增加 `settings.update` 与前端页面 `/admin-changes`；**v3**（2026-10-29 增补）覆盖**数据面**：数据源（建 / 改 / 启停 / 删）与工具策略；**v3b**（2026-10-29 增补）覆盖**身份面与外部目标**：租户、API Key、外部 MCP 目标（见 §22.8）。
 
 ### 22.1 存储与动作
 
@@ -1528,6 +1528,13 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 | `datasource.status`（v3） | 数据源 id | `{status}` → `{status}` | **是** |
 | `datasource.delete`（v3） | 数据源 id | `snapshot` → `null` | 否（级联删除不可复原） |
 | `tool_policy.update`（v3） | `<target>_<tool>` 限定名 | `{datasource_id, tool, policy}` → 同形状；`policy = null` 表示此前无策略行 | **是** |
+| `tenant.create`（v3b） | 租户 id | `null` → `{id,name}` | 否（回滚等同于删租户，语义危险） |
+| `tenant.update`（v3b） | 租户 id | `{name}` → `{name}` | **是** |
+| `tenant.delete`（v3b） | 租户 id | `{id,name}` → `null` | 否（级联删除 + 审计归档不可复原） |
+| `api_key.create`（v3b） | key id | `null` → `{name, role, datasource_ids}` | **是**（回滚 = 吊销该 key） |
+| `api_key.revoke`（v3b） | key id | `{name, role, revoked_at}` → `{revoked:true}` | 否（不复活已吊销密钥） |
+| `mcp_external.create`（v3b） | 目标 id | `null` → `{name,url,transport,enabled,auth_kind}` | **是**（回滚 = 删除该目标） |
+| `mcp_external.delete`（v3b） | 目标 id | 同上 → `null` | 否（`auth_ref` 不可复原） |
 
 ### 22.2 写入时序
 
@@ -1542,7 +1549,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 ### 22.4 回滚
 
-- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**；`settings.update` → **`settings:manage`**（v2）；`datasource.update` / `datasource.status` → **`datasource:write`**；`tool_policy.update` → **`settings:manage`**（v3）。
+- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**；`settings.update` → **`settings:manage`**（v2）；`datasource.update` / `datasource.status` → **`datasource:write`**；`tool_policy.update` → **`settings:manage`**（v3）；`tenant.*` → **`tenant:manage`**（且调用者须属 default 租户）；`api_key.*` → **`settings:manage`**；`mcp_external.*` → **`datasource:write`**（v3b）。
 - **404**：id 不存在 / 跨租户（不泄露存在性）；**400**：不可回滚（`reversible=false` 或未知动作）；**409**：已回滚过、或触发原端点守卫（最后一个 admin、改自己角色、admin 角色不可收窄、改自己角色的授权）。
 - 先应用 `before`，成功后再 `rolled_back_at = NOW()`；重复回滚幂等（同一 `before`）且败者 409。
 - 回滚本身追加一条 `admin_change.rollback`（不可再回滚）。
@@ -1551,7 +1558,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 - 纯新增表与端点；既有响应、错误码、授权矩阵不变。
 - 记录失败仅 `warn!`（`could not record admin change`, 带 `action`）。
-- **v3 范围（2026-10-29）**：已覆盖 `datasource.*` 与 `tool_policy.update`（数据面，见 §22.7）。**非目标（v3b）**：`tenant` / `api-key` / `mcp-external` 的变更记录；**跨租户汇总视图**仍不做。
+- **v3 / v3b 范围（2026-10-29）**：v3 覆盖 `datasource.*` 与 `tool_policy.update`（§22.7）；v3b 覆盖 `tenant.*` / `api_key.*` / `mcp_external.*`（§22.8）。**仍不做**：跨租户汇总视图（每个租户只看到自己的变更）。
 - **settings 回滚细节（v2）**：`before` 为 `null` 的键表示此前不存在，回滚时**删除该键**而不是写入 null；这类键的运行时热配置不会自动回退（重启 / 下次热加载生效）。
 
 ### 22.6 验收与反向用例
@@ -1565,6 +1572,10 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `datasource_status_is_recorded_and_rolled_back`（v3）：enabled→disabled → 记录 `datasource.status` → 回滚回 enabled。
 - `tool_policy_change_is_recorded_and_rolled_back`（v3）：首次 PUT（before=null）→ 回滚删除策略行（GET 回默认）→ 再次 PUT 后回滚恢复旧策略。
 - `datasource_rollback_requires_datasource_write`（v3）：无 `datasource:write` 的角色回滚 403。去掉回滚鉴权 ⇒ 变红。
+- `tenant_update_is_recorded_and_rolled_back`（v3b）：改名 → 记录 `tenant.update` → 回滚恢复旧名 → 二次回滚 409。
+- `api_key_create_is_recorded_and_rolled_back`（v3b）：签发 → 记录 `api_key.create`（before = null，after 不含明文 / hash）→ 回滚后该 key 变为已吊销。
+- `mcp_external_create_is_recorded_and_rolled_back`（v3b）：注册外部目标 → 记录 → 回滚后 `GET /api/v1/mcp/external` 不再包含它。
+- `identity_rollback_requires_matching_permission`（v3b）：无 `tenant:manage` / `datasource:write` 的角色回滚对应动作 403。
 - 前端 `/admin-changes`：列表 + action 筛选 + 详情（before/after）+ 可回滚项的确认按钮；`pnpm verify` 通过。
 
 ### 22.7 数据面快照与回滚（v3，2026-10-29）
@@ -1579,3 +1590,22 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - **404**：目标数据源已不存在 / 跨租户；**400**：`before` 形状损坏或字段不可解析；**409**：该 change 已回滚过。回滚同样追加一条 `admin_change.rollback`。
 
 **兼容性**：纯加法（新 action 取值 + 新回滚分支），v1 / v2 行为逐字节不变；无迁移、无表结构变更。前端 `ACTIONS` 词表追加 5 项；后端仍按 `action` 精确匹配，旧前端只是筛不到新动作，不会报错。
+
+### 22.8 身份面与外部目标（v3b，2026-10-29）
+
+`tenant.*` / `api_key.*` / `mcp_external.*` 的留痕与回滚（动作表见 §22.1，权限见 §22.4）。
+
+**快照形状**
+
+- 租户：`{id, name}`。
+- API Key：`{name, role, datasource_ids}`；`api_key.revoke` 的 before 追加 `revoked_at`（此前为 `null`），after 为 `{revoked: true}`。**不含** 明文、hash、`key_prefix`。
+- 外部目标：`{name, url, transport, enabled, auth_kind}`；`auth_kind` 只记 `auth_ref.type`（`env` / `vault` / `inline` …），**不记** `.var` / `.value`。
+
+**回滚语义**
+
+- `tenant.update`：按 `before.name` 改名并刷新列表；租户已不存在 ⇒ 404（不泄露跨租户存在性）。守卫与原端点一致：`tenant:manage` + 调用者属 default 租户。
+- `api_key.create`：吊销该 key（`revoke_in_tenant`，幂等）；key 不存在 ⇒ 404。**回滚不恢复明文**，只是让误发的 key 立即失效——这也是把它标为可逆的唯一理由。
+- `mcp_external.create`：删除该目标并刷新联邦快照（`refresh_federation`）；目标已不存在 ⇒ 404。
+- `tenant.create` / `tenant.delete` / `api_key.revoke` / `mcp_external.delete` **不可回滚**：分别是「删租户语义」「级联删除 + 归档」「不复活已吊销密钥」「`auth_ref` 不可复原」。回滚这类行仍返回 **400**（`reversible = false`）。
+
+**兼容性**：纯加法（新 action 取值 + 新回滚分支），v1 / v2 / v3 行为逐字节不变；无迁移、无表结构变更。前端 `ACTIONS` 词表追加 7 项，旧的 action 值不受影响。

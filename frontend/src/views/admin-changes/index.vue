@@ -113,6 +113,13 @@ const ACTIONS = [
   'datasource.status',
   'datasource.delete',
   'tool_policy.update',
+  'tenant.create',
+  'tenant.update',
+  'tenant.delete',
+  'api_key.create',
+  'api_key.revoke',
+  'mcp_external.create',
+  'mcp_external.delete',
   'admin_change.rollback',
 ]
 

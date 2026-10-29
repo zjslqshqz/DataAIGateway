@@ -67,6 +67,22 @@ pub async fn call_tool(
 /// Redact an inline credential before it leaves the process (§18.3):
 /// `inline` is only accepted under `PLATFORM_ALLOW_INLINE_CREDENTIALS` for local
 /// tests, and its plaintext must never be echoed back.
+/// §22.8 snapshot: no `auth_ref` material — only its `type` (`auth_kind`).
+fn external_snapshot(target: &ExternalTarget) -> Value {
+    let auth_kind = target
+        .auth_ref
+        .as_ref()
+        .and_then(|value| value.get("type"))
+        .and_then(Value::as_str);
+    json!({
+        "name": target.name,
+        "url": target.url,
+        "transport": target.transport,
+        "enabled": target.enabled,
+        "auth_kind": auth_kind,
+    })
+}
+
 fn redact_auth_ref(mut target: ExternalTarget) -> ExternalTarget {
     if let Some(Value::Object(map)) = target.auth_ref.as_mut() {
         if map.get("type").and_then(Value::as_str) == Some("inline") {
@@ -147,6 +163,15 @@ pub async fn create_external(
         .get(&id)
         .await?
         .ok_or_else(|| PlatformError::Internal("external target vanished after save".into()))?;
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "mcp_external.create")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&saved.id)
+            .with_after(external_snapshot(&saved))
+            .reversible(true),
+    )
+    .await;
     Ok(Json(ApiResponse::ok(redact_auth_ref(saved))))
 }
 
@@ -158,13 +183,21 @@ pub async fn delete_external(
 ) -> ApiResult<()> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
 
-    match state.external.get(&id).await? {
-        Some(target) if target.tenant_id == ctx.tenant_id => {}
+    let target = match state.external.get(&id).await? {
+        Some(target) if target.tenant_id == ctx.tenant_id => target,
         _ => return Err(PlatformError::ToolNotFound(id).into()),
-    }
+    };
     if !state.external.delete(&id).await? {
         return Err(PlatformError::ToolNotFound(id).into());
     }
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "mcp_external.delete")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&target.id)
+            .with_before(external_snapshot(&target)),
+    )
+    .await;
     // §18.3: the deleted target's tools must be gone when this response
     // returns; a refresh failure must not turn the successful delete into a 5xx.
     state.refresh_federation().await;

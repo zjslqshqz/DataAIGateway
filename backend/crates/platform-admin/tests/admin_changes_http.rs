@@ -680,3 +680,263 @@ async fn datasource_rollback_requires_datasource_write() {
     .await;
     assert_eq!(status.as_u16(), 403, "viewer rollback: {envelope}");
 }
+
+#[tokio::test]
+async fn tenant_update_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = format!("a1-t-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/tenants",
+        Some(&admin),
+        Some(json!({ "id": id, "name": "a1 original" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "create tenant: {envelope}");
+
+    let path = format!("/api/v1/tenants/{id}");
+    let (status, envelope) = call(
+        &harness.app,
+        "PATCH",
+        &path,
+        Some(&admin),
+        Some(json!({ "name": "a1 renamed" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rename tenant: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=tenant.update&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "tenant.update", &id)
+        .unwrap_or_else(|| panic!("no tenant.update change for {id}: {envelope}"));
+    assert_eq!(change["before"]["name"], "a1 original", "{change}");
+    assert_eq!(change["after"]["name"], "a1 renamed", "{change}");
+
+    let change_id = change["id"].as_i64().expect("change id");
+    let rollback = format!("/api/v1/admin-changes/{change_id}/rollback");
+    let (status, envelope) = call(&harness.app, "POST", &rollback, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) = call(&harness.app, "GET", &path, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(envelope["data"]["name"], "a1 original", "restored name");
+
+    let (status, envelope) = call(&harness.app, "POST", &rollback, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 409, "second rollback: {envelope}");
+}
+
+#[tokio::test]
+async fn api_key_create_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/api-keys",
+        Some(&admin),
+        Some(json!({ "name": "a1-key", "role": "viewer" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "create key: {envelope}");
+    let key_id = envelope["data"]["key"]["id"]
+        .as_str()
+        .expect("key id")
+        .to_string();
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=api_key.create&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "api_key.create", &key_id)
+        .unwrap_or_else(|| panic!("no api_key.create change for {key_id}: {envelope}"));
+    assert_eq!(change["before"], Value::Null, "{change}");
+    assert_eq!(change["after"]["name"], "a1-key", "{change}");
+    let rendered = serde_json::to_string(&change).expect("serialize change");
+    for forbidden in ["raw_key", "pk_", "hash"] {
+        assert!(
+            !rendered.contains(forbidden),
+            "change log leaked {forbidden}: {rendered}"
+        );
+    }
+
+    let change_id = change["id"].as_i64().expect("change id");
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{change_id}/rollback"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) =
+        call(&harness.app, "GET", "/api/v1/api-keys", Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    let key = envelope["data"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["id"] == key_id.as_str()))
+        .expect("key still listed");
+    assert!(
+        !key["revoked_at"].is_null(),
+        "rollback of a create must revoke the key: {key}"
+    );
+}
+
+#[tokio::test]
+async fn mcp_external_create_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let name = format!("a1ext{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/mcp/external",
+        Some(&admin),
+        Some(json!({
+            "name": name,
+            "url": "http://127.0.0.1:9/mcp",
+            "transport": "http"
+        })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "create target: {envelope}");
+    let target_id = envelope["data"]["id"]
+        .as_str()
+        .expect("target id")
+        .to_string();
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=mcp_external.create&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "mcp_external.create", &target_id)
+        .unwrap_or_else(|| panic!("no mcp_external.create change for {target_id}: {envelope}"));
+    assert_eq!(change["after"]["name"], name.as_str(), "{change}");
+    assert_eq!(change["before"], Value::Null, "{change}");
+
+    let change_id = change["id"].as_i64().expect("change id");
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{change_id}/rollback"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/mcp/external",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+    let still_there = envelope["data"]["items"]
+        .as_array()
+        .map(|items| items.iter().any(|item| item["id"] == target_id.as_str()))
+        .unwrap_or(false);
+    assert!(!still_there, "rollback removed the target: {envelope}");
+}
+
+#[tokio::test]
+async fn identity_rollback_requires_matching_permission() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = format!("a1-tp-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let (status, _) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/tenants",
+        Some(&admin),
+        Some(json!({ "id": id, "name": "a1 perm" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+    let (status, _) = call(
+        &harness.app,
+        "PATCH",
+        &format!("/api/v1/tenants/{id}"),
+        Some(&admin),
+        Some(json!({ "name": "a1 perm renamed" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=tenant.update&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change_id = find_change(&envelope, "tenant.update", &id)
+        .and_then(|change| change["id"].as_i64())
+        .expect("change id");
+
+    // Operators can read the log but hold no tenant:manage (§5.4).
+    let operator = token(&harness.auth, Role::Operator);
+    let (status, _) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes",
+        Some(&operator),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "operator may read the change log");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{change_id}/rollback"),
+        Some(&operator),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 403, "operator rollback: {envelope}");
+}

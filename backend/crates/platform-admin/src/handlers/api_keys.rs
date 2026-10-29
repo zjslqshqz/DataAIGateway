@@ -9,9 +9,11 @@ use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use platform_core::{Permission, PlatformError, Role, TenantContext};
-use platform_storage::NewApiKey;
+use platform_storage::{NewAdminChange, NewApiKey};
+use serde_json::json;
 
 use crate::dto::{ApiKeyDto, CreateApiKeyRequest, CreatedApiKey};
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
 
@@ -109,6 +111,22 @@ pub async fn create(
         })
         .await?;
 
+    // §22.8: name / role / scope only — the plaintext and its hash never reach the
+    // change log.
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "api_key.create")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&created.key.id)
+            .with_after(json!({
+                "name": created.key.name,
+                "role": created.key.role,
+                "datasource_ids": created.key.datasource_ids,
+            }))
+            .reversible(true),
+    )
+    .await;
+
     Ok((
         StatusCode::CREATED,
         Json(ApiResponse::ok(CreatedApiKey {
@@ -125,9 +143,27 @@ pub async fn revoke(
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     state.authorize(&ctx, Permission::SettingsManage)?;
+    let key = state
+        .api_keys
+        .get_in_tenant(&ctx.tenant_id, &id)
+        .await?
+        .ok_or_else(|| not_found(&id))?;
     if !state.api_keys.revoke_in_tenant(&ctx.tenant_id, &id).await? {
         return Err(not_found(&id));
     }
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "api_key.revoke")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&id)
+            .with_before(json!({
+                "name": key.name,
+                "role": key.role,
+                "revoked_at": key.revoked_at,
+            }))
+            .with_after(json!({ "revoked": true })),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
