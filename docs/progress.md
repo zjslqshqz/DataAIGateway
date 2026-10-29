@@ -738,6 +738,8 @@ docker compose up -d          # 界面 http://<host>:8080
     - **`local-dev.md §10.1`**：「长期方案需单独决策」→ 已落地：`with_optional_port` + `PLATFORM_TESTCONTAINERS_*_PORT`，CI 已注入。
     - **配置表**：补 `PLATFORM_ALLOW_SCHEMA_AHEAD`、`PLATFORM_REPLAY_USERNAME/PASSWORD` 两行。
     - **CI 门禁缺口（校对时发现）**：`db-tests` 用固定 `--test` 列表，新增的 `platform_overview_http` / `support_access_http` / `dashboard_http` / `system_check` 与 `statement_timeout_containers` **都没进 CI**（本地绿、门禁不跑）→ 已补进 `.cnb.yml`，并把 §5 的 CI 说明改成与实际一致。
+    - **首跑红 → 修复（两次）**：① `statement_timeout_containers` 两个用例都起 MySQL，而 CI 把 MySQL 固定到白名单端口 8080 ⇒ `Bind for 0.0.0.0:8080 failed: port is already allocated`——合并为**一个**用例（一个容器内先 `SHOW TABLES` 再 `SELECT SLEEP(5)`），契约 §32.4 同步改名，本地按 CI 口径复跑 1 passed；② `cargo fmt --check` 命中新用例行宽，`cargo fmt --all` 后复跑。
+    - **CI**：PR #150 全部 success（`backend-ci` 3m46s——**首次实跑**新增的 4 个 admin/server suite 与合并后的容器用例；`e2e-ci` 2m57s / `frontend-ci` 47s / `security-ci` 1m20s / `coverage-ci` 44.1s / `docs-ci` 8.4s；`image-build-ci` 按 `ifModify` 跳过），合并 `27a837d`。
 
 ---
 
