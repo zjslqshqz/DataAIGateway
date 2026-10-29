@@ -667,6 +667,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **首跑红 → 根因 → 修复**：e2e 一开弹窗整页「页面出错了」，控制台 `Message compilation error: Invalid linked format`——i18n 文案里的 `alice@example.com` 被 vue-i18n 当成 linked message；改成 `alice{'@'}example.com` 后转绿。
     - **未覆盖**：表级 / 按角色粒度的预览（掩码只按列名，不区分表）；真集群。
 
+49. **支持访问决策 + 契约冻结（2026-10-29，文档）**：新增 `docs/support-access-decision.md` 与 `interfaces.md §30`（**未动码**，实现另开 PR）。
+    - **D1 服务端会话 + `X-Support-Session` 头**：不签发第二枚令牌——可秒级吊销（一行 UPDATE），也没有可被拷走的凭据；弃用「签支持令牌」（吊销要再发明一套）与「裸头覆写」（没有生命周期）。
+    - **D2 只在认证中间件换 `ctx.tenant_id`**：既有 handler 一行不改，读到的就是目标租户——与 §29 否掉的「给 30 个 handler 加目标租户参数」正好对照。
+    - **D3 只读**：带会话的非 GET 一律 403（含 `/api/v1/mcp/*` 的 POST）；**MCP 端口 3001 不认该头**，支持会话对数据面没有任何效力。
+    - **D4 谁能开**：复用 `authorize_operator`（与 §5.4 / §29 同一守卫）；`reason` 必填 ≥ 8 字符，`ttl_secs` 60..=3600、缺省 900。
+    - **D5 审计**：开 / 关各写一行 `admin_changes`（`support.open` / `support.close`，`reversible=false`）；逐请求只进 `tracing`，不写库、不加指标（人工动作低频，会话行本身可查可告警）。
+    - **下一步**：30a = 迁移 `015` + `SupportSessionRepo` + 中间件 + 三个端点 + 真 PG 用例 + 8 条验收/反向用例；30b = 前端横幅与入口。
+
 ---
 
 ## 8. 配置与环境变量
