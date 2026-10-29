@@ -13,7 +13,7 @@ use platform_datasource::{
     parse_credential_ref, CredentialCipher, CredentialRef, DataSourceRegistry, DataSourceSpec,
     PoolConfig,
 };
-use platform_storage::{DataSourceFilter, DataSourceRecord, DataSourceSort};
+use platform_storage::{DataSourceFilter, DataSourceRecord, DataSourceSort, NewAdminChange};
 use serde_json::json;
 use tracing::warn;
 use uuid::Uuid;
@@ -22,6 +22,7 @@ use crate::dto::{
     normalize_paging, parse_sort, DataSourceDto, DataSourceListQuery, DataSourceTestRequest,
     DataSourceUpsertRequest, StatusPatchRequest,
 };
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::spec::spec_from_record;
 use crate::state::AdminState;
@@ -81,8 +82,10 @@ pub async fn create(
     req.validate_write_enabled()?;
 
     // `save` is an upsert keyed on `id`: refuse to clobber a row owned by another
-    // tenant (which would also silently move it between tenants).
-    if let Some(existing) = state.datasources.get(&req.id).await? {
+    // tenant (which would also silently move it between tenants). The previous
+    // row, when present, becomes the `before` snapshot of §22.7.
+    let existing = state.datasources.get(&req.id).await?;
+    if let Some(existing) = &existing {
         if existing.tenant_id != ctx.tenant_id {
             return Err(PlatformError::Forbidden.into());
         }
@@ -92,6 +95,7 @@ pub async fn create(
     let record = build_record(&ctx.tenant_id, req, credential, DataSourceStatus::Enabled);
     state.datasources.save(&record).await?;
     register_record(&state, &record).await;
+    record_upsert(&state, &ctx, existing.as_ref(), &record).await;
 
     Ok(Json(ApiResponse::ok(load_dto(&state, &record.id).await?)))
 }
@@ -128,6 +132,16 @@ pub async fn update(
         return Err(PlatformError::DataSourceNotFound(id).into());
     }
     register_record(&state, &record).await;
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "datasource.update")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&record.id)
+            .with_before(change_snapshot(&existing))
+            .with_after(change_snapshot(&record))
+            .reversible(true),
+    )
+    .await;
 
     Ok(Json(ApiResponse::ok(load_dto(&state, &record.id).await?)))
 }
@@ -139,7 +153,7 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> ApiResult<()> {
     state.authorize(&ctx, Permission::DatasourceWrite)?;
-    tenant_record(&state, &ctx, &id).await?;
+    let record = tenant_record(&state, &ctx, &id).await?;
     // §16.1: remove the source's tool policies and `datasource`-kind grants in
     // the same transaction as the row, so a half-cleaned delete can never stand.
     if !state
@@ -150,6 +164,16 @@ pub async fn delete(
         return Err(PlatformError::DataSourceNotFound(id).into());
     }
     state.registry.remove(&id);
+    // §22.7: the delete is irreversible (cascade + credentials), but the row is
+    // still recorded so "who removed this source" survives.
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "datasource.delete")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&record.id)
+            .with_before(change_snapshot(&record)),
+    )
+    .await;
     Ok(Json(ApiResponse::ok(())))
 }
 
@@ -165,6 +189,16 @@ pub async fn set_status(
     if !state.datasources.set_status(&id, req.status).await? {
         return Err(PlatformError::DataSourceNotFound(id).into());
     }
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "datasource.status")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&id)
+            .with_before(json!({ "status": record.status }))
+            .with_after(json!({ "status": req.status }))
+            .reversible(true),
+    )
+    .await;
     match req.status {
         DataSourceStatus::Enabled => register_record(&state, &record).await,
         _ => {
@@ -358,8 +392,61 @@ fn build_record(
     }
 }
 
+/// Non-secret snapshot for the admin change log (§22.7).
+///
+/// Carries `credential_kind` only — never `credential_ref.var` / `.value`,
+/// `credential_enc` or `key_version`: the change log is readable with
+/// `audit:read` and must not become a second credential store.
+fn change_snapshot(record: &DataSourceRecord) -> serde_json::Value {
+    let credential_kind = record
+        .credential_ref
+        .get("type")
+        .and_then(|value| value.as_str())
+        .unwrap_or("unknown");
+    json!({
+        "name": record.name,
+        "db_type": record.db_type,
+        "host": record.host,
+        "port": record.port,
+        "database": record.database,
+        "username": record.username,
+        "pool_config": record.pool_config,
+        "readonly": record.readonly,
+        "write_enabled": record.write_enabled,
+        "allowed_schemas": record.allowed_schemas,
+        "status": record.status,
+        "credential_kind": credential_kind,
+    })
+}
+
+/// Record a create/update (§22.7). `create` is an upsert, so overwriting an
+/// existing row of the same tenant is recorded as `datasource.update` with a
+/// `before` snapshot — one write, one record.
+async fn record_upsert(
+    state: &AdminState,
+    ctx: &TenantContext,
+    existing: Option<&DataSourceRecord>,
+    record: &DataSourceRecord,
+) {
+    let action = if existing.is_some() {
+        "datasource.update"
+    } else {
+        "datasource.create"
+    };
+    let mut change = NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), action)
+        .with_actor(ctx.user_id.clone())
+        .with_target(&record.id)
+        .with_after(change_snapshot(record));
+    if let Some(previous) = existing {
+        change = change
+            .with_before(change_snapshot(previous))
+            .reversible(true);
+    }
+    record_change(state, change).await;
+}
+
 /// Open (or reopen) the pool for `record`, logging rather than failing a write.
-async fn register_record(state: &AdminState, record: &DataSourceRecord) {
+pub(crate) async fn register_record(state: &AdminState, record: &DataSourceRecord) {
     let timeout = state.hot.current().mcp.query_timeout_secs;
     match spec_from_record(record, timeout) {
         Ok(spec) => {

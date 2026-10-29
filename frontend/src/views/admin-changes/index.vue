@@ -108,6 +108,11 @@ const ACTIONS = [
   'user.delete',
   'role_grants.replace',
   'settings.update',
+  'datasource.create',
+  'datasource.update',
+  'datasource.status',
+  'datasource.delete',
+  'tool_policy.update',
   'admin_change.rollback',
 ]
 

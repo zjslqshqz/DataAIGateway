@@ -363,3 +363,320 @@ async fn settings_change_is_recorded_and_rolled_back() {
         "rollback restored the previous value"
     );
 }
+
+/// Create a SQLite data source over the real router; returns its id (§22.7).
+async fn create_datasource(app: &Router, bearer: &str, name: &str) -> String {
+    let id = format!("a1-ds-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let (status, envelope) = call(
+        app,
+        "POST",
+        "/api/v1/datasources",
+        Some(bearer),
+        Some(json!({
+            "id": id,
+            "name": name,
+            "db_type": "sqlite",
+            "database": "/tmp/a1-admin-change.sqlite",
+            "credential_ref": { "type": "env", "var": "A1_TEST_PW" },
+            "readonly": true
+        })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "create datasource: {envelope}");
+    id
+}
+
+#[tokio::test]
+async fn datasource_update_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = create_datasource(&harness.app, &admin, "a1-original").await;
+
+    let path = format!("/api/v1/datasources/{id}");
+    let (status, envelope) = call(
+        &harness.app,
+        "PUT",
+        &path,
+        Some(&admin),
+        Some(json!({
+            "id": id,
+            "name": "a1-renamed",
+            "db_type": "sqlite",
+            "database": "/tmp/a1-admin-change.sqlite",
+            "readonly": true,
+            "allowed_schemas": ["main"]
+        })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "update datasource: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=datasource.update&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "datasource.update", &id)
+        .unwrap_or_else(|| panic!("no datasource.update change for {id}: {envelope}"));
+    assert_eq!(change["before"]["name"], "a1-original", "{change}");
+    assert_eq!(change["after"]["name"], "a1-renamed", "{change}");
+    assert_eq!(change["before"]["credential_kind"], "env", "{change}");
+    assert_eq!(change["reversible"], true, "{change}");
+
+    // §22.7: the log is readable with audit:read, so no credential material may
+    // ever be stored there.
+    let rendered = serde_json::to_string(&change).expect("serialize change");
+    for forbidden in ["credential_enc", "password", "A1_TEST_PW"] {
+        assert!(
+            !rendered.contains(forbidden),
+            "change log leaked {forbidden}: {rendered}"
+        );
+    }
+
+    let change_id = change["id"].as_i64().expect("change id");
+    let rollback = format!("/api/v1/admin-changes/{change_id}/rollback");
+    let (status, envelope) = call(&harness.app, "POST", &rollback, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) = call(&harness.app, "GET", &path, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(
+        envelope["data"]["name"], "a1-original",
+        "rollback restored the previous name"
+    );
+
+    let (status, envelope) = call(&harness.app, "POST", &rollback, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 409, "second rollback: {envelope}");
+}
+
+#[tokio::test]
+async fn datasource_status_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = create_datasource(&harness.app, &admin, "a1-status").await;
+    let path = format!("/api/v1/datasources/{id}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "PATCH",
+        &path,
+        Some(&admin),
+        Some(json!({ "status": "disabled" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "disable: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=datasource.status&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "datasource.status", &id)
+        .unwrap_or_else(|| panic!("no datasource.status change for {id}: {envelope}"));
+    assert_eq!(change["before"]["status"], "enabled", "{change}");
+    assert_eq!(change["after"]["status"], "disabled", "{change}");
+
+    let change_id = change["id"].as_i64().expect("change id");
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{change_id}/rollback"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) = call(&harness.app, "GET", &path, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(
+        envelope["data"]["status"], "enabled",
+        "rollback re-enabled the source"
+    );
+}
+
+#[tokio::test]
+async fn tool_policy_change_is_recorded_and_rolled_back() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = create_datasource(&harness.app, &admin, "a1-policy").await;
+    let name = format!("{id}_list_tables");
+    let policy_path = format!("/api/v1/mcp/tools/{name}/policy");
+
+    // First write: no previous row, so before.policy is null.
+    let (status, envelope) = call(
+        &harness.app,
+        "PUT",
+        &policy_path,
+        Some(&admin),
+        Some(json!({ "enabled": true, "max_rows": 25 })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "put policy: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=tool_policy.update&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change = find_change(&envelope, "tool_policy.update", &name)
+        .unwrap_or_else(|| panic!("no tool_policy change for {name}: {envelope}"));
+    assert_eq!(change["before"]["policy"], Value::Null, "{change}");
+    assert_eq!(change["before"]["datasource_id"], id.as_str(), "{change}");
+    assert_eq!(change["after"]["policy"]["max_rows"], 25, "{change}");
+
+    let first_id = change["id"].as_i64().expect("change id");
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{first_id}/rollback"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) = call(&harness.app, "GET", &policy_path, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(
+        envelope["data"]["max_rows"],
+        Value::Null,
+        "rollback deleted the policy row, restoring the default"
+    );
+
+    // Second write, then a third: rolling the third back must restore the second.
+    let (status, _) = call(
+        &harness.app,
+        "PUT",
+        &policy_path,
+        Some(&admin),
+        Some(json!({ "enabled": true, "max_rows": 40 })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+    let (status, _) = call(
+        &harness.app,
+        "PUT",
+        &policy_path,
+        Some(&admin),
+        Some(json!({ "enabled": true, "max_rows": 50 })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=tool_policy.update&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let latest = find_change(&envelope, "tool_policy.update", &name)
+        .unwrap_or_else(|| panic!("no tool_policy change for {name}: {envelope}"));
+    assert_eq!(latest["before"]["policy"]["max_rows"], 40, "{latest}");
+    assert_eq!(latest["after"]["policy"]["max_rows"], 50, "{latest}");
+
+    let latest_id = latest["id"].as_i64().expect("change id");
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{latest_id}/rollback"),
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
+
+    let (status, envelope) = call(&harness.app, "GET", &policy_path, Some(&admin), None).await;
+    assert_eq!(status.as_u16(), 200);
+    assert_eq!(
+        envelope["data"]["max_rows"], 40,
+        "rollback restored the previous policy row"
+    );
+}
+
+#[tokio::test]
+async fn datasource_rollback_requires_datasource_write() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = create_datasource(&harness.app, &admin, "a1-perm").await;
+    let (status, _) = call(
+        &harness.app,
+        "PATCH",
+        &format!("/api/v1/datasources/{id}"),
+        Some(&admin),
+        Some(json!({ "status": "disabled" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes?action=datasource.status&page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    let change_id = find_change(&envelope, "datasource.status", &id)
+        .and_then(|change| change["id"].as_i64())
+        .expect("change id");
+
+    // An operator may read the log (audit:read); a viewer holds no
+    // datasource:write, so it must not be able to undo a data-source write.
+    let operator = token(&harness.auth, Role::Operator);
+    let (status, _) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/admin-changes",
+        Some(&operator),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "operator may read the change log");
+
+    let viewer = token(&harness.auth, Role::Viewer);
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/admin-changes/{change_id}/rollback"),
+        Some(&viewer),
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 403, "viewer rollback: {envelope}");
+}

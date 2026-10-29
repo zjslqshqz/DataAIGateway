@@ -10,8 +10,10 @@ use axum::Json;
 use platform_core::{DatabaseType, Permission, PlatformError, TenantContext};
 use platform_gateway::resolve_tool_name;
 use platform_mcp_server::{guard_sql, PromptBody, ResourceBody, BASE_TOOLS, WRITE_TOOL};
-use platform_storage::{DataSourceFilter, ExternalTarget, NewExternalTarget, NewToolPolicy};
-use serde_json::Value;
+use platform_storage::{
+    DataSourceFilter, ExternalTarget, NewAdminChange, NewExternalTarget, NewToolPolicy,
+};
+use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::dto::{
@@ -19,6 +21,7 @@ use crate::dto::{
     SqlPrecheckRequest, SqlPrecheckResult, ToolCallRequest, ToolDescriptorDto, ToolPolicyDto,
     ToolPolicyRequest,
 };
+use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
 
@@ -234,7 +237,7 @@ async fn resolve_qualified(
 
 /// Reload the shared in-memory policy snapshot so the change applies to the very
 /// next tool call (no restart, no cache wait).
-async fn refresh_policies(state: &AdminState) -> Result<(), ApiError> {
+pub(crate) async fn refresh_policies(state: &AdminState) -> Result<(), ApiError> {
     let table = state.tool_policies.load_table().await?;
     state.policies.replace(table);
     Ok(())
@@ -285,6 +288,14 @@ pub async fn put_tool_policy(
     req.validate()?;
     let (datasource_id, tool) = resolve_qualified(&state, &ctx, &name).await?;
 
+    // §22.7: snapshot the previous policy before overwriting it. A missing row
+    // means "no override", which the rollback restores by deleting the new row.
+    let before = state
+        .tool_policies
+        .get(&ctx.tenant_id, &datasource_id, &tool)
+        .await?
+        .map(|record| record.policy());
+
     let policy = req.into_policy();
     state
         .tool_policies
@@ -296,6 +307,25 @@ pub async fn put_tool_policy(
         ))
         .await?;
     refresh_policies(&state).await?;
+
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "tool_policy.update")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&name)
+            .with_before(json!({
+                "datasource_id": datasource_id,
+                "tool": tool,
+                "policy": before,
+            }))
+            .with_after(json!({
+                "datasource_id": datasource_id,
+                "tool": tool,
+                "policy": policy,
+            }))
+            .reversible(true),
+    )
+    .await;
 
     Ok(Json(ApiResponse::ok(ToolPolicyDto::new(
         &name,

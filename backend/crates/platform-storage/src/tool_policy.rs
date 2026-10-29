@@ -167,6 +167,28 @@ impl ToolPolicyRepo {
         Ok(())
     }
 
+    /// Delete one policy row. `false` means there was nothing to delete.
+    ///
+    /// Used by the admin-change rollback (§22.7): a policy created out of nothing
+    /// is undone by removing the row, which restores the §10 "no override" default.
+    pub async fn delete(
+        &self,
+        tenant_id: &str,
+        datasource_id: &str,
+        tool_name: &str,
+    ) -> Result<bool, PlatformError> {
+        let result = sqlx::query(
+            "DELETE FROM tool_policies \
+             WHERE tenant_id = $1 AND datasource_id = $2 AND tool_name = $3",
+        )
+        .bind(tenant_id)
+        .bind(datasource_id)
+        .bind(tool_name)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Load every policy into a [`PolicyTable`] for [`PolicyStore::replace`].
     ///
     /// [`PolicyStore::replace`]: platform_core::PolicyStore::replace

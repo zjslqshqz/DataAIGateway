@@ -1492,7 +1492,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ## 22. M12 A1 管理员变更审计 + 回滚（2026-10-28 冻结；v1 范围）
 
-> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。**v1**（本日）覆盖用户与角色授权；**v2**（2026-10-28 增补）增加 `settings.update` 与前端页面 `/admin-changes`。数据源 / 租户 / API Key / 外部目标 / 工具策略的变更记录仍列入 v3。
+> 依据 `docs/dev-plan-v4.md` §4 A1。回答两个问题：「谁改了权限」与「能不能回滚」。**v1**（本日）覆盖用户与角色授权；**v2**（2026-10-28 增补）增加 `settings.update` 与前端页面 `/admin-changes`；**v3**（2026-10-29 增补）覆盖**数据面**：数据源（建 / 改 / 启停 / 删）与工具策略；租户 / API Key / 外部目标留待 v3b（见 §22.5）。
 
 ### 22.1 存储与动作
 
@@ -1523,6 +1523,11 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 | `role_grants.replace` | 角色名 | `[{kind,target,allow}]` → `[{kind,target,allow}]` | **是** |
 | `settings.update` | `settings` | 本次请求涉及的键：值或 `null`（此前不存在）→ 新值 | **是**（v2） |
 | `admin_change.rollback` | 被回滚的 change id | `{consumed_change}` → `{action,target}` | 否 |
+| `datasource.create`（v3） | 数据源 id | `before = null`；`after = snapshot` | 否（删除会级联清策略/授权，凭证不可复原） |
+| `datasource.update`（v3） | 数据源 id | `snapshot` → `snapshot` | **是** |
+| `datasource.status`（v3） | 数据源 id | `{status}` → `{status}` | **是** |
+| `datasource.delete`（v3） | 数据源 id | `snapshot` → `null` | 否（级联删除不可复原） |
+| `tool_policy.update`（v3） | `<target>_<tool>` 限定名 | `{datasource_id, tool, policy}` → 同形状；`policy = null` 表示此前无策略行 | **是** |
 
 ### 22.2 写入时序
 
@@ -1537,7 +1542,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 ### 22.4 回滚
 
-- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**；`settings.update` → **`settings:manage`**（v2）。
+- `POST /api/v1/admin-changes/{id}/rollback`，权限按动作映射：`user.role` → **`user:manage`**；`role_grants.replace` → **`role:manage`**；`settings.update` → **`settings:manage`**（v2）；`datasource.update` / `datasource.status` → **`datasource:write`**；`tool_policy.update` → **`settings:manage`**（v3）。
 - **404**：id 不存在 / 跨租户（不泄露存在性）；**400**：不可回滚（`reversible=false` 或未知动作）；**409**：已回滚过、或触发原端点守卫（最后一个 admin、改自己角色、admin 角色不可收窄、改自己角色的授权）。
 - 先应用 `before`，成功后再 `rolled_back_at = NOW()`；重复回滚幂等（同一 `before`）且败者 409。
 - 回滚本身追加一条 `admin_change.rollback`（不可再回滚）。
@@ -1546,7 +1551,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 - 纯新增表与端点；既有响应、错误码、授权矩阵不变。
 - 记录失败仅 `warn!`（`could not record admin change`, 带 `action`）。
-- **非目标（v3）**：`datasource` / `tenant` / `api-key` / `mcp-external` / `tool-policy` 的变更记录；跨租户汇总视图。
+- **v3 范围（2026-10-29）**：已覆盖 `datasource.*` 与 `tool_policy.update`（数据面，见 §22.7）。**非目标（v3b）**：`tenant` / `api-key` / `mcp-external` 的变更记录；**跨租户汇总视图**仍不做。
 - **settings 回滚细节（v2）**：`before` 为 `null` 的键表示此前不存在，回滚时**删除该键**而不是写入 null；这类键的运行时热配置不会自动回退（重启 / 下次热加载生效）。
 
 ### 22.6 验收与反向用例
@@ -1556,4 +1561,21 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `rollback_requires_the_matching_permission`：operator 可读列表、回滚 403。去掉回滚鉴权 ⇒ 变红。
 - `non_reversible_change_cannot_be_rolled_back`：`user.create` 回滚 400。
 - `settings_change_is_recorded_and_rolled_back`（v2）：改 `rate_limit.global_qps` 50→60 → 记录 before/after → 回滚恢复 50。去掉记录调用 ⇒ 变红。
+- `datasource_update_is_recorded_and_rolled_back`（v3）：改 name / allowed_schemas → 记录 `datasource.update` → 回滚恢复 → 二次回滚 409；断言 before/after **不含** `credential_enc` / `password`。去掉记录调用 ⇒ 变红。
+- `datasource_status_is_recorded_and_rolled_back`（v3）：enabled→disabled → 记录 `datasource.status` → 回滚回 enabled。
+- `tool_policy_change_is_recorded_and_rolled_back`（v3）：首次 PUT（before=null）→ 回滚删除策略行（GET 回默认）→ 再次 PUT 后回滚恢复旧策略。
+- `datasource_rollback_requires_datasource_write`（v3）：无 `datasource:write` 的角色回滚 403。去掉回滚鉴权 ⇒ 变红。
 - 前端 `/admin-changes`：列表 + action 筛选 + 详情（before/after）+ 可回滚项的确认按钮；`pnpm verify` 通过。
+
+### 22.7 数据面快照与回滚（v3，2026-10-29）
+
+`snapshot` 形状（`datasource.*` 的 before / after）：`{name, db_type, host, port, database, username, pool_config, readonly, write_enabled, allowed_schemas, status, credential_kind}`。
+
+- `credential_kind` **只记** `credential_ref.type`（`env` / `vault` / `k8s` / `encrypted` / `inline`）；**绝不记录** `credential_ref.var` / `.value`、`credential_enc`、`key_version` 或任何密码明文——审计表对 `audit:read` 可见。
+- `datasource.create` 实际是 upsert：若覆盖了**同租户既有行**，改记 `datasource.update`（`before` = 被覆盖快照），保持「一条写操作一条记录」。
+- `datasource.update` 回滚：按 `before` 的**非凭证字段**重写该行并重新注册连接池；**凭证保持当前值**。凭证不入日志，因此不回滚凭证——这是有意偏离，回滚后如需换回旧凭证，走一次正常 PUT。
+- `datasource.status` 回滚：状态改回 `before.status`（`enabled` 重新开池，其余摘池）。
+- `tool_policy.update` 回滚：`before.policy = null` ⇒ **删除该策略行**（恢复 §10「未配置即默认」）；否则按 `before.policy` upsert，并刷新策略缓存。`before.datasource_id` / `.tool` 是回滚定位键，不从限定名反解（数据源 id 可含下划线）。
+- **404**：目标数据源已不存在 / 跨租户；**400**：`before` 形状损坏或字段不可解析；**409**：该 change 已回滚过。回滚同样追加一条 `admin_change.rollback`。
+
+**兼容性**：纯加法（新 action 取值 + 新回滚分支），v1 / v2 行为逐字节不变；无迁移、无表结构变更。前端 `ACTIONS` 词表追加 5 项；后端仍按 `action` 精确匹配，旧前端只是筛不到新动作，不会报错。
