@@ -1,6 +1,6 @@
 //! `audit_logs` table: append a call record, query with filters + pagination (BE-09).
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use platform_core::PlatformError;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, QueryBuilder};
@@ -31,6 +31,21 @@ pub struct AuditLog {
     #[sqlx(default)]
     pub username: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+/// One UTC day of `audit_logs` activity (D1, `interfaces.md` §33).
+///
+/// Raw sums rather than averages: the caller weights days by sample count, so
+/// the window average stays exact instead of averaging rounded per-day means.
+#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
+pub struct AuditDaySummary {
+    pub day: NaiveDate,
+    pub calls: i64,
+    /// Rows whose `status` is anything but `ok` (error / denied / rejected).
+    pub failed: i64,
+    pub duration_sum: i64,
+    /// Rows that actually carried a `duration_ms` sample.
+    pub duration_count: i64,
 }
 
 /// Payload for [`AuditRepo::record`].
@@ -194,6 +209,43 @@ impl AuditRepo {
     }
 
     /// Filtered, paginated query. Newest first, plus the total matching count.
+    /// Per-UTC-day activity for the dashboard (D1, `interfaces.md` §33).
+    ///
+    /// `from` / `to` are inclusive UTC dates; only days with rows come back, so
+    /// the caller fills the gaps (a missing day means "no calls", not "unknown").
+    pub async fn daily_summary(
+        &self,
+        tenant_id: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+    ) -> Result<Vec<AuditDaySummary>, PlatformError> {
+        let start: DateTime<Utc> = from
+            .and_hms_opt(0, 0, 0)
+            .map(|dt| DateTime::from_naive_utc_and_offset(dt, Utc))
+            .ok_or_else(|| PlatformError::Internal("invalid summary start date".into()))?;
+        let end: DateTime<Utc> = (to + chrono::Duration::days(1))
+            .and_hms_opt(0, 0, 0)
+            .map(|dt| DateTime::from_naive_utc_and_offset(dt, Utc))
+            .ok_or_else(|| PlatformError::Internal("invalid summary end date".into()))?;
+
+        let rows = sqlx::query_as::<_, AuditDaySummary>(
+            "SELECT (created_at AT TIME ZONE 'UTC')::date AS day, \
+                    COUNT(*)::BIGINT AS calls, \
+                    COUNT(*) FILTER (WHERE status <> 'ok')::BIGINT AS failed, \
+                    COALESCE(SUM(duration_ms), 0)::BIGINT AS duration_sum, \
+                    COUNT(duration_ms)::BIGINT AS duration_count \
+             FROM audit_logs \
+             WHERE tenant_id = $1 AND created_at >= $2 AND created_at < $3 \
+             GROUP BY 1 ORDER BY 1",
+        )
+        .bind(tenant_id)
+        .bind(start)
+        .bind(end)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     pub async fn query(&self, filter: &AuditQuery) -> Result<Page<AuditLog>, PlatformError> {
         let mut count_qb = QueryBuilder::<Postgres>::new(
             "SELECT COUNT(*)::BIGINT FROM audit_logs WHERE tenant_id = ",

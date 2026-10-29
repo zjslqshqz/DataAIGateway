@@ -10,6 +10,7 @@ pub mod api_keys;
 pub mod audit;
 pub mod auth;
 pub mod column_masks;
+pub mod dashboard;
 pub mod datasource;
 pub mod mcp;
 pub mod permissions;
