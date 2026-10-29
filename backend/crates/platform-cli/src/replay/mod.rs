@@ -4,6 +4,7 @@
 //! fixture over HTTP and diffs the results. Both are also documented in
 //! `docs/e1-replay-design.md`.
 
+pub mod capture;
 pub mod fixture;
 pub mod run;
 pub mod seed;
@@ -43,6 +44,8 @@ pub enum ReplayCmd {
     Seed(SeedArgs),
     /// Replay a fixture against a running platform.
     Run(RunArgs),
+    /// Turn audited calls into a fixture (needs the metadata database).
+    Capture(capture::CaptureArgs),
 }
 
 #[derive(Args)]
@@ -75,6 +78,9 @@ pub async fn dispatch(cmd: ReplayCmd) -> anyhow::Result<ExitCode> {
             println!("seed written: {}", path.display());
             println!("dataset: {}", seed::DATASET_ID);
             Ok(ExitCode::SUCCESS)
+        }
+        ReplayCmd::Capture(_) => {
+            anyhow::bail!("replay capture needs a database connection; it is dispatched from main")
         }
         ReplayCmd::Run(args) => {
             let registry_path = args.datasets.clone().unwrap_or_else(|| {

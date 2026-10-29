@@ -268,21 +268,26 @@ impl Session {
     }
 
     /// Call one tool through the REST mirror (the same path the MCP port uses).
-    async fn call(&self, case: &Case) -> Result<(u16, Value), ReplayError> {
-        let url = format!("{}/api/v1/mcp/tools/{}/call", self.base, case.tool);
+    pub async fn call_tool(&self, tool: &str, params: &Value) -> Result<(u16, Value), ReplayError> {
+        let url = format!("{}/api/v1/mcp/tools/{}/call", self.base, tool);
         let response = self
             .client
             .post(url)
             .bearer_auth(&self.token)
-            .json(&json!({ "arguments": case.params }))
+            .json(&json!({ "arguments": params }))
             .send()
             .await
-            .map_err(|err| ReplayError::Env(format!("call to {} failed: {err}", case.tool)))?;
+            .map_err(|err| ReplayError::Env(format!("call to {tool} failed: {err}")))?;
         let status = response.status().as_u16();
-        let envelope: Value = response.json().await.map_err(|err| {
-            ReplayError::Env(format!("invalid response for {}: {err}", case.tool))
-        })?;
+        let envelope: Value = response
+            .json()
+            .await
+            .map_err(|err| ReplayError::Env(format!("invalid response for {tool}: {err}")))?;
         Ok((status, envelope))
+    }
+
+    async fn call(&self, case: &Case) -> Result<(u16, Value), ReplayError> {
+        self.call_tool(&case.tool, &case.params).await
     }
 }
 

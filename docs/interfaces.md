@@ -1986,3 +1986,48 @@ platform-cli replay run   --file <FIXTURE> [--datasets <PATH>] [--base-url <URL>
 - `unsafe_tool_is_skipped_with_exit_2`（单测）：fixture 含 `execute_statement` ⇒ `SKIP(unsafe)` + 退出码 2。
 - `replay_run_passes_on_seeded_dataset`（backend-ci `replay` stage）：3 条用例全 PASS，退出码 0。
 - 反向（stage 内手验一次并记录在 progress）：给 `demo_sqlite` 的 `email` 列加 `full` 掩码 ⇒ `first_row_hash` 变化 ⇒ 该用例 FAIL、退出码 1。
+### 28.8 `replay capture`（E1b，2026-10-29 冻结）
+
+把**真实调用**固化成 fixture：从审计日志挑候选，逐条重放补齐期望。
+
+```bash
+platform-cli replay capture --out <FILE> --datasource <ALIAS> \
+  [--tenant T] [--since <DUR>] [--limit N] [--role R] \
+  [--datasets P] [--base-url U] [--audit-only] [--force]
+```
+
+| 参数 | 语义 |
+|---|---|
+| `--out` | 输出 fixture 路径；已存在时**必须** `--force`（不覆盖人工维护的 fixture） |
+| `--datasource` | **必填**，数据源别名；必须已在 `datasets.json` 白名单里，否则 exit 2 |
+| `--tenant` | 缺省 `default` |
+| `--since` | 时间窗，支持 `30m` / `24h` / `7d`，缺省 `24h` |
+| `--limit` | 最多输出多少条，缺省 20，上限 200 |
+| `--role` | fixture 里写的角色；缺省取登录返回的角色 |
+| `--audit-only` | 不重放，直接用审计行生成 `mode=audit-only` 用例 |
+
+**筛选与去重**
+
+- 只取 `tenant_id` + `datasource_id` 匹配、`created_at >= now - since` 的审计行。
+- 只保留可回放工具（`execute_query` / `sample_data`）；`execute_statement` 与其他目录工具**跳过并计数**，不出现在 fixture 里。
+- 按 `(tool_name, params)` 去重，保留**最新**一条；输出按 `created_at` 升序（fixture 稳定、可 diff）。
+
+**捕获与回退**
+
+- 正常：逐条走 HTTP 重放，写 `mode=captured` 的完整期望（`status` / `error_code` / `columns` / `row_count` / `first_row_hash`）。
+- `stable_order`：`execute_query` 且 SQL 含 `ORDER BY`（大小写不敏感）⇒ `true`；其余（含 `sample_data`）⇒ `false`。
+- 回退：某条重放失败（HTTP / 环境错误）时，改写成 `mode=audit-only`——`status` 与 `row_count` 取自审计行，`columns` / `first_row_hash` 留空；摘要里列出回退条数。
+
+**退出码**：`0` 成功（含跳过 / 回退）；`2` 用法或环境错误（别名未登记、since 非法、输出已存在且无 `--force`、登录失败、**窗口内没有可回放调用**——空 fixture 会被 `replay run` 空转为绿，因此按错误处理）。
+
+**安全**：只写白名单别名下的用例；`params` 原样保存 —— 因此捕获必须在受控环境（种子库 / 专用租户）里做，生产数据源的别名根本进不了 `datasets.json`。
+
+**验收与反向用例**
+
+- `capture_derives_stable_order_from_sql`（单测）：`ORDER BY` ⇒ true；无 `ORDER BY` ⇒ false；`sample_data` ⇒ false。
+- `capture_dedupes_and_keeps_newest`（单测）：同 `(tool, params)` 多条审计行 ⇒ 只留最新。
+- `capture_skips_unsafe_tools`（单测）：`execute_statement` 行被跳过且计数，不进入 fixture。
+- `capture_requires_registered_alias`（单测）：别名不在白名单 ⇒ exit 2，且不查询审计。
+- `capture_falls_back_to_audit_only`（单测）：重放失败 ⇒ 该条 `mode=audit-only`、`row_count` 取自审计行。
+- 反向：去掉白名单判定 ⇒ 第四条变红；去掉去重 ⇒ 第二条变红。
+- 端到端（人工，记录在 progress）：真 server 上跑 3 次工具调用 → `replay capture` 生成 fixture → `replay run` 直接 3/3 PASS。
