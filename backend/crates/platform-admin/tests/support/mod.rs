@@ -165,6 +165,7 @@ pub fn build_state_with_identity(
         PolicyStore::new(),
         RoleGrantRepo::new(pool.clone()),
         platform_storage::AdminChangeRepo::new(pool.clone()),
+        platform_storage::QuotaRepo::new(pool.clone()),
         grants,
         TEST_TENANT,
         false,

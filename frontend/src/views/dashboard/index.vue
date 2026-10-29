@@ -42,6 +42,19 @@
       </AsyncState>
     </a-card>
 
+    <a-card :title="$t('dashboard.usageTopTools')" class="mt-16">
+      <a-table
+        :data-source="topTools"
+        row-key="name"
+        :pagination="false"
+        size="small"
+        :locale="{ emptyText: $t('dashboard.usageEmpty') }"
+      >
+        <a-table-column key="name" :title="$t('dashboard.usageTool')" data-index="name" />
+        <a-table-column key="calls" :title="$t('dashboard.usageCalls')" data-index="calls" />
+      </a-table>
+    </a-card>
+
     <a-row :gutter="[16, 16]" class="mt-16">
       <a-col :xs="24" :md="10">
         <a-card :title="$t('dashboard.healthList')">
@@ -100,10 +113,12 @@ import PageContainer from '@/layout/PageContainer.vue'
 import AsyncState from '@/components/AsyncState.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
+import * as usageApi from '@/api/usage'
 import { useDataSourceStore } from '@/stores/datasource'
 import { errorMessage } from '@/utils/errorMessage'
 import type { AuditLog } from '@/types/audit'
 import { auditStatusColor, auditStatusLabelKey } from '@/utils/auditStatus'
+import type { UsageBucket } from '@/api/usage'
 
 use([CanvasRenderer, LineChart, GridComponent, TooltipComponent])
 
@@ -115,6 +130,8 @@ const todayCalls = ref(0)
 const avgLatency = ref(0)
 const recent = ref<AuditLog[]>([])
 const trend = ref<{ date: string; count: number }[]>([])
+/** §24：本租户按工具聚合的调用量。 */
+const topTools = ref<UsageBucket[]>([])
 /** 趋势图时间范围（天）；下钻按点击数跳审计。 */
 const rangeDays = ref(7)
 
@@ -183,6 +200,8 @@ async function load() {
     })
     recent.value = span.items.slice(0, 10)
     trend.value = buildTrend(span.items, rangeDays.value)
+    const usage = await usageApi.get(rangeDays.value)
+    topTools.value = usage.by_tool
     avgLatency.value = span.items.length
       ? Math.round(span.items.reduce((a, l) => a + (l.duration_ms ?? 0), 0) / span.items.length)
       : 0

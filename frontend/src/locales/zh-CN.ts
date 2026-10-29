@@ -78,6 +78,10 @@ export default {
     gotoInvoke: '去调用工具',
     noEvents: '暂无审计事件',
     noDatasources: '暂无数据源',
+    usageTopTools: '工具调用排行（本租户）',
+    usageTool: '工具',
+    usageCalls: '调用次数',
+    usageEmpty: '所选时间范围内暂无调用',
   },
   datasource: {
     list: '数据源列表',

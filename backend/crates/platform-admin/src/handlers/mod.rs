@@ -14,4 +14,5 @@ pub mod mcp;
 pub mod roles;
 pub mod settings;
 pub mod tenants;
+pub mod usage;
 pub mod users;
