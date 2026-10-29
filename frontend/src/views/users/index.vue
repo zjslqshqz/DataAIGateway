@@ -37,8 +37,19 @@
       </template>
     </a-table-column>
     <a-table-column key="created_at" :title="$t('users.createdAt')" data-index="created_at" :sorter="true" />
-    <a-table-column key="actions" :title="$t('common.actions')" :width="100">
+    <a-table-column key="actions" :title="$t('common.actions')" :width="230">
       <template #default="{ record }">
+        <a data-testid="user-permissions" @click="openPermissions(record)">
+          {{ $t('users.permissions') }}
+        </a>
+        <a-divider type="vertical" />
+        <a-popconfirm
+          :title="$t('users.revokeConfirm', { name: record.username })"
+          @confirm="onRevoke(record)"
+        >
+          <a data-testid="user-revoke" :class="{ danger: true }">{{ $t('users.revoke') }}</a>
+        </a-popconfirm>
+        <a-divider type="vertical" />
         <a-tooltip :title="deleteBlockReason(record)">
           <a-popconfirm
             :title="$t('users.deleteConfirm', { name: record.username })"
@@ -82,6 +93,41 @@
       </a-form-item>
     </a-form>
   </a-modal>
+
+  <a-drawer
+    v-model:open="permOpen"
+    :title="$t('users.perms.title', { name: permTarget?.username ?? '' })"
+    width="460"
+  >
+    <a-spin :spinning="permLoading">
+      <a-descriptions :column="1" size="small" bordered>
+        <a-descriptions-item :label="$t('users.perms.role')">
+          {{ permData ? roleLabel(permData.role as Role) : '-' }}
+        </a-descriptions-item>
+        <a-descriptions-item :label="$t('users.perms.tenant')">
+          {{ permData?.tenant_id ?? '-' }}
+        </a-descriptions-item>
+      </a-descriptions>
+
+      <div class="section">
+        <div class="section-title">{{ $t('users.perms.operations') }}</div>
+        <a-space v-if="permData?.operations.length" wrap data-testid="perm-operations">
+          <a-tag v-for="op in permData.operations" :key="op">{{ op }}</a-tag>
+        </a-space>
+        <a-empty v-else :description="$t('users.perms.empty')" />
+      </div>
+
+      <div class="section">
+        <div class="section-title">{{ $t('users.perms.tools') }}</div>
+        <a-space v-if="permData?.tools.length" wrap data-testid="perm-tools">
+          <a-tag v-for="tool in permData.tools" :key="tool">{{ tool }}</a-tag>
+        </a-space>
+        <a-empty v-else :description="$t('users.perms.noTools')" />
+      </div>
+
+      <a-alert class="hint" type="info" show-icon :message="$t('users.perms.hint')" />
+    </a-spin>
+  </a-drawer>
 </template>
 
 <script setup lang="ts">
@@ -93,6 +139,8 @@ import type { FormInstance } from 'ant-design-vue'
 import type { Rule } from 'ant-design-vue/es/form'
 import AppListPage from '@/components/AppListPage.vue'
 import { useTableQuery } from '@/composables/useTableQuery'
+import * as permissionsApi from '@/api/permissions'
+import type { PermissionPreview } from '@/api/permissions'
 import * as usersApi from '@/api/users'
 import { ROLES, type Role, type User } from '@/types/user'
 import { useUserStore } from '@/stores/user'
@@ -215,6 +263,32 @@ function onRoleChange(record: User, role: Role) {
   })
 }
 
+/** 权限试算抽屉（§27）：只读，不签发令牌、不写任何状态。 */
+const permOpen = ref(false)
+const permLoading = ref(false)
+const permTarget = ref<User | null>(null)
+const permData = ref<PermissionPreview | null>(null)
+
+async function openPermissions(record: User) {
+  permTarget.value = record
+  permData.value = null
+  permOpen.value = true
+  permLoading.value = true
+  try {
+    permData.value = await permissionsApi.preview(record.id)
+  } catch {
+    // 404（用户刚被删）/ 403 已由响应拦截器提示；抽屉保持空态
+  } finally {
+    permLoading.value = false
+  }
+}
+
+/** 吊销该用户全部令牌（§23.3）：幂等，成功后他需要重新登录。 */
+async function onRevoke(record: User) {
+  await usersApi.revokeTokens(record.id)
+  message.success(t('users.revoked', { name: record.username }))
+}
+
 async function onDelete(record: User) {
   await usersApi.remove(record.id)
   message.success(t('users.deleted'))
@@ -242,5 +316,14 @@ onMounted(() => {
 .is-disabled {
   color: var(--app-text-tertiary);
   cursor: not-allowed;
+}
+
+.section {
+  margin-top: 16px;
+}
+
+.section-title {
+  margin-bottom: 8px;
+  font-weight: 500;
 }
 </style>
