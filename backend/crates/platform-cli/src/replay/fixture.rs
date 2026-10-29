@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::replay::ReplayError;
@@ -70,7 +70,7 @@ impl DatasetsFile {
 }
 
 /// One fixture file: a set of read-only cases against one dataset.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Fixture {
     pub version: u32,
     pub dataset: String,
@@ -80,7 +80,7 @@ pub struct Fixture {
 }
 
 /// A single replay case.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Case {
     pub id: String,
     /// Qualified name: `<datasource>_<tool>`.
@@ -93,7 +93,7 @@ pub struct Case {
 
 /// What the recorded call looked like (§28.4). Missing fields are simply not
 /// compared, which is what `audit-only` fixtures rely on.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 pub struct Expectations {
     pub mode: Mode,
     pub status: String,
@@ -110,7 +110,7 @@ pub struct Expectations {
 }
 
 /// How much of the expectation set is trustworthy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Captured with a real replay: every dimension is compared.

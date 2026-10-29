@@ -436,9 +436,16 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
-        // §28: needs no metadata-database connection of its own — both
-        // subcommands work against the filesystem and the HTTP API.
-        Command::Replay { cmd } => replay::dispatch(cmd).await,
+        // §28: `seed` / `run` need no metadata database; `capture` reads audit
+        // rows, so only it opens a connection.
+        Command::Replay { cmd } => match cmd {
+            replay::ReplayCmd::Capture(args) => {
+                let url = require_db_url(cli.database_url)?;
+                let storage = connect(&url).await?;
+                replay::capture::capture(&storage, args).await
+            }
+            other => replay::dispatch(other).await,
+        },
     }
 }
 
