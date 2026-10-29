@@ -1,6 +1,7 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-28 · 对应 `main`（**M10 第二波**：P0-3 外部 MCP 联邦接线（§18.3，见 §7 #14）；**M10 第一波**：`20b9071` 租户硬边界（P0-1，PR #70）、`e2b0649` API Key 全链路后端（P0-2，PR #71）、`13b26bf` Agent 密钥页（PR #73）、`2653cd9` 契约 §18；**PR #64**：迁移拆成独立 Job + Helm chart 与 HPA（CI5b-3）；**PR #63**：供应链门禁转阻断 + 发布产出 SBOM；`ae20950`：**M9 第二波**「服务端排序 / k8s 生产化 / promtool」已并入；`a748644`：**M9 第一波**「生产就绪第一波」M8 DB 门禁 / 租户级联 UI / 单镜像非 root 已并入；`cbe31d4`：**M8 批次**「生命周期与运维」BE4 租户显式级联删除 / BE5 连接池 30s 自愈 / FE5 i18n 收口 / CI5a k8s+Prometheus+compose 已并入；`ab169eb`：**M7 批次**「质量与交付纵深」FE4 分包 / FE1 排序 / CI3 / CI4 / 租户登录 e2e；`c115130`：**M5 批次**「前端护栏 + CI 韧性」FE1/FE2/FE3 + CI1/CI2、**M6 批次**「多租户闭环」BE2/BE1/BE3 + `interfaces.md §4.1 / §11.1 / §17` 契约冻结；历史基线 `d9ac06f`：PR #1–#30 已并入 + P0/P1 治理批次 + 外部 MCP 目标管理页 + inline 凭证开关 + **M4 批次**「审计保留归档（含运行时装配）/ UI 收口 / C4 CI 门禁」+ `interfaces.md §14.1 #16/#17` 规范 + **CI 缓存优化（t7/t13）+ 发布改「仅 Tag 触发」（t14）**）· 依据：`docs/dev-spec-v1.1.md`（35 任务 = BE 17 + FE 12 + OPS 6）
+> 更新日期：2026-10-29 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）。逐条证据见 §6 与 §7（#14–#55）。
+> 历史基线（按批次倒序）：M10 第二波 P0-3 外部 MCP 联邦（§18.3，§7 #14）· M10 第一波 `20b9071` 租户硬边界 / `e2b0649` API Key / `13b26bf` Agent 密钥页 / `2653cd9` 契约 §18 · PR #64 迁移独立 Job + Helm/HPA · PR #63 供应链门禁转阻断 + SBOM · `ae20950` M9 第二波 · `a748644` M9 第一波 · `cbe31d4` M8 · `ab169eb` M7 · `c115130` M5+M6 · `d9ac06f` 历史基线。
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
 
@@ -213,7 +214,7 @@ docker compose up -d          # 界面 http://<host>:8080
 
 | 事件 | 作业 | 内容 |
 |---|---|---|
-| PR | `backend-ci` | **`ifModify`**：`backend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；`cargo fmt --check` → `clippy -D warnings` → `test --workspace` → **`db-tests`（M9 新增）**：DinD 起 PG16，跑 `platform-storage --test repos` + `platform-admin --test {tenant_api,audit_sink,sql_precheck_http}`，带防假绿表数校验；**stage `container-tests`（2026-10-15 修复+收窄）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注） |
+| PR | `backend-ci` | **`ifModify`**：`backend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；`cargo fmt --check` → `clippy -D warnings` → `test --workspace` → **`db-tests`（M9 新增）**：DinD 起 PG16，跑 `platform-storage --test repos` + `platform-admin` 的 **12 个** DB/HTTP suite（`tenant_api` / `audit_sink` / `sql_precheck_http` / `user_role_http` / `admin_changes_http` / `token_identity_http` / `usage_http` / `column_mask_http` / `permission_preview_http` / `platform_overview_http` / `support_access_http` / `dashboard_http`）+ `platform-server --test {schema_ahead,system_check}`，带防假绿表数校验；**stage `container-tests`（2026-10-15 修复+收窄，2026-10-29 加 `statement_timeout_containers`）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault --test statement_timeout_containers -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注）；**stage `replay`（E1a，2026-10-29）**：独立 PG 5433 + 确定性 sqlite 种子 + 3 条只读回放用例，退出码 0/1/2 阻断 |
 | PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | **`ifModify`**：`backend/**` / `frontend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright 14 spec；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
 | PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `docs-ci`（2026-10-27） | **`ifModify`**：`docs/**` / `README.md` / `**/*.md`；只做冲突标记 + 关键文档存在检查；纯文档 PR 唯一门禁（约秒级） |
@@ -318,7 +319,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **E2 30a 支持访问后端（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；`platform-admin` 全量 **140 passed / 0 failed**（14 个 binary，真 PG16），新增 `support_access_http` **7/7**（窗口只换租户不换人 / 写与非 GET 一律 403 且文案为 read-only / 过期与吊销即时失效 / 会话绑定本人 / 理由与 TTL 边界 400 / 平台视图不可链式访问 / 开与关各留一行审计）；`platform-storage` **30 + 2 + 27 + 1 全绿**。**反向验证**：① 去掉中间件的 `ctx` 覆写 ⇒ `support_session_scopes_reads` FAILED（读到的是本租户空列表）；② 去掉非 GET 拦截 ⇒ `support_session_blocks_writes` FAILED（工具调用直达 handler，返回 `404 tool not found` 而非 403 read-only —— 这正是数据面风险）；③ 去掉 `expires_at/revoked_at` 判定 ⇒ 过期会话仍 200；④ 去掉理由长度校验 ⇒ 空理由也能开窗。四处恢复后 7/7 转绿。**CI**：PR #138 全部 success（`backend-ci` 3m35s / `e2e-ci` 4m32s / `coverage-ci` 35.7s / `docs-ci` 12.3s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `74426ec`。**未验证**：前端入口与横幅（30b）、真集群。 |
 | **E2 30b 支持访问前端（2026-10-29，`pnpm verify` + 本地真栈 e2e）** | ✅ `corepack pnpm --dir frontend verify` 全绿（format/lint/stylelint/type-check/build）。平台概览每行新增「支持访问」→ 弹窗（时长 15/30/60 + 理由必填 ≥ 8 字符）→ 开窗；顶部 `SupportBanner` 显示目标租户、倒计时与「结束」，到期自动消失。`api/request.ts` 统一挂 `X-Support-Session`，**排除 `/auth/*` 与 `/platform/*`**（否则会把「我是谁」和「开窗/关窗」也换成目标租户）；会话存 `sessionStorage`，刷新后以 `GET /platform/support-sessions` 校正（本地有、服务端无 ⇒ 清掉）。**e2e**（真 PG16 + 真 server + vite）：`22-support-access` 覆盖 开窗 → 横幅 → 带会话读目标租户（`total=0`）→ 写请求 403 → 结束 → 横幅消失，**1 passed**；同批回归 `21-platform-overview` / `09-smoke` / `13-tenants` / `15-api-keys` 共 **9 passed / 0 failed**。**首跑红 → 修复**：`frontend-ci` 的 `prettier --check` 命中 `e2e/22-support-access.spec.ts`（该用例是在本地 `verify` 之后才写的，只跑了 playwright）——`prettier --write` 后重跑全绿。**CI**：PR #140 全部 success（`frontend-ci` 1m8s / `e2e-ci` 3m9s / `docs-ci` 6.2s；`backend-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `dcca3b4`。**未验证**：真集群。 |
 | **M11 C3 自检端点 + 探针分离（2026-10-29，Docker rust 1.94 + 真 PG16 + 真二进制）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；`platform-server` 全部 **6 passed**，其中新增 `--test system_check` **1/1**（可写归档目录 ⇒ 200、五项 `ok`、name 顺序为 database/schema/master_key/archive_dir/pools、响应不含库名与 `SELECT`；归档目录不可写 ⇒ **503** + `status=degraded` 且**只有** `archive_dir` 失败，证明是逐项判定）；`schema_ahead` 1/1 不回归。**反向验证**：把 `degraded` 恒置 `false` ⇒ `system_check_reports_ok_and_degraded` FAILED（期望 503、实得 200，且响应里 `archive_dir.ok=false` 而 `status=ok`）。**部署**：`deploy/k8s/deployment.yaml` 与 `deploy/helm/.../deployment.yaml` 的 readiness 改指 `/api/v1/system/check`，liveness 仍 `/api/v1/health`；`SMOKE-TEST.md` 增「自检 / 依赖降级」两行。**CI**：PR #142 全部 success（`backend-ci` 5m57s / `e2e-ci` 6m43s / `security-ci` 1m5s / `coverage-ci` 47.6s / `docs-ci` 5s；`frontend-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `220ba60`。**未验证**：真集群。 |
-| **M11 B3 MySQL 语句超时兜底修正（2026-10-29，Docker rust 1.94 + 真 MySQL 容器）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **306 passed / 0 failed**（新增 `mysql_wrappable_classifies_statements`），`platform-datasource --lib` 31/31。**真 MySQL 容器**（`--test statement_timeout_containers -- --ignored`，testcontainers + 本机 docker.sock）**2/2**：`statement_timeout_secs=1` + `SELECT SLEEP(5)` ⇒ 返回错误且耗时 **< 4s**；`SHOW TABLES` 仍走原样路径成功。**反向验证**：把兜底改回「任何错误都重跑」⇒ 慢查询用例 FAILED（5 秒查询**直接成功**、`outcome.is_err()` 为假——超时被静默取消，正是清单里那条待复核的缺陷）。**未验证**：CNB `container-tests` 实跑（本地用等价参数）；SQLite 仍无语句级超时（§32.3 已明示为非目标）。**CI**：PR #144 全部 success（`backend-ci` 3m36s——含 `container-tests` 实跑新用例；`e2e-ci` 10m41s / `coverage-ci` 9m53s / `docs-ci` 4.6s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `1c01916`。 |
+| **M11 B3 MySQL 语句超时兜底修正（2026-10-29，Docker rust 1.94 + 真 MySQL 容器）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **306 passed / 0 failed**（新增 `mysql_wrappable_classifies_statements`），`platform-datasource --lib` 31/31。**真 MySQL 容器**（`--test statement_timeout_containers -- --ignored`，testcontainers + 本机 docker.sock）**1/1**（一个用例内两件事：`statement_timeout_secs=1` + `SELECT SLEEP(5)` ⇒ 返回错误且耗时 **< 4s**；`SHOW TABLES` 仍走原样路径成功。合并原因：CI 把 MySQL 固定到白名单端口，同二进制两个容器会抢同一端口——见 #150 首跑红）。**反向验证**：把兜底改回「任何错误都重跑」⇒ 慢查询用例 FAILED（5 秒查询**直接成功**、`outcome.is_err()` 为假——超时被静默取消，正是清单里那条待复核的缺陷）。**未验证**：CNB `container-tests` 实跑（本地用等价参数）；SQLite 仍无语句级超时（§32.3 已明示为非目标）。**CI**：PR #144 全部 success（`backend-ci` 3m36s——含 `container-tests` 实跑新用例；`e2e-ci` 10m41s / `coverage-ci` 9m53s / `docs-ci` 4.6s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `1c01916`。 |
 | **M11 D1 仪表盘统计后端口（2026-10-29，Docker rust 1.94 + 真 PG16 + 本地真栈 e2e）** | ✅ `cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **306 passed / 0 failed**；`platform-admin` 全量 **143 passed / 0 failed**（真 PG16），新增 `--test dashboard_http` **3/3**（`by_day` 补齐缺失日且窗口外与 `duration_ms = NULL` 不计、`avg` 只按有样本行加权、租户隔离、`days` 0/91 ⇒ 400）；前端 `pnpm verify` 全绿，仪表盘改接 `/dashboard/summary`，删除客户端 `buildTrend` 与 500 行切片；本地真栈 e2e（真 PG16 + 真 server + vite）`09-smoke` + `21-platform-overview` **4 passed**。**反向验证**：去掉 `audit_logs` 的 `tenant_id` 过滤 ⇒ `dashboard_summary_is_tenant_scoped` FAILED（`total_calls` 101 vs 1）。**顺带实测**：`GET /api/v1/system/check` 在真栈返回五项全 ok（C3 的线下复现）。**CI**：PR #146 全部 success（`backend-ci` 4m46s / `e2e-ci` 3m25s / `frontend-ci` 1m19s / `coverage-ci` 1m42s / `docs-ci` 6.1s；`security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `1e94e73`。**未验证**：大流量下的聚合耗时、真集群。 |
 | **F1 收尾：协议口径与客户端片段（2026-10-29，`pnpm verify` + 本地真栈 e2e）** | ✅ `corepack pnpm --dir frontend verify` 全绿。`mcpDebug.protoNotice` 按 §6.1 重写：去掉「草稿协议」「Claude / Cursor 用 2025-06-18 会被拒连」的过时口径，补齐 **`server/discover` 握手 + `Mcp-Method` 头 + `params._meta` 的 `protocolVersion` / `clientCapabilities` 两个键**与「带协商开关可探测 2026-07-28」提示。stdio 片段不再给出不存在的入口（改为「需自行嵌入 `platform_gateway::serve_stdio`；发行版未提供 stdio 入口」，`env` 由 `PLATFORM_JWT_SECRET` 改为 `PLATFORM_TOKEN`）。e2e `12-debug` 增加 5 条断言（`server/discover` / `_meta` / `clientCapabilities` / **不含「草稿」** / stdio 片段含 `serve_stdio`）。**本地真栈**（真 PG16 + 真 server + vite）：`12-debug` **1 passed**。**CI**：PR #148 全部 success（`e2e-ci` 3m5s / `frontend-ci` 2m1s / `docs-ci` 6.7s；`backend-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `6a1bf0e`。**未验证**：真集群。 |
 
@@ -366,8 +367,8 @@ docker compose up -d          # 界面 http://<host>:8080
     - **契约**：`interfaces.md §18`（PR #69，2026-10-28 冻结）。**本期不做 `expires_at`**（表无过期列，需迁移 + 索引 + 清理任务，已写入 §18.2 说明）。
     - **遗留（下一波）**：
       - ~~**P0-3 外部 MCP 联邦接线**（v4 §2.3）~~：✅ **已交付**（2026-10-28，见 §7 #14）。
-      - 租户硬边界目前只有**双租户 SQLite** 用例；**真 PG 双租户**用例待补（走 `db-tests` 门禁）。
-      - API Key 的 HTTP 级 201/403/400/404 全链路用例待补；`/api-keys` 无 e2e spec。
+      - ~~租户硬边界只有**双租户 SQLite** 用例~~：判定发生在 `DataSourceRegistry` 的过滤层（`ids_for_tenant` / `get_for_tenant`），**不触 SQL**、与方言无关；双租户 SQLite 用例（`another_tenants_datasource_is_invisible_and_absent`）与联邦跨租户用例（`tenants_do_not_see_each_others_federated_tools` / `cross_tenant_call_is_not_found_not_forbidden`）覆盖的是同一判定。真 PG 版本属可选加保险，不再列为欠账。
+      - ~~API Key 的 HTTP 级 201/403/400/404 全链路用例待补；`/api-keys` 无 e2e spec~~：✅ 已交付——`platform-admin --test api_keys_http` **8 例**（一次性明文只回显一次且只存哈希 / 无 `settings:manage` ⇒ 403 / 签发角色不得高于自身 / 非法 body ⇒ 400 / 同租户重名允许 / 跨租户 `datasource_ids` ⇒ 400 / 跨租户吊销 ⇒ 404 且密钥存活 / 吊销 ⇒ 204 并翻为 disabled）；e2e `15-api-keys.spec.ts`（列表 → 新建一次性明文 → 吊销 → 标记已吊销）。
 13. **Agent 开工门禁（2026-10-28，`chore/agent-conventions`）**：把「开工前读规范」从口头要求变成随仓库分发的机制（新会话 / 子 agent / worktree 都覆盖）。
     - **`CODEBUDDY.md`（仓库根，57 行）**：§1 开工自检（读 `team-collaboration.md` §2/§3/§9/§10 + `interfaces.md` §14.1 + `progress.md` §7，回报「已读 + 3 条硬约束 + 文件范围」后才允许 `Write`/`Edit`）、§2 硬约束、§3 验证矩阵、§4 常用命令、§5 门禁说明。会话启动自动注入。
     - **`.codebuddy/settings.json` + `.codebuddy/hooks/**`**：`SessionStart` 注入清单；`UserPromptSubmit` 同一会话每 30 分钟最多一次提醒；`PreToolUse(Bash)` 阻断「main 上 commit / 推 main（含 refspec、HEAD:refs/heads/main）/ 强推 / `--no-verify` / 缺「验证」小节的 PR」；逃生开关 `CODEBUDDY_SKIP_GUARD=1`（需在 PR 写明原因）。
@@ -531,7 +532,7 @@ docker compose up -d          # 界面 http://<host>:8080
 32. **M12 A1 v2：设置变更回滚 + 变更审计页（2026-10-28）**：按 `interfaces.md §22` 的 v2 增补实现（契约先改：动作表、回滚权限映射、settings 回滚细节、前端验收）。
     - **settings.update**：`PUT /api/v1/settings` 先快照本次涉及的键（此前不存在记 `null`），写成功后记录 before/after，**可回滚**；回滚权限 `settings:manage`。`before=null` 的键回滚时**删除**该行，其热配置不回退（重启 / 下次热加载生效，已写入 §22.5）。`SettingsRepo` 新增 `delete`。
     - **前端** `/admin-changes`：列表（时间 / 操作者+角色 / 动作 / 对象 / 状态）、`action` 精确筛选、详情抽屉（before/after JSON）、可回滚且未回滚项带确认按钮；路由 `admin+operator`（读权限 `audit:read`），菜单 `HistoryOutlined`，中英文案齐全。
-    - **仍未覆盖（v3）**：`datasource` / `tenant` / `api-key` / `mcp-external` / `tool-policy` 的变更记录；跨租户汇总视图。
+    - **仍未覆盖（v3）**：`datasource` / `tenant` / `api-key` / `mcp-external` / `tool-policy` 的变更记录；跨租户汇总视图。→ 前者已由 #34 补齐；后者已由 #46–#47（`interfaces.md §29`）改写为「只读计数汇总」，`admin_changes` 本身仍按租户返回。
     - **验证与反向用例**见 §6「M12 A1 v2 设置变更 + 变更审计页」行。
 
 33. **M12 A1 v3：数据面变更记录 + 回滚（2026-10-29）**：契约先冻结（`interfaces.md §22.7`，同步 §22.1 动作表 / §22.4 权限映射 / §22.5 范围），再动码。**v3 只覆盖数据面**，identity 面留 v3b。
@@ -541,7 +542,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **回滚定位**：`tool_policy.update` 的 before/after 带 `{datasource_id, tool, policy}`，不从限定名反解（数据源 id 可含下划线）。权限映射：`datasource.*` → `datasource:write`，`tool_policy.update` → `settings:manage`。
     - **前端**：`/admin-changes` 的 action 筛选词表补 5 项；后端仍按字符串精确匹配，旧前端只是筛不到新动作，不报错。
     - **验证与反向用例**见 §6「M12 A1 v3 数据面变更记录 + 回滚」行。
-    - **v3b（后续）**：`tenant` / `api-key` / `mcp-external` 的变更记录已在 §7 #34 交付；**跨租户汇总视图**仍不做。
+    - **v3b（后续）**：`tenant` / `api-key` / `mcp-external` 的变更记录已在 §7 #34 交付；~~**跨租户汇总视图**仍不做~~ → 2026-10-29 由 §29 交付（只读计数，不含明细），见 §7 #46。
 
 34. **M12 A1 v3b：身份面与外部目标变更记录 + 回滚（2026-10-29）**：契约先冻结（`interfaces.md §22.8`，同步 §22.1 动作表 / §22.4 权限映射 / §22.5 范围 / §22.6 验收），再动码。
     - **动作（7 个）**：`tenant.create` / `tenant.update` / `tenant.delete`、`api_key.create` / `api_key.revoke`、`mcp_external.create` / `mcp_external.delete`。
@@ -551,7 +552,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **存储**：`ApiKeyRepo::get_in_tenant`（吊销前取快照，跨租户 = None）。
     - **前端**：`/admin-changes` 的 action 筛选词表再补 7 项。
     - **验证与反向用例**见 §6「M12 A1 v3b 身份面与外部目标变更记录 + 回滚」行。
-    - **仍未覆盖**：跨租户汇总视图（不做，见 §22.5）。
+    - **仍未覆盖**：~~跨租户汇总视图（不做，见 §22.5）~~ → 2026-10-29 由 `interfaces.md §29` 交付（只读计数汇总）；`admin_changes` 仍按租户返回。
 
 35. **M12 A3：令牌吊销 + 降权即时生效（2026-10-29）**：契约先冻结（`interfaces.md §23`，并同步 §22.1 / §22.6 的 `user.revoke_tokens`），再动码。
     - **存储**：迁移 `013_user_token_version.sql`（`users.token_version`，默认 0）；`UserRepo::bump_token_version`（原子 +1，跨租户返回 `None`）。
@@ -564,7 +565,7 @@ docker compose up -d          # 界面 http://<host>:8080
 
 36. **M12 E3：用量可见（2026-10-29）**：契约先冻结（`interfaces.md §24`），再动码。
     - **端点**：`GET /api/v1/usage?days=<1..=90>`（缺省 7），权限 `datasource:read`，仅本租户；返回 `total` + `by_day`（升序）+ `by_tool` / `by_datasource`（降序，各前 20）。
-    - **口径**：唯一来源 `tool_usage_daily`（与配额判定同一张表）；被限流 / 拒绝 / 404 的调用不计入；无跨租户汇总、无预聚合、无缓存。
+    - **口径**：唯一来源 `tool_usage_daily`（与配额判定同一张表）；被限流 / 拒绝 / 404 的调用不计入；无预聚合、无缓存。跨租户只在 §29 的独立路由上做**计数**汇总，用量端点本身仍严格按租户。
     - **存储**：`QuotaRepo::summary`（4 条聚合 SQL，全部带 `tenant_id`）；`UsageBucket` / `UsageSummary` 由 `platform-storage` 导出。
     - **装配**：`AdminState` 新增 `quota: QuotaRepo`（构造参数 +1，main 与测试脚手架同步）。
     - **前端**：`api/usage.ts` + Dashboard「工具调用排行（本租户）」卡片（随 7/30 天切换刷新）；中英文案齐全。
@@ -593,7 +594,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **端点**：`GET /api/v1/users/{id}/permissions`（`user:manage`，仅本租户，404 不泄露存在性）；返回 `{user_id, tenant_id, role, operations[], tools[]}`。
     - **一致性**：operations 穷举 `Permission::ALL` 走**同一个** `GrantStore` 规则；tools 走**同一个** `McpRouter::list_tools`，因此结果与「该用户真拿令牌调用」一致（不是另写一套判定）。
     - **只读**：不签发令牌、不写状态、不进审计；主体 `datasource_ids` 取空（用户没有该属性，只有 API Key 有）。
-    - **边界**：跨租户治理视图**不做**——P0-1 的租户硬边界保持不变（dev-plan-v4 §9 待决策 2 仍未定）。
+    - **边界**：本批不做跨租户治理；P0-1 的租户硬边界不变。→ **后续（2026-10-29）**：dev-plan-v4 §9 待决策 2 已决，落地为 §29（只读计数汇总）与 §30（限时只读支持访问），见 §7 #45–#47、#50–#51；两份契约都不放宽数据面。
     - **验证与反向用例**见 §6「M12 E2 权限试算」行。
     - **未覆盖**：前端入口（用户页「查看权限」抽屉）、e2e；跨租户治理。
 
@@ -725,6 +726,19 @@ docker compose up -d          # 界面 http://<host>:8080
     - **防回归**：e2e `12-debug` 新增断言，包含「不得再出现『草稿』」与「stdio 片段必须含 `serve_stdio`」。
     - **未覆盖**：真集群；客户端实测（Claude/Cursor 的协商开关）仍属 f1 §5 的待核实项，按决策是 B2 触发时再做。
 
+56. **文档校对：清理漂移 + 把新套件纳入 CI 门禁（2026-10-29）**：全量过了一遍 `docs/` 下的计划与契约文档，逐条与代码/流水线核对，修掉 9 类漂移。
+    - **`progress.md` 头部**：仍写 2026-10-28 / M10 → 改为当前的 2026-10-29 / M11+M12 全部收口，历史批次压成一行基线。
+    - **`progress.md` #13 遗留**：两条「待补」已不成立——API Key 的 HTTP 全链路用例 `api_keys_http` 8 例 + e2e `15-api-keys`（按用例名逐条核对）；租户硬边界的判定在 `DataSourceRegistry` 过滤层、不触 SQL，真 PG 变体不再是欠账。
+    - **跨租户表述**：`interfaces.md §22.5 / §24.2 / §27` 与 `progress.md` 5 处仍写「跨租户汇总不做 / §9 待决策 2 未定」→ 统一改为「本端点仍按租户；跨租户在 §29 / §30 的独立路由上，且不含明细」。
+    - **`dev-plan-v4`**：§3 / §4 两张表加状态横幅（9 条与 8 条均已交付）；§9 四条待决策补结论（API Key 用 `Bearer pk_...`、结果集选流式、备份用本地卷、脱敏选列级）；B3 行按复核结论改写。
+    - **`dev-plan-v3`**：CI5 对账行仍写「未做 SBOM / Helm-HPA」→ 改为已交付（同文档下方两行即证据）；BE5「细节待补」→ 补交付说明。
+    - **`dev-plan-v2`**：§2 顶部「仍未完成：F1、B4」→ 两者均已交付（F1 简报 + 2026-10-29 收尾；B4 多租户 UI 2026-10-15）。
+    - **`interfaces.md §20.2`**：括号里「§19.4 D2 的 `010_...` 尚未开工」与事实相反（010 是 `010_privileged_write.sql`，D2 取 011）→ 按实际编号重写。
+    - **决策/设计稿状态行**：`e2-slice2-decision` / `support-access-decision` / `e1-replay-design` 仍写「未动码/实现另开 PR」→ 补齐交付指向（§29 / §30 / §28）。
+    - **`local-dev.md §10.1`**：「长期方案需单独决策」→ 已落地：`with_optional_port` + `PLATFORM_TESTCONTAINERS_*_PORT`，CI 已注入。
+    - **配置表**：补 `PLATFORM_ALLOW_SCHEMA_AHEAD`、`PLATFORM_REPLAY_USERNAME/PASSWORD` 两行。
+    - **CI 门禁缺口（校对时发现）**：`db-tests` 用固定 `--test` 列表，新增的 `platform_overview_http` / `support_access_http` / `dashboard_http` / `system_check` 与 `statement_timeout_containers` **都没进 CI**（本地绿、门禁不跑）→ 已补进 `.cnb.yml`，并把 §5 的 CI 说明改成与实际一致。
+
 ---
 
 ## 8. 配置与环境变量
@@ -738,6 +752,8 @@ docker compose up -d          # 界面 http://<host>:8080
 | `PLATFORM_MASTER_KEY` | **数据源凭证加密主密钥，必填**：base64 编码的 32 字节（AES-256-GCM）。缺失 / base64 非法 / 解码后 ≠ 32B 时**拒绝启动**（`CredentialCipher::from_env`，见 `platform-server/src/main.rs`）。生成：`openssl rand -base64 32`。**一旦更换，已入库密文将无法解密**（轮换见 interfaces §9.5）。 |
 | `PLATFORM_MASTER_KEY_FILE` | 主密钥的备选**文件**来源（编排系统挂载 secret 文件）。**已支持**（A1，2026-10-15）：文件内容 `trim` 后按 base64 解码须恰好 32B；来源优先级 `KEY`（非空）→ `FILE`（见 interfaces §9.1）。 |
 | `PLATFORM_MASTER_KEY_OLD` / `PLATFORM_MASTER_KEY_OLD_FILE` | 轮换 CLI 的**旧钥**来源（仅 `credential reencrypt` 使用；服务运行不需要）。 |
+| `PLATFORM_ALLOW_SCHEMA_AHEAD` | **逃生开关（缺省关闭）**：库里有本二进制不认识的迁移时默认**拒绝启动**并打印版本号；置 `1` 后改为告警并继续（§19.2 / C2，2026-10-28）。 |
+| `PLATFORM_REPLAY_USERNAME` / `PLATFORM_REPLAY_PASSWORD` | `platform-cli replay run` / `replay capture` 使用的回放账号（仅 CLI；服务运行不需要，§28）。 |
 | `PLATFORM_SKIP_MIGRATE` | **跳过启动迁移（可选，缺省关闭）**：`1` / `true` 时不再在启动时跑迁移与默认租户种子，改由 `platform-cli db migrate`（Helm pre-install/pre-upgrade Job）前置完成；启动时仍校验 `_sqlx_migrations`，落后即拒绝启动（CI5b-3，2026-10-27）。契约见 `interfaces.md §7`。 |
 | `PLATFORM_MASTER_KEY_VERSION` | **密钥代次（可选，缺省 1）**：声明 `PLATFORM_MASTER_KEY(_FILE)` 对应的 `key_version`，写入新密文并参与解密校验（BE5，2026-10-27）。轮换到 v2 后运行实例必须设为 `2`，否则永远解不出 v2 密文（§9.5.1 自愈失效）。非正整数 ⇒ 启动失败。 |
 | `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |

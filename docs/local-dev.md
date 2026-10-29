@@ -169,4 +169,4 @@ docker stop dataai-pg                     # 停 PostgreSQL（保留容器与数�
 
 **本地绕过（仅验证，勿提交）**：给套件的 `Postgres/Mysql/HashicorpVault::default()` 加 `.with_mapped_port(<白名单端口>, <容器端口>.tcp())`，并 `--test-threads=1` 串行运行（testcontainers 0.27.3 支持 `with_mapped_port`）；跑完 `git restore` 还原测试文件。
 
-**长期方案**：做成 env-gated（如 `TC_HOST_PORT` 未设→随机端口、设了→映射），需单独决策。
+**已落地的方案（2026-10-28 起）**：`backend/crates/platform-datasource/tests/support/mod.rs` 提供 `with_optional_port(image, port, ENV)` —— `PLATFORM_TESTCONTAINERS_<X>_PORT` 有值就映射到该白名单端口，没值仍用随机端口。CI 的 `container-tests` 已注入 `PLATFORM_TESTCONTAINERS_HOST=127.0.0.1` 与 `PLATFORM_TESTCONTAINERS_{PG,MYSQL,VAULT}_PORT=5432/8080/3001`；本地照设这两个变量即可，**不需要再改测试文件**。
