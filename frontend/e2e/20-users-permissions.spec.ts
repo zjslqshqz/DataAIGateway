@@ -16,8 +16,9 @@ async function createViewer(page: Page, username: string) {
   await page.getByTestId('user-create').click()
   await page.getByTestId('user-username').fill(username)
   await page.getByTestId('user-password').fill('e2e-pass-123')
-  // 新建表单默认 role=viewer，无需改下拉（避免依赖选项文案）
-  await page.getByRole('button', { name: '保存' }).click()
+  // 新建表单默认 role=viewer，无需改下拉（避免依赖选项文案）。
+  // antd 会在两个汉字间插空格（"保 存"），故用 \s* 匹配（同 18-privileged-write）。
+  await page.getByRole('button', { name: /保\s*存/ }).click()
   await expect(page.getByRole('cell', { name: username, exact: true })).toBeVisible({
     timeout: 15_000,
   })
@@ -55,7 +56,7 @@ test('权限试算展示生效操作；吊销会话后该用户令牌立即失�
     expect(userToken, '自建用户必须能登录').toBeTruthy()
 
     await row.getByTestId('user-revoke').click()
-    await page.getByRole('button', { name: '确定' }).click()
+    await page.getByRole('button', { name: /确\s*定/ }).click()
     await expect(page.getByText('已吊销', { exact: false })).toBeVisible()
 
     const info = await request.get('/api/v1/auth/userinfo', {
