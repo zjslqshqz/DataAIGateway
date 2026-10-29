@@ -1871,3 +1871,118 @@ platform-cli db restore --from <FILE> --force           # 缺 --force 拒绝执�
 - `permission_preview_honours_role_grants`（真 PG）：给 viewer 显式 allow `settings:manage` ⇒ 出现；清空授权 ⇒ 消失。
 - `permission_preview_is_tenant_scoped`（真 PG）：他租户用户 ⇒ 404。
 - 反向：把试算主体换成**调用者**上下文 ⇒ 第一条用例变红（admin 的权限被算到 viewer 头上）；去掉租户判定 ⇒ 第三条变红。
+
+## 28. E1a 审计回放（2026-10-29 冻结）
+
+> 依据 `docs/dev-plan-v4.md` §4 E1 与已定稿的 `docs/e1-replay-design.md §8`。本批只落 **E1a**：确定性种子 + `replay run` + 3 条只读用例 + CI 门禁。`replay capture`（审计筛选）留 E1b。
+
+### 28.1 CLI
+
+```bash
+platform-cli replay seed  --out <DIR>
+platform-cli replay run   --file <FIXTURE> [--datasets <PATH>] [--base-url <URL>] [--json]
+```
+
+- `seed`：在 `<DIR>/demo.sqlite` 建确定性种子库（固定表 + 固定行，无时间戳 / 随机值）；文件已存在则先删除重建。dataset 标识固定为 `sqlite-seed-v1`（写在代码里）。
+- `run`：`--base-url` 缺省 `http://127.0.0.1:3000`；`--datasets` 缺省取 fixture **同目录**的 `datasets.json`。
+- 凭证只从环境变量读：`PLATFORM_REPLAY_USERNAME` / `PLATFORM_REPLAY_PASSWORD`，**不进 argv、不落盘、不打印**；登录令牌只在内存中使用。
+
+### 28.2 `datasets.json`
+
+```json
+{
+  "datasets": [
+    {
+      "id": "sqlite-seed-v1",
+      "generator": "sqlite",
+      "datasources": ["demo_sqlite"],
+      "roles": ["admin", "viewer"]
+    }
+  ]
+}
+```
+
+- 这是唯一的**别名白名单**：fixture 的 `datasource` 必须是某条目 `datasources` 里的值，否则 `run` 拒绝执行（退出码 2）。
+- `generator` 目前只接受 `sqlite`（对应 `replay seed`）；其他值报「数据集生成器不支持」。
+- `roles` 是允许的回放角色白名单；fixture 的 `role` 不在其中即拒绝。
+
+### 28.3 fixture
+
+```json
+{
+  "version": 1,
+  "dataset": "sqlite-seed-v1",
+  "tenant": "default",
+  "role": "admin",
+  "cases": [
+    {
+      "id": "customers-by-id",
+      "tool": "demo_sqlite_execute_query",
+      "datasource": "demo_sqlite",
+      "params": { "sql": "SELECT id, email FROM customers ORDER BY id", "limit": 10 },
+      "expectations": {
+        "mode": "captured",
+        "status": "ok",
+        "error_code": null,
+        "columns": ["id", "email"],
+        "row_count": 3,
+        "first_row_hash": "sha256:....",
+        "stable_order": true
+      }
+    }
+  ]
+}
+```
+
+- `version` 目前只接受 `1`。
+- `mode`：`captured`（全部维度比对）或 `audit-only`（只比 `status` / `error_code` / `row_count`，`columns` 与 `first_row_hash` 可缺省）。
+- `stable_order`：`true` 时按原始首行算哈希；`false` 时先把整批行按 JSON 文本排序再取首行，消除行序噪声。
+- **只接受表格型结果**（`data = {columns: [str], rows: [[...]]}`）：E1a 可回放的工具只有 `execute_query` 与 `sample_data`。`list_tables` / `describe_table` / `search_schema` / `list_schemas` 返回数组或对象（无 `rows`），一律按用法错误拒绝（退出码 2），留 E1b 引入 `payload_shape` 后再扩展。
+
+### 28.4 判定与退出码
+
+| 维度 | 参与比对 | 说明 |
+|---|---|---|
+| `status` | ✅ | `ok` / `denied`（403）/ `error`（其他非 0 code） |
+| `error_code` | ✅ | 信封里的 `code`（成功为 `0`） |
+| `columns` | ✅ | 小写归一后**按集合**比较（列序变化不算回归） |
+| `row_count` | ✅ | `rows` 数组长度精确相等 |
+| `first_row_hash` | ✅ | 首行 JSON 的 sha256 |
+| `duration_ms` / `message` 文本 | ❌ | 只进报告，不参与判定 |
+
+```
+退出码 0  = 全部 PASS
+退出码 1  = 至少一条 FAIL
+退出码 2  = 环境 / 用法错误：dataset 未知或生成器不支持、datasource 别名未登记、
+            role 不在白名单、登录失败、登录返回的 role/tenant 与 fixture 不一致、
+            fixture 含写工具（SKIP(unsafe)）、fixture/JSON 解析失败
+```
+
+**没有静默跳过这条路**：任一 `SKIP` 都按退出码 2 处理（fixture 里出现写工具本身就是 fixture 的错）。
+
+### 28.5 边界
+
+- 只回放只读且返回表格结果的工具（`execute_query` / `sample_data`）；`execute_statement` 直接 `SKIP(unsafe)` 并退出 2，目录类工具按用法错误拒绝。
+- 只接受 `datasets.json` 里登记的别名 ⇒ 生产数据源进不了 fixture（设计稿 §8 决策 2）。
+- 走 HTTP 走真实链路（登录 → 治理 → 工具 → 掩码 → 结果），不直连数据库。
+- 串行执行（`--parallel` 不提供）：回放要可复现。
+- 回放会写审计行；用独立账号（如 `replay`）便于筛选。
+
+### 28.6 CI
+
+`backend-ci` 新增 `replay` stage（在 `db-tests` 之后，独立 PG 容器，`image: $BACKEND_CACHE_IMAGE`）：
+
+- `ifModify` 增加 `fixtures/**`（只改 fixture 的 PR 也要跑）。
+- 流程：起 PG16 → `db migrate` → `replay seed` → `datasource add`（`demo_sqlite` → 种子文件）→ 建回放账号 → 起 `platform-server` → `replay run`。
+- `timeout: 6m`；**阻断合并**（失败不降级为告警）。
+
+### 28.7 验收与反向用例
+
+- `seed_is_deterministic`（单测）：两次 `seed` 到不同目录，同样的查询得到同样的行与哈希。
+- `unordered_cases_hash_sorted_rows`（单测）：`stable_order=false` 时同一批行换序不改变首行哈希；`true` 时换序即变。
+- `row_count_and_hash_diffs_are_failures`（单测）：构造 expected/actual，非零 diff 必须落在对应维度上。
+- `unregistered_datasource_is_rejected`（单测）：fixture 的别名不在白名单 ⇒ 退出码 2，且**不发生任何 HTTP 调用**。反向：去掉白名单判定 ⇒ 变红。
+- `unsafe_and_unknown_tools_are_classified`（单测）：`execute_statement` ⇒ `Unsafe`；`execute_query` ⇒ `ReadOnly`；`list_tables`（非表格）与未知工具 ⇒ 用法错误。
+- `unsafe_tool_is_skipped_with_exit_2`（单测）：fixture 含 `execute_statement` ⇒ `SKIP(unsafe)` + 退出码 2。
+- `replay_run_passes_on_seeded_dataset`（backend-ci `replay` stage）：3 条用例全 PASS，退出码 0。
+- 反向（stage 内手验一次并记录在 progress）：给 `demo_sqlite` 的 `email` 列加 `full` 掩码 ⇒ `first_row_hash` 变化 ⇒ 该用例 FAIL、退出码 1。

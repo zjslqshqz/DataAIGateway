@@ -1,0 +1,10 @@
+{
+  "datasets": [
+    {
+      "id": "sqlite-seed-v1",
+      "generator": "sqlite",
+      "datasources": ["demo_sqlite"],
+      "roles": ["admin", "viewer"]
+    }
+  ]
+}

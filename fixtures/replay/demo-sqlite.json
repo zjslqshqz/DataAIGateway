@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "dataset": "sqlite-seed-v1",
+  "tenant": "default",
+  "role": "admin",
+  "cases": [
+    {
+      "id": "customers-by-id",
+      "tool": "demo_sqlite_execute_query",
+      "datasource": "demo_sqlite",
+      "params": {
+        "sql": "SELECT id, email FROM customers ORDER BY id",
+        "limit": 10
+      },
+      "expectations": {
+        "mode": "captured",
+        "status": "ok",
+        "error_code": null,
+        "columns": [
+          "id",
+          "email"
+        ],
+        "row_count": 3,
+        "first_row_hash": "sha256:63874a5ac5d7481b9a8455e90a838633a51b34f2db9bc92b9dcb458a58c5dbc5",
+        "stable_order": true
+      }
+    },
+    {
+      "id": "orders-by-status",
+      "tool": "demo_sqlite_execute_query",
+      "datasource": "demo_sqlite",
+      "params": {
+        "sql": "SELECT status, COUNT(*) AS orders FROM orders GROUP BY status ORDER BY status",
+        "limit": 10
+      },
+      "expectations": {
+        "mode": "captured",
+        "status": "ok",
+        "error_code": null,
+        "columns": [
+          "status",
+          "orders"
+        ],
+        "row_count": 3,
+        "first_row_hash": "sha256:2e73d2a97f7b39620d98e747455104113947aa91d50f570548d1efffb3db0795",
+        "stable_order": true
+      }
+    },
+    {
+      "id": "sample-customers",
+      "tool": "demo_sqlite_sample_data",
+      "datasource": "demo_sqlite",
+      "params": {
+        "table": "customers",
+        "limit": 2
+      },
+      "expectations": {
+        "mode": "captured",
+        "status": "ok",
+        "error_code": null,
+        "columns": [
+          "id",
+          "email",
+          "phone",
+          "name"
+        ],
+        "row_count": 2,
+        "first_row_hash": "sha256:c1f6446b78b5d284edf492440c3cdf4d485bd3c6351677ddea7d47274332f0cb",
+        "stable_order": false
+      }
+    }
+  ]
+}

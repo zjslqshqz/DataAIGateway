@@ -16,11 +16,14 @@ platform-storage = { path = "../platform-storage" }
 clap = { workspace = true, features = ["env"] }
 tokio = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
 sqlx = { workspace = true }
 sha2 = { workspace = true }
+# §28: replay talks to the running platform over HTTP (same crate/version as gateway).
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]
 # Used only by `credential` unit tests (key encoding / secret comparison).
