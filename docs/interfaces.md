@@ -2328,8 +2328,9 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 
 ### 32.4 验收与反向用例
 
-- `mysql_statement_timeout_cancels_slow_select`（MySQL 容器）：`statement_timeout_secs = 1` + `SELECT SLEEP(5)` ⇒ 返回错误且耗时 **< 4s**。
-- `mysql_non_select_statement_still_runs`（MySQL 容器）：`SHOW TABLES` 正常返回（包装不了的语句仍可用）。
+- `mysql_statement_timeout_cancels_slow_select_without_losing_the_raw_path`（MySQL 容器，**一个用例断言两件事**——CI 把 MySQL 固定到白名单端口，同二进制两个容器会抢同一端口）：
+  - `statement_timeout_secs = 1` + `SELECT SLEEP(5)` ⇒ 返回错误且耗时 **< 4s**；
+  - `SHOW TABLES` 正常返回（包装不了的语句仍走原样路径）。
 - 单测 `mysql_wrappable_classifies_statements`：`SELECT` / `WITH` / 带前导注释的 `SELECT` 为真；`SHOW` / `DESCRIBE` / `EXPLAIN` 为假。
 - **反向**：把兜底改回「任何错误都重跑」 ⇒ 第一条变红（SLEEP 跑满 5s 或直接成功）。
 
