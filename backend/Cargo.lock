@@ -3209,6 +3209,7 @@ name = "platform-auth"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "async-trait",
  "chrono",
  "jsonwebtoken 11.1.0",
  "platform-core",

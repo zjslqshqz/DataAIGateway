@@ -7,6 +7,7 @@
 //! before storage, mirroring the CLI path (§3.7).
 
 use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
 use axum::Json;
 use platform_auth::hash_password;
 use platform_core::{Permission, PlatformError, TenantContext};
@@ -220,6 +221,30 @@ pub async fn delete(
         UserMutation::NotFound => Err(not_found(format!("user `{id}` not found"))),
         UserMutation::LastAdmin => Err(conflict("cannot delete the tenant's last admin")),
     }
+}
+
+/// `POST /api/v1/users/{id}/tokens/revoke` — invalidate every JWT issued to the
+/// user (§23.3). Old tokens are rejected on their **next** request; the user has
+/// to log in again. Idempotent: each call bumps the generation by one.
+pub async fn revoke_tokens(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.authorize(&ctx, Permission::UserManage)?;
+    let Some(token_version) = state.users.bump_token_version(&ctx.tenant_id, &id).await? else {
+        return Err(not_found(format!("user `{id}` not found")));
+    };
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "user.revoke_tokens")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&id)
+            .with_before(serde_json::json!({ "token_version": token_version.saturating_sub(1) }))
+            .with_after(serde_json::json!({ "token_version": token_version })),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

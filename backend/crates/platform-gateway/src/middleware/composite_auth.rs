@@ -76,7 +76,7 @@ impl AuthMethod for JwtProvider {
         let Some(header) = headers.authorization.as_deref() else {
             return Ok(None);
         };
-        match self.auth.authenticate(Some(header)) {
+        match self.auth.authenticate(Some(header)).await {
             Ok(ctx) => Ok(Some(ctx)),
             // An invalid token is not a hard failure: let the next provider try.
             Err(GatewayError::Unauthorized) => Ok(None),

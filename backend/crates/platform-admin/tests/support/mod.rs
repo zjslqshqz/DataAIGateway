@@ -28,7 +28,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use platform_admin::{build_router, AdminState};
-use platform_auth::AuthService;
+use platform_auth::{AuthService, IdentityGuard, NoopIdentity};
 use platform_core::{
     AppConfig, Grant, GrantKind, GrantStore, GrantTable, HotReloadConfig, PolicyStore, Role,
 };
@@ -125,6 +125,15 @@ pub struct Harness {
 /// Build the admin API over `pool`. `grants` is shared with the state, the
 /// catalog and the MCP router — the §11 single-source rule.
 pub fn build_state(pool: PgPool, grants: GrantStore) -> Harness {
+    build_state_with_identity(pool, grants, Arc::new(NoopIdentity))
+}
+
+/// Same, but with an explicit §23 identity resolver (production uses `DbIdentity`).
+pub fn build_state_with_identity(
+    pool: PgPool,
+    grants: GrantStore,
+    identity: Arc<dyn IdentityGuard>,
+) -> Harness {
     let auth = AuthService::new(JWT_SECRET, 3600);
     let registry = Arc::new(DataSourceRegistry::new());
     let cipher = Arc::new(CredentialCipher::new(
@@ -159,6 +168,7 @@ pub fn build_state(pool: PgPool, grants: GrantStore) -> Harness {
         grants,
         TEST_TENANT,
         false,
+        identity,
     );
 
     let app = build_router(state.clone());

@@ -38,11 +38,25 @@ pub const EXTRA_DATASOURCE_IDS: &str = "platform_datasource_ids";
 #[derive(Clone)]
 pub struct JwtSdkAuthProvider {
     service: AuthService,
+    /// §23: live account state overrides the claims when present.
+    identity: Option<std::sync::Arc<dyn platform_auth::IdentityGuard>>,
 }
 
 impl JwtSdkAuthProvider {
     pub fn new(service: AuthService) -> Self {
-        Self { service }
+        Self {
+            service,
+            identity: None,
+        }
+    }
+
+    /// Re-resolve the principal on every MCP request (production wiring).
+    pub fn with_identity(
+        mut self,
+        identity: std::sync::Arc<dyn platform_auth::IdentityGuard>,
+    ) -> Self {
+        self.identity = Some(identity);
+        self
     }
 
     /// Reconstruct a [`platform_core::TenantContext`] from an [`AuthInfo`]
@@ -102,19 +116,30 @@ impl AuthProvider for JwtSdkAuthProvider {
             AuthenticationError::InvalidOrExpiredToken("invalid or expired platform token".into())
         })?;
 
+        // §23: a revoked / deleted / demoted principal is rejected or downgraded
+        // here, before the MCP transport ever sees the token.
+        let context = match &self.identity {
+            Some(identity) => identity.resolve(&claims).await.map_err(|_| {
+                AuthenticationError::InvalidOrExpiredToken(
+                    "invalid or expired platform token".into(),
+                )
+            })?,
+            None => claims.to_tenant_context(),
+        };
+
         let mut extra = Map::new();
         extra.insert(
             EXTRA_TENANT_ID.into(),
-            Value::String(claims.tenant_id.clone()),
+            Value::String(context.tenant_id.clone()),
         );
         extra.insert(
             EXTRA_ROLE.into(),
-            Value::String(claims.role.as_str().to_string()),
+            Value::String(context.role.as_str().to_string()),
         );
         extra.insert(
             EXTRA_DATASOURCE_IDS.into(),
             Value::Array(
-                claims
+                context
                     .datasource_ids
                     .iter()
                     .map(|id| Value::String(id.clone()))

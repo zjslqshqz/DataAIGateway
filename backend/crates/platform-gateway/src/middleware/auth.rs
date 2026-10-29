@@ -4,7 +4,9 @@
 //! link produces the same mechanism-independent [`TenantContext`], so downstream
 //! code never learns how the caller authenticated.
 
-use platform_auth::AuthService;
+use std::sync::Arc;
+
+use platform_auth::{AuthService, IdentityGuard};
 use platform_core::TenantContext;
 
 use crate::error::GatewayError;
@@ -27,11 +29,22 @@ pub fn extract_bearer(header_value: &str) -> Result<&str, GatewayError> {
 #[derive(Clone)]
 pub struct JwtAuth {
     service: AuthService,
+    /// §23: when present, the live account state overrides the claims.
+    identity: Option<Arc<dyn IdentityGuard>>,
 }
 
 impl JwtAuth {
     pub fn new(service: AuthService) -> Self {
-        Self { service }
+        Self {
+            service,
+            identity: None,
+        }
+    }
+
+    /// Re-resolve the principal on every request (production wiring).
+    pub fn with_identity(mut self, identity: Arc<dyn IdentityGuard>) -> Self {
+        self.identity = Some(identity);
+        self
     }
 
     /// Underlying service (used by the login endpoint to mint tokens).
@@ -43,14 +56,23 @@ impl JwtAuth {
     ///
     /// Missing header, wrong scheme, an invalid signature or an expired token all
     /// collapse to [`GatewayError::Unauthorized`] — callers must not reveal which.
-    pub fn authenticate(&self, authorization: Option<&str>) -> Result<TenantContext, GatewayError> {
+    pub async fn authenticate(
+        &self,
+        authorization: Option<&str>,
+    ) -> Result<TenantContext, GatewayError> {
         let header = authorization.ok_or(GatewayError::Unauthorized)?;
         let token = extract_bearer(header)?;
         let claims = self
             .service
             .verify_jwt(token)
             .map_err(|_| GatewayError::Unauthorized)?;
-        Ok(claims.to_tenant_context())
+        match &self.identity {
+            Some(identity) => identity
+                .resolve(&claims)
+                .await
+                .map_err(|_| GatewayError::Unauthorized),
+            None => Ok(claims.to_tenant_context()),
+        }
     }
 }
 
@@ -85,30 +107,30 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn missing_header_is_unauthorized() {
+    #[tokio::test]
+    async fn missing_header_is_unauthorized() {
         assert!(matches!(
-            auth().authenticate(None),
+            auth().authenticate(None).await,
             Err(GatewayError::Unauthorized)
         ));
     }
 
-    #[test]
-    fn valid_token_yields_context() {
+    #[tokio::test]
+    async fn valid_token_yields_context() {
         let a = auth();
         let token = a
             .service()
             .issue_token("u1", "t1", Role::Admin, vec!["ds-a".into()])
             .unwrap();
         let header = format!("Bearer {token}");
-        let ctx = a.authenticate(Some(&header)).unwrap();
+        let ctx = a.authenticate(Some(&header)).await.unwrap();
         assert_eq!(ctx.tenant_id, "t1");
         assert_eq!(ctx.user_id.as_deref(), Some("u1"));
         assert_eq!(ctx.role, Role::Admin);
     }
 
-    #[test]
-    fn tampered_token_is_unauthorized() {
+    #[tokio::test]
+    async fn tampered_token_is_unauthorized() {
         let a = auth();
         let token = a
             .service()
@@ -116,7 +138,7 @@ mod tests {
             .unwrap();
         let tampered = format!("Bearer {token}x");
         assert!(matches!(
-            a.authenticate(Some(&tampered)),
+            a.authenticate(Some(&tampered)).await,
             Err(GatewayError::Unauthorized)
         ));
     }

@@ -96,6 +96,10 @@ pub fn build_router(state: AdminState) -> Router {
         )
         .route("/api/v1/users/{id}", delete(handlers::users::delete))
         .route(
+            "/api/v1/users/{id}/tokens/revoke",
+            post(handlers::users::revoke_tokens),
+        )
+        .route(
             "/api/v1/tenants",
             get(handlers::tenants::list).post(handlers::tenants::create),
         )

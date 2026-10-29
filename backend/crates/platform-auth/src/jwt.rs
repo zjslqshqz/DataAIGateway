@@ -22,6 +22,9 @@ pub struct Claims {
     /// Data sources this principal may reach. Empty means "all in tenant".
     #[serde(default)]
     pub datasource_ids: Vec<String>,
+    /// Token generation (§23). Missing on pre-A3 tokens ⇒ `0`.
+    #[serde(default, rename = "ver")]
+    pub token_version: u32,
     /// Expiry (unix seconds).
     pub exp: u64,
     /// Issued-at (unix seconds).
@@ -101,12 +104,26 @@ impl AuthService {
         role: Role,
         datasource_ids: Vec<String>,
     ) -> Result<String, PlatformError> {
+        self.issue_token_with_version(sub, tenant_id, role, datasource_ids, 0)
+    }
+
+    /// Mint a token carrying the user's current token generation (§23). The
+    /// login path uses this so that a later `bump_token_version` invalidates it.
+    pub fn issue_token_with_version(
+        &self,
+        sub: impl Into<String>,
+        tenant_id: impl Into<String>,
+        role: Role,
+        datasource_ids: Vec<String>,
+        token_version: u32,
+    ) -> Result<String, PlatformError> {
         let now = get_current_timestamp();
         let claims = Claims {
             sub: sub.into(),
             tenant_id: tenant_id.into(),
             role,
             datasource_ids,
+            token_version,
             exp: now + self.ttl_secs,
             iat: now,
         };
@@ -201,6 +218,7 @@ mod tests {
             tenant_id: "t1".into(),
             role: Role::Admin,
             datasource_ids: vec![],
+            token_version: 0,
             iat: now - 7200,
             exp: now - 3600,
         };

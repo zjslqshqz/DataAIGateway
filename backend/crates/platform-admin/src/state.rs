@@ -6,7 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::Response;
-use platform_auth::AuthService;
+use platform_auth::{AuthService, IdentityGuard};
 use platform_core::{
     GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, TenantContext,
 };
@@ -63,6 +63,9 @@ pub struct AdminState {
     pub default_tenant: String,
     /// Whether `inline` (plaintext) credentials are accepted (local test only).
     pub allow_inline_credentials: bool,
+    /// §23: resolves the live account state behind a verified token.
+    /// Production wires `DbIdentity`; tests without a database use `NoopIdentity`.
+    pub identity: Arc<dyn IdentityGuard>,
     /// External MCP federation backend, when the binary wired one
     /// (`docs/interfaces.md` §18.3). Optional so existing constructors keep
     /// working; without it the external-target write paths simply skip the
@@ -94,6 +97,7 @@ impl AdminState {
         grants: GrantStore,
         default_tenant: impl Into<String>,
         allow_inline_credentials: bool,
+        identity: Arc<dyn IdentityGuard>,
     ) -> Self {
         Self {
             datasources,
@@ -117,6 +121,7 @@ impl AdminState {
             grants,
             default_tenant: default_tenant.into(),
             allow_inline_credentials,
+            identity,
             federation: None,
         }
     }
@@ -179,6 +184,8 @@ pub async fn require_auth(
         .ok_or(PlatformError::Unauthorized)?;
 
     let claims = state.auth.verify_jwt(token)?;
-    req.extensions_mut().insert(claims.to_tenant_context());
+    // §23: the live account wins over the claims (role / deletion / revocation).
+    let context = state.identity.resolve(&claims).await?;
+    req.extensions_mut().insert(context);
     Ok(next.run(req).await)
 }

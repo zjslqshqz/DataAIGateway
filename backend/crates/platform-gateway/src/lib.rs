@@ -20,6 +20,7 @@ pub mod datasource_backend;
 pub mod error;
 pub mod federation;
 pub mod handler;
+pub mod identity;
 pub mod middleware;
 pub mod router;
 pub mod transport;
@@ -31,6 +32,7 @@ pub use federation::{
     REFRESH_METRIC,
 };
 pub use handler::GatewayServerHandler;
+pub use identity::DbIdentity;
 pub use middleware::{
     status, ApiKeyAuth, ApiKeyPrincipal, ApiKeyProvider, ApiKeyVerifier, AuditRecord, AuditSink,
     AuthHeaders, AuthMethod, CompositeAuth, CompositeSdkAuthProvider, HttpJwksSource, JwksSource,

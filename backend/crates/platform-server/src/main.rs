@@ -28,9 +28,9 @@ use platform_datasource::{
     EnvResolver,
 };
 use platform_gateway::{
-    serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend, FederationBackend,
-    GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter, StorageApiKeyVerifier,
-    ToolBackend, ToolGovernor,
+    serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend, DbIdentity,
+    FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider, McpRouter,
+    StorageApiKeyVerifier, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog, TransactionConfig};
 use platform_storage::{run_retention_loop, NewUser, Storage};
@@ -273,6 +273,11 @@ async fn main() -> anyhow::Result<()> {
     let catalog = McpCatalog::new(registry.clone(), grants.clone());
 
     // --- admin API ------------------------------------------------------
+    // §23: one DB-backed identity resolver shared by the REST API and the MCP
+    // port, so both surfaces see role changes / revocations on the next request.
+    let identity: Arc<dyn platform_auth::IdentityGuard> =
+        Arc::new(DbIdentity::new(storage.users()));
+
     let state = AdminState::new(
         storage.datasources(),
         storage.audit(),
@@ -295,6 +300,7 @@ async fn main() -> anyhow::Result<()> {
         grants,
         DEFAULT_TENANT,
         cfg.mcp.allow_inline_credentials,
+        identity.clone(),
     )
     // Lets POST/DELETE /api/v1/mcp/external refresh the federated tool list
     // before responding (§18.3).
@@ -329,7 +335,7 @@ async fn main() -> anyhow::Result<()> {
     // routes by prefix; the key is re-verified against the database on every
     // request so revocation is immediate.
     let mcp_auth = Arc::new(CompositeSdkAuthProvider::new(
-        JwtSdkAuthProvider::new(auth),
+        JwtSdkAuthProvider::new(auth).with_identity(identity),
         Arc::new(StorageApiKeyVerifier::new(storage.api_keys())),
     ));
     let mcp_server = tokio::spawn({
