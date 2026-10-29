@@ -634,6 +634,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **D4 复用 `admin_changes` 留痕**（`action=platform.tenant_overview`、`reversible=false`、`after={days,scope}`）：`reversible=false` 是现成的「记录但拒绝回滚」路径（`handlers/admin_changes.rs:93`），不新建表、不加迁移；弃用 `audit_logs`（那是 MCP 调用日志，会污染审计语义，还会被 `replay capture` 当成不可回放工具跳过）。
     - **顺带发现的契约漏记**：§18.1「管理面可以『看所有租户』」目前只兑现到租户清单/元数据（`GET /tenants` 等），不含租户内资源——2a 需同批收紧措辞（`§14.1 #9`）。
     - **下一步**：2a = 冻结 §29 + 后端端点（5 条 `GROUP BY` 聚合 + 留痕）+ 真 PG 用例 + 5 条反向用例；2b = 「平台」页 + 变更页读写文案；support-access（限时只读排障）另立决策。
+    - **CI**：PR #129 全部 success（`docs-ci` 6.1s；`backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 按 `team-collaboration.md §10.4` 的 `ifModify` 跳过），合并 `e4251fa`。
 
 ---
 
