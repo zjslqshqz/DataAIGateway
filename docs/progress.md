@@ -313,6 +313,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **M12 E1b 审计捕获（2026-10-29，Docker rust 1.94 + 真 PG16 + 真 sqlite 种子）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；`platform-cli --bin platform-cli` **47 passed**（新增 capture 7 例：since 解析 / stable_order 推导 / 去重保留最新且升序输出 / 跳过写工具与非表格工具 / audit-only 回退 / captured 全维记录 / 白名单拒跑）。**活体验证（真 server + 真审计日志）**：连打 5 次调用（含 2 次完全相同、1 次 `list_tables`）→ `replay capture` 输出 **3 条用例**（去重生效、非表格跳过 3 条）→ 直接 `replay run` 该 fixture **3/3 PASS，exit 0**，且 hash 与手写 fixture 完全一致。**反向验证**：① 去掉白名单判定 ⇒ `capture_requires_registered_alias` FAILED；② 去掉去重 ⇒ `capture_dedupes_and_keeps_newest` FAILED；恢复后 47/47。**CI**：PR #125 全部 success（`backend-ci` 4m9s（缓存已热，其中 `replay` stage 实跑仍为 3 条 PASS）/ `e2e-ci` 4m7s / `coverage-ci` 1m37s / `docs-ci` 3.6s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过）。**未验证**：真集群。 |
 | **A3/E2 前端补口（2026-10-29，`pnpm verify`）** | ✅ `corepack pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。用户页新增两项已交付后端能力：**权限试算抽屉**（§27，展示 role / tenant / 生效 operations / 可见 tools，只读）与**吊销会话**（§23.3，二次确认 → `POST /users/{id}/tokens/revoke` → 提示 + 该用户旧令牌下一个请求 401）。新增 e2e `20-users-permissions.spec.ts`：建 viewer → 打开抽屉断言含 `datasource:read` / `tool:call` 且不含 `user:manage` → 吊销 → 该用户令牌 `/auth/userinfo` 返回 401 → `finally` 删自建用户。**首跑红 → 修复**：`getByRole('button', { name: '保存' })` 超时——antd 会在两个汉字间插空格（`保 存`），改成 `/保\s*存/`、`/确\s*定/` 后重跑。**CI**：PR #127 全部 success（`e2e-ci` **7m2s、42 passed**——含新增 spec 实跑；`frontend-ci` 1m6s / `docs-ci` 22.3s；`backend-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 按 `ifModify` 跳过）。**未验证**：真集群。 |
 | **M12 E2 切片 2 跨租户治理视图（2026-10-29，Docker rust 1.94 + 真 PG16）** | ✅ `cargo fmt --all --check` / `cargo clippy --workspace --all-targets -- -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **305 passed / 0 failed**；`platform-admin` 全量 **128 passed / 0 failed**（13 个 test binary，`--test-threads=1` 真 PG16），新增 `--test platform_overview_http` **5/5**（跨租户计数与窗口 / 字段白名单键集 / 非默认租户 403 / `days` 边界 400 / 留痕且回滚 400）；`platform-storage` **30 + 2 + 27 + 1 全绿**（`--test repos` 27/27）。**反向验证**：① 守卫换成 `state.authorize(ctx, TenantManage)` ⇒ `overview_requires_default_tenant` FAILED（他租户 admin 拿到 500 而非 403，说明守卫确实在拦）；② 删掉 `record_change` ⇒ `overview_is_audited` FAILED（5 vs 6）；③ 响应加 `datasource_ids` ⇒ 键集用例 FAILED；④ 用量改读 `audit_logs` ⇒ `overview_counts_each_tenant` FAILED（1 vs 15）。四处恢复后 **5/5 转绿**。**未验证**：前端「平台」页（2b）、真集群。 |
+| **E2 切片 2 前端（2026-10-29，`pnpm verify` + 本地真栈 e2e）** | ✅ `corepack pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。新增一级菜单「平台概览」(`/platform`，仅 admin 可见)：按租户展示 §29 的 9 个字段、`days` 7/30/90 切换重拉、空态与错误态走 `AppListPage`；**403 渲染成权限边界提示**（`a-result status="403"`）而不是「加载失败」，因为它只对 default 租户 admin 开放。变更审计页把 `platform.tenant_overview` 标成蓝标「读操作」（与「不可回滚的写」区分）并补进动作筛选。新增 e2e `21-platform-overview.spec.ts`：菜单进入 → default 租户行可见 → 切 90 天窗口 → API 断言 `admin-changes?action=platform.tenant_overview` 有行且 `reversible=false` → 变更页显示「读操作」。**本地实跑**（真 PG16 + 真 server + vite）：21 spec **1 passed**；回归 `13-tenants` / `09-smoke` / 21 共 **6 passed / 1 flaky**（09-smoke /audit 重试后通过，与本批无关）。**未验证**：真集群。 |
 
 ---
 
@@ -644,8 +645,17 @@ docker compose up -d          # 界面 http://<host>:8080
     - **口径一致**：`usage.calls` 仍取自 `tool_usage_daily`（§24.2），窗口 `days ∈ 1..=90` 与 §24.1 相同；被拒 / 限流 / 404 不计。
     - **留痕**：每次**成功**读取写 `admin_changes`（`action=platform.tenant_overview`、`reversible=false`、`after={days,scope}`），复用既有「记录但拒绝回滚」路径，无新表、无迁移。
     - **不碰数据面**：既有 handler 一行未改，§18.1 的双租户用例保持绿。
-    - **未覆盖**：前端「平台」页与变更页读写文案（2b）；跨租户明细 / support-access（另立决策）。
+    - **未覆盖**：前端「平台」页与变更页读写文案（2b，见 #47）；跨租户明细 / support-access（另立决策）。
     - **CI**：PR #131 全部 success（`backend-ci` **6m31s**——含 `db-tests` 与 `replay` stage 实跑；`e2e-ci` 3m44s / `coverage-ci` 1m21s / `docs-ci` 4.4s；`frontend-ci` / `security-ci` / `image-build-ci` 按 `ifModify` 跳过），合并 `2ea7488`。
+
+47. **E2 切片 2 前端：平台概览页（2026-10-29）**：把 §29 的只读汇总接进控制台，并顺手把「读操作」在变更审计里区分出来。
+    - **页面**：`/platform`（一级菜单「平台概览」，`roles: ['admin']`）。列 = 租户 / 名称 / 创建时间 / 数据源 / 用户 / Agent 密钥 / 外部 MCP / 调用量 / 最近变更；顶部说明窗口与口径（`{from} ~ {to}`，每次读取都会留痕）。
+    - **窗口**：`days` 7 / 30 / 90 下拉，切换回第 1 页重拉（§29.2 的 `days ∈ 1..=90`）。
+    - **403 语义**：非 default 租户的 admin 会拿到 403，页面渲染 `a-result status="403"` + 「仅 default 租户管理员开放」；不当作加载失败，也不弹错误 toast。
+    - **变更审计**：`platform.tenant_overview` 进动作筛选；状态列新增蓝标「读操作」，排在「可回滚 / 不可回滚 / 已回滚」之前，避免运维误以为回滚能力丢失。
+    - **API/类型层**：`api/platform.ts`、`types/platform.ts`；i18n `menu.platform` + `platform.*` + `adminChanges.readOnly` 中英文齐全。
+    - **e2e**：`21-platform-overview.spec.ts` 覆盖菜单入口 → 表格 → 切窗口 → 审计留痕 → 变更页「读操作」标签。
+    - **未覆盖**：`days` 非法值的 UI 兜底（下拉固定选项，构造不出来）、非 default 租户的 403 页面（需他租户登录态，权限边界由后端真 PG 用例守）。
 
 ---
 

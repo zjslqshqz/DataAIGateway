@@ -109,6 +109,14 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('@/views/tenants/index.vue'),
         meta: { title: 'menu.tenants', icon: 'ClusterOutlined', roles: ['admin'] },
       },
+      {
+        // 跨租户只读汇总（§29）：角色先按 admin 过滤，租户限制由服务端 403 兜底，
+        // 页面把 403 渲染成权限边界提示而不是错误态。
+        path: 'platform',
+        name: 'platform',
+        component: () => import('@/views/platform/index.vue'),
+        meta: { title: 'menu.platform', icon: 'CloudServerOutlined', roles: ['admin'] },
+      },
     ],
   },
   {
