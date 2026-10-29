@@ -2233,3 +2233,70 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `open_is_operator_only`：非 default 租户 admin ⇒ 403。
 - `open_and_close_are_audited`：开 / 关各留一行 `support.open` / `support.close`，`reversible=false`。
 - `support_ttl_bounds`：`ttl_secs` 59 / 3601 ⇒ 400，60 / 3600 ⇒ 200。
+
+## 31. M11 C3 自检端点与探针分离（2026-10-29 冻结）
+
+> 起因：`GET /api/v1/health` 恒返 `{"status":"ok"}`，而 k8s 的 **readiness 与 liveness 都指向它**（`deploy/k8s/deployment.yaml:139/147`）——数据库、主密钥、归档目录全挂，Pod 依然是 Ready，流量继续打进来。
+
+### 31.1 端点
+
+`GET /api/v1/system/check`
+
+- **未认证**：k8s 探针与负载均衡器无法携带 JWT。返回值只含布尔与短原因，不含任何业务数据（见 §31.3 的禁止项）。
+- 只读：不写业务状态；唯一副作用是 `archive_dir` 检查时创建/删除一个探测文件。
+
+响应（200 与 503 同形状）：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "status": "ok",
+    "checks": [
+      { "name": "database", "ok": true },
+      { "name": "schema", "ok": true, "detail": "applied=15 pending=0 unexpected=0" },
+      { "name": "master_key", "ok": true },
+      { "name": "archive_dir", "ok": true, "detail": "not configured" },
+      { "name": "pools", "ok": true, "detail": "3" }
+    ]
+  },
+  "message": "ok"
+}
+```
+
+降级时：HTTP **503**、`status = "degraded"`、`code = 503`、`message = "degraded"`，`checks` 里失败项的 `detail` 给出短原因。
+
+### 31.2 检查项（**顺序与 name 固定**）
+
+| name | 判定 | detail |
+|---|---|---|
+| `database` | `SELECT 1` 成功 | 失败时短暂原因（连接/认证/超时） |
+| `schema` | 未应用迁移为空 **且** 库不比二进制新 | `applied=N pending=N unexpected=N` |
+| `master_key` | 用主密钥加密再解密一个探针字符串且往返一致 | 失败时 `decrypt failed` 之类 |
+| `archive_dir` | 已配置 ⇒ 目录可创建且可写；未配置 ⇒ 视为通过 | `not configured` / 失败原因 |
+| `pools` | 恒通过（信息项） | 当前活跃数据源池数量 |
+
+- `pools` **不参与**健康判定：某个上游数据库挂了不代表本服务不该接流量，它有自己的数据源健康视图。
+- 每一项独立 **2 秒超时**，超时按失败计（`detail = "timeout"`）。
+
+### 31.3 安全
+
+`detail` 只能是短原因：**禁止**出现 DSN、用户名密码、主密钥、SQL 文本、堆栈或任何租户数据。端点无鉴权，等价于公开，必须按公开对待。
+
+### 31.4 探针分离
+
+- `GET /api/v1/health` **语义不变**：liveness，进程活着就 200。
+- **readiness 改指 `/api/v1/system/check`**：`deploy/k8s/deployment.yaml` 与 `deploy/helm/dataaigateway/templates/deployment.yaml`。liveness 仍指 `/health`。
+
+这样 DB 抖动只会把 Pod 摘出 Service（不接流量、不重启），进程真的卡死才被 liveness 重启。
+
+### 31.5 兼容性
+
+纯新增端点；`/health` 行为不变；只改部署清单的探针路径，无数据、无迁移、无鉴权矩阵变化。
+
+### 31.6 验收与反向用例
+
+- `system_check_reports_ok`（真 PG16 + 真二进制）：五项全 `ok`、HTTP **200**、`status=ok`。
+- `system_check_reports_degraded`（真 PG16 + 真二进制）：`audit.archive_dir` 指向不可写路径 ⇒ HTTP **503**、`status=degraded`、`archive_dir.ok=false`，**其余项仍为 ok**（证明是逐项判定而不是整体短路）。
+- `system_check_does_not_leak_secrets`：响应文本不含 DSN 片段、主密钥 base64、`SELECT` 等 SQL 关键字。
+- **反向**：把「任一失败 ⇒ 503」改成恒 200 ⇒ 第二条变红。

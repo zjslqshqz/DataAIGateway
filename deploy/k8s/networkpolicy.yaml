@@ -45,7 +45,7 @@ spec:
       ports:
         - protocol: TCP
           port: 15020
-    # 3) 可选：kubelet 探针（/api/v1/health，容器端口 3000）。
+    # 3) 可选：kubelet 探针（liveness /api/v1/health、readiness /api/v1/system/check，容器端口 3000）。
     #    多数 CNI 不把 kubelet→Pod 的健康检查计入 NetworkPolicy；但 Cilium 等按策略执行时，
     #    探针会被拒 → Pod 反复重启。若命中，取消下面注释并填入节点/Pod 网段（按集群实际值）。
     # - from:

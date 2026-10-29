@@ -20,7 +20,8 @@
 #     （pvc.yaml 的 accessMode 需改成 ReadWriteMany），且后台循环会随副本各跑一份。
 #     推荐路径是用 Helm chart（deploy/helm/dataaigateway，autoscaling.enabled=true 会
 #     自动校验 accessMode）。手写清单保持 replicas: 1 + Recreate 作为最小可用形态。
-#   - 探针走容器内 3000 的 /api/v1/health（不经 nginx），更贴近后端真实可用性；
+#   - 探针走容器内 3000（不经 nginx）：liveness = /api/v1/health，readiness =
+#     /api/v1/system/check（interfaces §31：依赖不可用只摘流量，不重启）；
 #     镜像内 curl 已具备（Dockerfile.allinone 安装），故也可改用 exec 探针。
 #   - 安全：镜像本身非 root（USER platform，UID/GID 10001，见 CI5b-1a），这里再叠加
 #     runAsNonRoot + fsGroup + seccomp RuntimeDefault + 只读根。
@@ -134,9 +135,10 @@ spec:
               mountPath: /var/cache/nginx
             - name: nginx-lib
               mountPath: /var/lib/nginx
+          # §31：readiness 走自检（依赖挂了就摘流量，但不重启）；liveness 仍走 /health。
           readinessProbe:
             httpGet:
-              path: /api/v1/health
+              path: /api/v1/system/check
               port: 3000
             initialDelaySeconds: 10
             periodSeconds: 10

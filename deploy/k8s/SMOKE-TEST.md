@@ -85,7 +85,8 @@ kubectl -n "$NS" get pods -o wide
 
 # 5) 探活（不依赖 Ingress）
 kubectl -n "$NS" port-forward svc/app 8080:80 &
-curl -s http://127.0.0.1:8080/api/v1/health
+curl -s http://127.0.0.1:8080/api/v1/health          # liveness：进程存活
+curl -s http://127.0.0.1:8080/api/v1/system/check    # readiness：依赖自检（§31）
 
 # 6) 指标
 kubectl -n "$NS" port-forward svc/app 15020:15020 &
@@ -116,6 +117,8 @@ kubectl -n "$NS" run load --rm -it --image=busybox:1.36 --restart=Never -- \
 | 副本无迁移 | `kubectl logs deploy/app \| grep SKIP_MIGRATE` | 出现 `PLATFORM_SKIP_MIGRATE is set → migrations and seeding are skipped` |
 | schema 落后会拒启 | 用空库 + `migrate.enabled=false` 起一次 | Pod CrashLoop，日志含 `still pending: [1, 2, …]`（**这是预期**） |
 | 健康 | `curl …/api/v1/health` | `{"code":0,"data":{"status":"ok"}}` |
+| 自检 | `curl …/api/v1/system/check` | HTTP 200、`data.status=ok`、五项 `checks` 全 `ok=true` |
+| 依赖降级 | 把 DB 停掉后 `curl …/api/v1/system/check` | HTTP **503**、`data.status=degraded`、`database.ok=false`；Pod 变 **NotReady** 但不重启 |
 | 指标 | `curl …/metrics` | 有 `platform_` 前缀指标（如 `platform_datasource_health`） |
 | 只读根可用 | Pod 稳定 Running 且无 `Read-only file system` | 迁移/查询/审计归档（写 CSV）都正常 |
 | NetworkPolicy | 从其它命名空间的 Pod `curl` app:8080 | 超时/拒绝（预期）；Ingress 进来正常 |
