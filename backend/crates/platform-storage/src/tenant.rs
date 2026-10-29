@@ -1,10 +1,13 @@
 //! `tenants` table CRUD (BE-09).
 
-use chrono::{DateTime, Utc};
+use std::collections::HashMap;
+
+use chrono::{DateTime, NaiveDate, Utc};
 use platform_core::PlatformError;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Postgres, QueryBuilder};
 
+use crate::page::Page;
 use crate::sort::{order_clause, SortDirection, SortSpec};
 
 /// A tenant row.
@@ -49,6 +52,28 @@ pub struct TenantCascadeCounts {
     pub datasources: u64,
     pub users: u64,
     pub tenants: u64,
+}
+
+/// Per-tenant **counts** for the platform overview (E2 slice 2, §29).
+///
+/// This is the only cross-tenant read model in the admin API, so it carries
+/// counts and nothing else: no data-source identity, no usernames, no
+/// credentials. Adding a field here widens the escarpment — the contract
+/// (§29.2) and the key-set assertion in
+/// `platform-admin/tests/platform_overview_http.rs` must change with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantOverview {
+    pub tenant_id: String,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub datasources: i64,
+    pub users: i64,
+    pub api_keys: i64,
+    pub mcp_targets: i64,
+    /// Sum of `tool_usage_daily.count` over the requested window (§24.2 口径).
+    pub calls: i64,
+    /// Newest `admin_changes.created_at` for this tenant, if any.
+    pub last_admin_change_at: Option<DateTime<Utc>>,
 }
 
 /// Whitelisted sort columns for `GET /api/v1/tenants` (`docs/interfaces.md` §2.1).
@@ -313,6 +338,119 @@ impl TenantRepo {
             users,
             tenants,
         }))
+    }
+
+    /// One page of per-tenant aggregates for the platform overview (§29.2).
+    ///
+    /// Ordering is by tenant id — the primary key, so paging is stable without a
+    /// tie-breaker (§2). The cost is **six queries regardless of page size**: the
+    /// tenant page, then one `GROUP BY` per counted table restricted to the ids
+    /// on that page. No per-tenant round trip, which is why
+    /// [`Self::cascade_counts`]-style single-tenant helpers are not reused here.
+    pub async fn overview_page(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        limit: i64,
+        offset: i64,
+    ) -> Result<Page<TenantOverview>, PlatformError> {
+        let total = self.count().await?;
+        let page = sqlx::query_as::<_, Tenant>(
+            "SELECT id, name, created_at FROM tenants ORDER BY id ASC LIMIT $1 OFFSET $2",
+        )
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
+
+        if page.is_empty() {
+            return Ok(Page::new(Vec::new(), total));
+        }
+
+        let ids: Vec<String> = page.iter().map(|tenant| tenant.id.clone()).collect();
+        let datasources = self
+            .counts_by_tenant(
+                "SELECT tenant_id, COUNT(*)::BIGINT FROM datasources \
+             WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+                &ids,
+            )
+            .await?;
+        let users = self
+            .counts_by_tenant(
+                "SELECT tenant_id, COUNT(*)::BIGINT FROM users \
+                 WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+                &ids,
+            )
+            .await?;
+        let api_keys = self
+            .counts_by_tenant(
+                "SELECT tenant_id, COUNT(*)::BIGINT FROM api_keys \
+                 WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+                &ids,
+            )
+            .await?;
+        let mcp_targets = self
+            .counts_by_tenant(
+                "SELECT tenant_id, COUNT(*)::BIGINT FROM external_mcp_targets \
+                 WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+                &ids,
+            )
+            .await?;
+
+        let calls: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+            "SELECT tenant_id, COALESCE(SUM(\"count\"), 0)::BIGINT FROM tool_usage_daily \
+             WHERE tenant_id = ANY($1) AND \"day\" BETWEEN $2 AND $3 GROUP BY tenant_id",
+        )
+        .bind(&ids)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&self.pool)
+        .await?
+        .into_iter()
+        .collect();
+
+        let last_change: HashMap<String, Option<DateTime<Utc>>> =
+            sqlx::query_as::<_, (String, Option<DateTime<Utc>>)>(
+                "SELECT tenant_id, MAX(created_at) FROM admin_changes \
+                 WHERE tenant_id = ANY($1) GROUP BY tenant_id",
+            )
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect();
+
+        let items = page
+            .into_iter()
+            .map(|tenant| TenantOverview {
+                datasources: datasources.get(&tenant.id).copied().unwrap_or(0),
+                users: users.get(&tenant.id).copied().unwrap_or(0),
+                api_keys: api_keys.get(&tenant.id).copied().unwrap_or(0),
+                mcp_targets: mcp_targets.get(&tenant.id).copied().unwrap_or(0),
+                calls: calls.get(&tenant.id).copied().unwrap_or(0),
+                last_admin_change_at: last_change.get(&tenant.id).cloned().flatten(),
+                tenant_id: tenant.id,
+                name: tenant.name,
+                created_at: tenant.created_at,
+            })
+            .collect();
+
+        Ok(Page::new(items, total))
+    }
+
+    /// One `GROUP BY tenant_id` count, restricted to `ids`. The query is always
+    /// a literal from this module — user input never reaches the SQL text.
+    async fn counts_by_tenant(
+        &self,
+        query: &'static str,
+        ids: &[String],
+    ) -> Result<HashMap<String, i64>, PlatformError> {
+        Ok(sqlx::query_as::<_, (String, i64)>(query)
+            .bind(ids)
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect())
     }
 }
 

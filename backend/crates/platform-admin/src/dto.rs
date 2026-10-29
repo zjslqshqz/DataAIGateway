@@ -11,13 +11,14 @@ use platform_core::{
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
 use platform_storage::{
-    ApiKey, ColumnMask, DataSourceRecord, MaskStrategy, SortDirection, SortSpec, UsageSummary, User,
+    ApiKey, ColumnMask, DataSourceRecord, MaskStrategy, SortDirection, SortSpec, TenantOverview,
+    UsageSummary, User,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
 
-use crate::response::ApiError;
+use crate::response::{ApiError, PageResult};
 
 /// Default page size and hard cap for list endpoints (`docs/interfaces.md` §2).
 pub const DEFAULT_PAGE_SIZE: u32 = 20;
@@ -890,6 +891,84 @@ impl UsageSummaryDto {
             by_day: summary.by_day.into_iter().map(bucket).collect(),
             by_tool: summary.by_tool.into_iter().map(bucket).collect(),
             by_datasource: summary.by_datasource.into_iter().map(bucket).collect(),
+        }
+    }
+}
+
+/// `GET /api/v1/platform/tenants/overview` query (§29.1).
+#[derive(Debug, Deserialize)]
+pub struct TenantOverviewQuery {
+    #[serde(default)]
+    pub days: Option<u32>,
+    #[serde(default)]
+    pub page: Option<u32>,
+    #[serde(default)]
+    pub page_size: Option<u32>,
+}
+
+/// `usage` sub-object of one overview row (§29.2).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct TenantUsageDto {
+    pub calls: i64,
+}
+
+/// One tenant's counts in the platform overview (§29.2).
+///
+/// This field set **is** the contract's whitelist: `platform-admin/tests/`
+/// `platform_overview_http.rs` asserts the key set verbatim, so adding a field
+/// is a contract change (§29.3), not an implementation detail.
+#[derive(Debug, Serialize)]
+pub struct TenantOverviewDto {
+    pub tenant_id: String,
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+    pub datasources: i64,
+    pub users: i64,
+    pub api_keys: i64,
+    pub mcp_targets: i64,
+    pub usage: TenantUsageDto,
+    pub last_admin_change_at: Option<DateTime<Utc>>,
+}
+
+impl From<TenantOverview> for TenantOverviewDto {
+    fn from(row: TenantOverview) -> Self {
+        Self {
+            tenant_id: row.tenant_id,
+            name: row.name,
+            created_at: row.created_at,
+            datasources: row.datasources,
+            users: row.users,
+            api_keys: row.api_keys,
+            mcp_targets: row.mcp_targets,
+            usage: TenantUsageDto { calls: row.calls },
+            last_admin_change_at: row.last_admin_change_at,
+        }
+    }
+}
+
+/// Envelope of `GET /api/v1/platform/tenants/overview` (§29.2): the §2 paging
+/// fields plus the window they were computed over.
+#[derive(Debug, Serialize)]
+pub struct TenantOverviewPage {
+    pub days: u32,
+    pub from: String,
+    pub to: String,
+    #[serde(flatten)]
+    pub page: PageResult<TenantOverviewDto>,
+}
+
+impl TenantOverviewPage {
+    pub fn new(
+        days: u32,
+        from: NaiveDate,
+        to: NaiveDate,
+        page: PageResult<TenantOverviewDto>,
+    ) -> Self {
+        Self {
+            days,
+            from: from.to_string(),
+            to: to.to_string(),
+            page,
         }
     }
 }
