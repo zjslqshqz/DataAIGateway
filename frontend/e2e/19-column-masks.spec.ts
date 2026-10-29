@@ -1,0 +1,42 @@
+import { expect, hasStack, STACK_HINT, test, uiLogin, uniqueId } from './helpers'
+
+/**
+ * B4 列级脱敏（interfaces §25）：数据源列表 → 列脱敏抽屉 → 添加/删除 → 重开可见。
+ * 只验证 UI 往返，掩码生效由后端单测与 db-tests 覆盖。
+ */
+test.beforeEach(async ({ request }) => {
+  test.skip(!(await hasStack(request)), STACK_HINT)
+})
+
+test('列脱敏：添加 email → 保存 → 重开可见 → 删除', async ({ page }) => {
+  const id = uniqueId('e2e-mask')
+  await uiLogin(page)
+  await page.goto('/datasource')
+  await page.getByTestId('ds-create').click()
+  await page.getByTestId('ds-id').fill(id)
+  await page.getByTestId('ds-name').fill(`e2e ${id}`)
+  await page.getByTestId('ds-host').fill('127.0.0.1')
+  await page.getByTestId('ds-port').fill('5432')
+  await page.getByTestId('ds-database').fill('postgres')
+  await page.getByTestId('ds-username').fill('postgres')
+  await page.getByTestId('ds-password').fill('postgres')
+  await page.getByTestId('ds-save').click()
+  await expect(page.getByText(id, { exact: false }).first()).toBeVisible({ timeout: 15_000 })
+
+  const row = page.locator('tr', { hasText: id }).first()
+  await row.getByTestId('ds-mask').click()
+  await page.getByTestId('mask-column').fill('email')
+  await page.getByTestId('mask-add').click()
+  await page.getByTestId('mask-save').click()
+  await expect(page.getByText('email', { exact: true })).toBeVisible()
+
+  // 重开抽屉：配置已落库
+  await page.keyboard.press('Escape')
+  await row.getByTestId('ds-mask').click()
+  await expect(page.getByText('email', { exact: true })).toBeVisible()
+
+  // 删除并保存后回到空态
+  await page.getByTestId('mask-remove').first().click()
+  await page.getByTestId('mask-save').click()
+  await expect(page.getByText('email', { exact: true })).toHaveCount(0)
+})
