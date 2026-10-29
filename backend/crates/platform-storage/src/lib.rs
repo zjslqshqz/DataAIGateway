@@ -46,6 +46,7 @@ pub use external_target::{
 };
 pub use page::Page;
 pub use quota::QuotaRepo;
+pub use quota::{UsageBucket, UsageSummary};
 pub use retention::{
     count_expired, count_expired_for_tenant, purge_once, purge_tenant_once, retention_cutoff,
     run_retention_loop, with_retention_days, PurgeReport, GLOBAL_TENANT_LABEL,

@@ -78,6 +78,10 @@ export default {
     gotoInvoke: 'Invoke a tool',
     noEvents: 'No audit events yet',
     noDatasources: 'No data sources yet',
+    usageTopTools: 'Top tools (this tenant)',
+    usageTool: 'Tool',
+    usageCalls: 'Calls',
+    usageEmpty: 'No calls in the selected range',
   },
   datasource: {
     list: 'Data sources',

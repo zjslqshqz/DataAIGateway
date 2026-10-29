@@ -4,13 +4,13 @@
 //! serialise cleanly (`AuditLog`, `ExternalTarget`, `Tenant`, `User`); DTOs are
 //! defined here only where the wire shape needs enrichment or a request body.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use platform_core::{
     DataSourceStatus, DatabaseType, Grant, GrantKind, HealthReport, Permission, PlatformError,
     Role, ToolPolicy,
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
-use platform_storage::{ApiKey, DataSourceRecord, SortDirection, SortSpec, User};
+use platform_storage::{ApiKey, DataSourceRecord, SortDirection, SortSpec, UsageSummary, User};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
@@ -846,6 +846,50 @@ pub struct RoleGrantsRequest {
 pub struct RoleGrantsDto {
     pub role: String,
     pub grants: Vec<GrantDto>,
+}
+
+/// Query for `GET /api/v1/usage` (§24.1).
+#[derive(Debug, Deserialize)]
+pub struct UsageQuery {
+    #[serde(default)]
+    pub days: Option<u32>,
+}
+
+/// One `{name, calls}` bucket of a usage breakdown (§24.1).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct UsageBucketDto {
+    pub name: String,
+    pub calls: u64,
+}
+
+/// Response of `GET /api/v1/usage` (§24.1).
+#[derive(Debug, Serialize)]
+pub struct UsageSummaryDto {
+    pub days: u32,
+    pub from: String,
+    pub to: String,
+    pub total: u64,
+    pub by_day: Vec<UsageBucketDto>,
+    pub by_tool: Vec<UsageBucketDto>,
+    pub by_datasource: Vec<UsageBucketDto>,
+}
+
+impl UsageSummaryDto {
+    pub fn new(days: u32, from: NaiveDate, to: NaiveDate, summary: UsageSummary) -> Self {
+        let bucket = |item: platform_storage::UsageBucket| UsageBucketDto {
+            name: item.name,
+            calls: item.calls,
+        };
+        Self {
+            days,
+            from: from.to_string(),
+            to: to.to_string(),
+            total: summary.total,
+            by_day: summary.by_day.into_iter().map(bucket).collect(),
+            by_tool: summary.by_tool.into_iter().map(bucket).collect(),
+            by_datasource: summary.by_datasource.into_iter().map(bucket).collect(),
+        }
+    }
 }
 
 #[cfg(test)]

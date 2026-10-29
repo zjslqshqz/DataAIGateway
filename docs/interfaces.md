@@ -1669,3 +1669,48 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `legacy_token_without_ver_still_works`：手工签发不带 `ver` 的令牌（等价 0）⇒ 通过（兼容性）。
 - `revoke_requires_user_manage`：operator 调吊销 ⇒ **403**。
 - `revoke_tokens_is_recorded_but_not_reversible`：见 §22.6（v3c）。
+
+## 24. M12 E3 用量可见（2026-10-29 冻结）
+
+> 依据 `docs/dev-plan-v4.md` §4 E3。现状：`tool_usage_daily` 只被配额判定读来「算剩余额度」，控制台看不到任何用量。本节把它变成可查询的聚合视图。
+
+### 24.1 端点
+
+`GET /api/v1/usage?days=<1..=90>`（缺省 7），权限 **`datasource:read`**，**仅本租户**。
+
+响应（`data`）：
+
+```json
+{
+  "days": 7,
+  "from": "2026-10-23",
+  "to": "2026-10-29",
+  "total": 1234,
+  "by_day":        [ { "name": "2026-10-23", "calls": 10 } ],
+  "by_tool":       [ { "name": "ds1_list_tables", "calls": 5 } ],
+  "by_datasource": [ { "name": "ds1", "calls": 5 } ]
+}
+```
+
+- `from` / `to` 为 UTC 日期（含两端），`to` = 今天；`days` 之外的时间窗**不返回**。
+- `by_day` 按日期升序；`by_tool` / `by_datasource` 按调用数降序，**各取前 20**，同数按名称升序（稳定）。
+- `days` 非整数或不在 `1..=90` ⇒ **400**。
+- 无数据 ⇒ `total = 0`、三个数组为空（不是 404）。
+
+### 24.2 数据来源与口径
+
+- 唯一来源是 `tool_usage_daily`（§10.2 的配额计数器），因此口径是**成功进入治理层的工具调用次数**：被限流 / 被策略拒绝 / 404 的调用**不计数**。
+- 只按 `tenant_id` 过滤；**不做跨租户汇总**（与 §22.5 的同一条边界）。
+- 不做预聚合表、不加缓存：一张按 `(tenant_id, day)` 前缀扫描的小表，直接聚合。
+
+### 24.3 兼容性
+
+- 纯新增端点与响应；无迁移、无表结构变更、无既有响应变化。
+- 指标/治理点：读取路径为只读聚合，不新增后台任务，因此按 DoD 不需要新指标。
+
+### 24.4 验收与反向用例
+
+- `usage_summary_aggregates_by_day_tool_and_datasource`：同一租户造 3 天 / 2 工具 / 2 数据源的行，断言 `total`、`by_day` 升序、`by_tool` 降序、`by_datasource` 汇总正确。
+- `usage_summary_is_tenant_scoped`：另一租户写入更大的计数，断言不出现在本租户响应里。**反向**：去掉 `tenant_id` 过滤 ⇒ 该用例变红。
+- `usage_rejects_out_of_range_days`：`days=0` 与 `days=91` ⇒ 400。
+- `usage_defaults_to_seven_days`：不传 `days` ⇒ `days=7`、`to=from+6`。

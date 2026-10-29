@@ -72,6 +72,7 @@ pub fn build_router(state: AdminState) -> Router {
             post(handlers::mcp::sql_precheck),
         )
         .route("/api/v1/audit/logs", get(handlers::audit::query))
+        .route("/api/v1/usage", get(handlers::usage::summary))
         .route("/api/v1/admin-changes", get(handlers::admin_changes::list))
         .route(
             "/api/v1/admin-changes/{id}/rollback",
