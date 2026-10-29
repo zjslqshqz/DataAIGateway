@@ -305,6 +305,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.mcp.allow_inline_credentials,
         identity.clone(),
     )
+    // §30: time-boxed read-only cross-tenant support windows.
+    .with_support_sessions(storage.support_sessions())
     // Lets POST/DELETE /api/v1/mcp/external refresh the federated tool list
     // before responding (§18.3).
     .with_federation(federation.clone());

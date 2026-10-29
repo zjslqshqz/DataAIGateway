@@ -30,6 +30,7 @@ pub mod retention;
 pub mod role_grant;
 pub mod settings;
 pub mod sort;
+pub mod support_session;
 pub mod tenant;
 pub mod tool_policy;
 pub mod user;
@@ -59,6 +60,7 @@ pub use settings::{
     RETENTION_OVERRIDE_PREFIX,
 };
 pub use sort::{SortDirection, SortSpec};
+pub use support_session::{NewSupportSession, SupportSession, SupportSessionRepo};
 pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantOverview, TenantRepo, TenantSort};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo, UserSort};
@@ -138,6 +140,11 @@ impl Storage {
 
     pub fn column_masks(&self) -> ColumnMaskRepo {
         ColumnMaskRepo::new(self.pool.clone())
+    }
+
+    /// §30: time-boxed read-only support windows.
+    pub fn support_sessions(&self) -> SupportSessionRepo {
+        SupportSessionRepo::new(self.pool.clone())
     }
 
     pub fn role_grants(&self) -> RoleGrantRepo {

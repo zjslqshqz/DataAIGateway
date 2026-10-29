@@ -171,7 +171,10 @@ pub fn build_state_with_identity(
         TEST_TENANT,
         false,
         identity,
-    );
+    )
+    // §30: every harness gets the support-session repo so the header path is
+    // exercised for real (the pool may be lazy on tests that never read).
+    .with_support_sessions(platform_storage::SupportSessionRepo::new(pool.clone()));
 
     let app = build_router(state.clone());
     Harness { state, app, auth }

@@ -11,8 +11,8 @@ use platform_core::{
 };
 use platform_mcp_server::{PromptSpec, ResourceSpec, BASE_TOOLS};
 use platform_storage::{
-    ApiKey, ColumnMask, DataSourceRecord, MaskStrategy, SortDirection, SortSpec, TenantOverview,
-    UsageSummary, User,
+    ApiKey, ColumnMask, DataSourceRecord, MaskStrategy, SortDirection, SortSpec, SupportSession,
+    TenantOverview, UsageSummary, User,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -942,6 +942,38 @@ impl From<TenantOverview> for TenantOverviewDto {
             mcp_targets: row.mcp_targets,
             usage: TenantUsageDto { calls: row.calls },
             last_admin_change_at: row.last_admin_change_at,
+        }
+    }
+}
+
+/// Body of `POST /api/v1/platform/support-sessions` (§30.2).
+#[derive(Debug, Deserialize)]
+pub struct OpenSupportSessionRequest {
+    pub tenant_id: String,
+    pub reason: String,
+    #[serde(default)]
+    pub ttl_secs: Option<i64>,
+}
+
+/// One support window on the wire (§30.2).
+#[derive(Debug, Serialize)]
+pub struct SupportSessionDto {
+    pub id: String,
+    pub target_tenant: String,
+    pub reason: String,
+    pub expires_at: DateTime<Utc>,
+    /// Requested length; derived from the stored timestamps on reads.
+    pub ttl_secs: i64,
+}
+
+impl From<SupportSession> for SupportSessionDto {
+    fn from(row: SupportSession) -> Self {
+        Self {
+            ttl_secs: (row.expires_at - row.created_at).num_seconds(),
+            id: row.id,
+            target_tenant: row.target_tenant,
+            reason: row.reason,
+            expires_at: row.expires_at,
         }
     }
 }

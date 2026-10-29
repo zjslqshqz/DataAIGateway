@@ -16,6 +16,7 @@ pub mod permissions;
 pub mod platform;
 pub mod roles;
 pub mod settings;
+pub mod support;
 pub mod tenants;
 pub mod usage;
 pub mod users;
