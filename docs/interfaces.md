@@ -2332,3 +2332,50 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `mysql_non_select_statement_still_runs`（MySQL 容器）：`SHOW TABLES` 正常返回（包装不了的语句仍可用）。
 - 单测 `mysql_wrappable_classifies_statements`：`SELECT` / `WITH` / 带前导注释的 `SELECT` 为真；`SHOW` / `DESCRIBE` / `EXPLAIN` 为假。
 - **反向**：把兜底改回「任何错误都重跑」 ⇒ 第一条变红（SLEEP 跑满 5s 或直接成功）。
+
+## 33. M11 D1 仪表盘统计（2026-10-29 冻结）
+
+> 现状：仪表盘的「今日调用」「平均耗时」「调用趋势」由浏览器拉最近 ≤500 条审计记录现算（`frontend/src/views/dashboard/index.vue`）。超过 500 条/窗口就**静默少算**，且平均耗时只覆盖那 500 条——数字看起来精确，实际是错的。
+
+### 33.1 端点
+
+`GET /api/v1/dashboard/summary?days=<1..=90>`（缺省 **7**）
+
+- 权限 **`datasource:read`**，**仅本租户**（与 §24 同一条边界）。
+- `days` 非整数或不在 `1..=90` ⇒ **400**。
+
+### 33.2 响应
+
+```json
+{
+  "days": 7,
+  "from": "2026-10-23",
+  "to": "2026-10-29",
+  "today_calls": 42,
+  "total_calls": 1234,
+  "failed_calls": 12,
+  "avg_duration_ms": 37,
+  "by_day": [
+    { "date": "2026-10-23", "calls": 10, "failed": 1, "avg_duration_ms": 41 }
+  ]
+}
+```
+
+口径（**唯一来源 `audit_logs`**，与审计页一致）：
+
+- 窗口 = `[今天-(days-1) 的 UTC 00:00, 现在]`；`from` / `to` 为 UTC 日期（含两端）。
+- `calls` 计**所有**审计行（含失败与拒绝）；`failed` 只计 `status <> 'ok'`。
+- `avg_duration_ms` 只对 `duration_ms` 非空的行求平均并四舍五入；无样本 ⇒ **0**。
+- `by_day` **补齐缺失日期**（缺的天给 `calls=0, failed=0, avg_duration_ms=0`），按日期升序，长度恒等于 `days`。
+- `today_calls` 是「今天（UTC）自然日」的调用数，与 `days` 无关。
+- 与 §24 的区别要写清：§24 的用量来自**配额计数器**（只计成功进入治理层的调用），本节来自**审计日志**（含失败）——两个数字本来就不该相等，页面上分别标注来源。
+
+### 33.3 兼容性
+
+纯新增端点；无迁移、无既有响应变化。前端仪表盘改用本节后，趋势图与平均耗时不再受「最多 500 条」限制。
+
+### 33.4 验收与反向用例
+
+- `dashboard_summary_fills_missing_days`（真 PG）：造 3 天数据（含失败行与 `duration_ms = NULL` 行）⇒ `by_day` 长度 = `days`、缺失日为 0、`avg_duration_ms` 只按有样本的算。
+- `dashboard_summary_is_tenant_scoped`（真 PG）：他租户写入更大的计数 ⇒ 不出现。**反向**：去掉 `tenant_id` 过滤 ⇒ 变红。
+- `dashboard_summary_rejects_out_of_range_days`：`days=0` / `days=91` ⇒ 400。

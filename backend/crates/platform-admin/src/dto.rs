@@ -946,6 +946,35 @@ impl From<TenantOverview> for TenantOverviewDto {
     }
 }
 
+/// `GET /api/v1/dashboard/summary?days=<1..=90>` query (§33.1).
+#[derive(Debug, Deserialize)]
+pub struct DashboardQuery {
+    #[serde(default)]
+    pub days: Option<u32>,
+}
+
+/// One UTC day in the dashboard trend (§33.2).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DashboardDayDto {
+    pub date: String,
+    pub calls: i64,
+    pub failed: i64,
+    pub avg_duration_ms: i64,
+}
+
+/// Response of `GET /api/v1/dashboard/summary` (§33.2).
+#[derive(Debug, Serialize)]
+pub struct DashboardSummaryDto {
+    pub days: u32,
+    pub from: String,
+    pub to: String,
+    pub today_calls: i64,
+    pub total_calls: i64,
+    pub failed_calls: i64,
+    pub avg_duration_ms: i64,
+    pub by_day: Vec<DashboardDayDto>,
+}
+
 /// Body of `POST /api/v1/platform/support-sessions` (§30.2).
 #[derive(Debug, Deserialize)]
 pub struct OpenSupportSessionRequest {

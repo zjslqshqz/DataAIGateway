@@ -81,6 +81,10 @@ pub fn build_router(state: AdminState) -> Router {
         )
         .route("/api/v1/audit/logs", get(handlers::audit::query))
         .route("/api/v1/usage", get(handlers::usage::summary))
+        .route(
+            "/api/v1/dashboard/summary",
+            get(handlers::dashboard::summary),
+        )
         .route("/api/v1/admin-changes", get(handlers::admin_changes::list))
         .route(
             "/api/v1/admin-changes/{id}/rollback",
@@ -180,6 +184,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/users"),
     ("PATCH", "/api/v1/users/{id}/role"),
     ("DELETE", "/api/v1/users/{id}"),
+    ("GET", "/api/v1/dashboard/summary"),
     ("GET", "/api/v1/platform/tenants/overview"),
     ("GET", "/api/v1/platform/support-sessions"),
     ("POST", "/api/v1/platform/support-sessions"),

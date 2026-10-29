@@ -41,7 +41,7 @@ use sqlx::PgPool;
 pub use admin_change::{AdminChange, AdminChangeQuery, AdminChangeRepo, NewAdminChange};
 pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
 pub use archive::{ArchiveWriter, CSV_HEADER};
-pub use audit::{AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
+pub use audit::{AuditDaySummary, AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
 pub use column_mask::{ColumnMask, ColumnMaskRepo, MaskStrategy};
 pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo, DataSourceSort};
 pub use external_target::{

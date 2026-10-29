@@ -113,6 +113,7 @@ import PageContainer from '@/layout/PageContainer.vue'
 import AsyncState from '@/components/AsyncState.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as auditApi from '@/api/audit'
+import * as dashboardApi from '@/api/dashboard'
 import * as usageApi from '@/api/usage'
 import { useDataSourceStore } from '@/stores/datasource'
 import { errorMessage } from '@/utils/errorMessage'
@@ -160,51 +161,28 @@ function isoDaysAgo(days: number): string {
   return d.toISOString()
 }
 
-function startOfToday(): string {
-  const d = new Date()
-  d.setHours(0, 0, 0, 0)
-  return d.toISOString()
-}
-
-function buildTrend(items: AuditLog[], days: number): { date: string; count: number }[] {
-  const buckets: { date: string; count: number }[] = []
-  const idx = new Map<string, number>()
-  for (let i = days - 1; i >= 0; i--) {
-    const d = new Date()
-    d.setDate(d.getDate() - i)
-    const key = d.toISOString().slice(0, 10)
-    idx.set(key, buckets.length)
-    buckets.push({ date: key, count: 0 })
-  }
-  for (const item of items) {
-    const key = String(item.created_at).slice(0, 10)
-    const i = idx.get(key)
-    if (i != null) buckets[i].count += 1
-  }
-  return buckets
-}
-
 async function load() {
   loading.value = true
   error.value = ''
   try {
     await dsStore.fetchList({ page: 1, page_size: 100 })
     const now = new Date().toISOString()
-    const today = await auditApi.query({ from: startOfToday(), to: now, page: 1, page_size: 1 })
-    todayCalls.value = today.total
-    const span = await auditApi.query({
-      from: isoDaysAgo(rangeDays.value - 1),
-      to: now,
-      page: 1,
-      page_size: 500,
-    })
-    recent.value = span.items.slice(0, 10)
-    trend.value = buildTrend(span.items, rangeDays.value)
-    const usage = await usageApi.get(rangeDays.value)
+    // §33：统计口径由服务端聚合（此前只在浏览器里对最近 ≤500 条现算，超出就少算）。
+    const [stats, span, usage] = await Promise.all([
+      dashboardApi.summary(rangeDays.value),
+      auditApi.query({
+        from: isoDaysAgo(rangeDays.value - 1),
+        to: now,
+        page: 1,
+        page_size: 10,
+      }),
+      usageApi.get(rangeDays.value),
+    ])
+    todayCalls.value = stats.today_calls
+    avgLatency.value = stats.avg_duration_ms
+    trend.value = stats.by_day.map((day) => ({ date: day.date, count: day.calls }))
+    recent.value = span.items
     topTools.value = usage.by_tool
-    avgLatency.value = span.items.length
-      ? Math.round(span.items.reduce((a, l) => a + (l.duration_ms ?? 0), 0) / span.items.length)
-      : 0
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
