@@ -2300,3 +2300,35 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `system_check_reports_degraded`（真 PG16 + 真二进制）：`audit.archive_dir` 指向不可写路径 ⇒ HTTP **503**、`status=degraded`、`archive_dir.ok=false`，**其余项仍为 ok**（证明是逐项判定而不是整体短路）。
 - `system_check_does_not_leak_secrets`：响应文本不含 DSN 片段、主密钥 base64、`SELECT` 等 SQL 关键字。
 - **反向**：把「任一失败 ⇒ 503」改成恒 200 ⇒ 第二条变红。
+
+## 32. M11 B3 语句超时口径（2026-10-29 冻结）
+
+> 复核结论：**PostgreSQL 半边已落地**（事务内 `SET LOCAL statement_timeout`）；**MySQL 用的是派生表 + `MAX_EXECUTION_TIME` 提示**；SQLite 没有任何语句级超时。本节不改机制，只修一处会让超时失效的兜底。
+
+### 32.1 各方言口径（冻结）
+
+| 方言 | 机制 | 作用域 |
+|---|---|---|
+| PostgreSQL | 事务内 `SET LOCAL statement_timeout = <ms>`（只读再加 `SET TRANSACTION READ ONLY`） | 单条语句 |
+| MySQL | `SELECT /*+ MAX_EXECUTION_TIME(<ms>) */ * FROM (<sql>) AS _guarded` | 单条语句 |
+| SQLite | **没有**语句级超时（sqlx 未暴露 `sqlite3_interrupt`），只有调用方外层 deadline | — |
+
+超时值取 `DataSourceSpec.statement_timeout_secs`（缺省 15，最小按 1 计）。
+
+### 32.2 MySQL 兜底规则（本次修正）
+
+- 只有 **SELECT / WITH** 会被包进派生表；其余语句（`SHOW` / `DESCRIBE` / `EXPLAIN` …）**原样执行**，依赖外层 deadline。
+- 包装后的语句**失败即失败**，不得再原样重跑：`MAX_EXECUTION_TIME` 触发时 MySQL 返回 **3024**，旧实现把这条错误当成「语句不能包装」而原样重跑，等于**静默取消超时**，慢查询会一直跑到底。
+- 旧行为（任何错误都重跑一次）**废止**。
+
+### 32.3 兼容性
+
+- 纯行为修正：无 Schema、无 HTTP 接口变化；`fingerprint` 仍**不含** `statement_timeout_secs`（改超时不需要重建连接池）。
+- SQLite 的缺口**明确保留**并记录在此，不再声称「三方言都有语句级超时」。
+
+### 32.4 验收与反向用例
+
+- `mysql_statement_timeout_cancels_slow_select`（MySQL 容器）：`statement_timeout_secs = 1` + `SELECT SLEEP(5)` ⇒ 返回错误且耗时 **< 4s**。
+- `mysql_non_select_statement_still_runs`（MySQL 容器）：`SHOW TABLES` 正常返回（包装不了的语句仍可用）。
+- 单测 `mysql_wrappable_classifies_statements`：`SELECT` / `WITH` / 带前导注释的 `SELECT` 为真；`SHOW` / `DESCRIBE` / `EXPLAIN` 为假。
+- **反向**：把兜底改回「任何错误都重跑」 ⇒ 第一条变红（SLEEP 跑满 5s 或直接成功）。
