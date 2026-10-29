@@ -96,6 +96,13 @@ export default {
     duplicate: '该列已存在',
     saved: '已保存，下一次调用即生效',
     strategies: { full: '全掩码', partial: '保留首尾', null: '置空' },
+    preview: '试算',
+    previewTitle: '试算 · {column}',
+    previewHint: '用当前（可未保存的）策略试算一个样例值；结果与调用出口完全一致，不会读取数据源。',
+    previewPlaceholder: "输入一个样例值，如 alice{'@'}example.com",
+    previewRun: '试算',
+    previewResult: '脱敏后',
+    previewNull: 'null（该列返回 null）',
   },
   datasource: {
     list: '数据源列表',

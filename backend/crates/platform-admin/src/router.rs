@@ -32,6 +32,10 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::column_masks::list).put(handlers::column_masks::replace),
         )
         .route(
+            "/api/v1/datasources/{id}/column-masks/preview",
+            post(handlers::column_masks::preview),
+        )
+        .route(
             "/api/v1/api-keys",
             get(handlers::api_keys::list).post(handlers::api_keys::create),
         )
@@ -157,6 +161,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/mcp/sql/precheck"),
     ("GET", "/api/v1/audit/logs"),
     ("GET", "/api/v1/admin-changes"),
+    ("POST", "/api/v1/datasources/{id}/column-masks/preview"),
     ("POST", "/api/v1/admin-changes/{id}/rollback"),
     ("GET", "/api/v1/audit/logs/export"),
     ("GET", "/api/v1/settings"),
