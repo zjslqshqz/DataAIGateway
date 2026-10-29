@@ -585,6 +585,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **e2e**：`19-column-masks.spec.ts` 覆盖「建数据源 → 加掩码 → 保存 → 重开可见 → 删除回空态」。
     - **边界**：UI 不改变掩码语义；保存是整体替换（与服务端 §25.3 一致）。
     - **未覆盖**：策略预览（展示脱敏后的样例值）、按表 / 按角色粒度。
+41. **E1 设计稿（2026-10-29，文档，待评审）**：新增 `docs/e1-replay-design.md` —— 审计→fixture→回放→diff 的完整提案：数据来源与两条录制路径（审计直录 / 捕获重放）、fixture JSON 格式、diff 维度（status / error_code / columns / row_count / first_row_hash；不含 duration）、两期拆分（E1a 回放骨架 + 3 条只读用例；E1b 捕获与报告）、只读工具边界与 fixture 敏感数据约定、4 个待决策项（捕获环境 / 存放位置 / CI 归属 / 失败策略）。**尚未动码，也未冻结契约**。
+
+
 
     - **未覆盖**：前端入口（用户页「查看权限」抽屉）、e2e；跨租户治理。
 
