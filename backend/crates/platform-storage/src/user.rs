@@ -19,6 +19,8 @@ pub struct User {
     /// Argon2id hash — never log this.
     pub password_hash: String,
     pub role: Role,
+    /// Token generation (§23): a JWT is only accepted while its `ver` matches.
+    pub token_version: u32,
     pub created_at: DateTime<Utc>,
 }
 
@@ -29,6 +31,7 @@ struct UserRow {
     username: String,
     password_hash: String,
     role: String,
+    token_version: i32,
     created_at: DateTime<Utc>,
 }
 
@@ -40,6 +43,7 @@ impl UserRow {
             username: self.username,
             password_hash: self.password_hash,
             role: self.role.parse()?,
+            token_version: self.token_version.max(0) as u32,
             created_at: self.created_at,
         })
     }
@@ -136,7 +140,7 @@ impl UserRepo {
         let row = sqlx::query_as::<_, UserRow>(
             "INSERT INTO users (id, tenant_id, username, password_hash, role) \
              VALUES ($1, $2, $3, $4, $5) \
-             RETURNING id, tenant_id, username, password_hash, role, created_at",
+             RETURNING id, tenant_id, username, password_hash, role, token_version, created_at",
         )
         .bind(new.id)
         .bind(new.tenant_id)
@@ -150,13 +154,31 @@ impl UserRepo {
 
     pub async fn get(&self, id: &str) -> Result<Option<User>, PlatformError> {
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
              FROM users WHERE id = $1",
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await?;
         row.map(UserRow::into_user).transpose()
+    }
+
+    /// Bump the user's token generation (§23). Returns the new version, or
+    /// `None` when the id is unknown / belongs to another tenant.
+    pub async fn bump_token_version(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<u32>, PlatformError> {
+        let row = sqlx::query_scalar::<_, i32>(
+            "UPDATE users SET token_version = token_version + 1 \
+             WHERE tenant_id = $1 AND id = $2 RETURNING token_version",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|value| value.max(0) as u32))
     }
 
     /// Look up by the `(tenant_id, username)` unique key — the login path.
@@ -166,7 +188,7 @@ impl UserRepo {
         username: &str,
     ) -> Result<Option<User>, PlatformError> {
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
              FROM users WHERE tenant_id = $1 AND username = $2",
         )
         .bind(tenant_id)
@@ -178,7 +200,7 @@ impl UserRepo {
 
     pub async fn list_by_tenant(&self, tenant_id: &str) -> Result<Vec<User>, PlatformError> {
         let rows = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
              FROM users WHERE tenant_id = $1 ORDER BY created_at ASC",
         )
         .bind(tenant_id)
@@ -203,7 +225,7 @@ impl UserRepo {
             None => order_clause("created_at", SortDirection::Asc),
         };
         let mut qb = QueryBuilder::<Postgres>::new(
-            "SELECT id, tenant_id, username, password_hash, role, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
              FROM users WHERE tenant_id = ",
         );
         qb.push_bind(tenant_id);
@@ -232,7 +254,7 @@ impl UserRepo {
         id: &str,
     ) -> Result<Option<User>, PlatformError> {
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
              FROM users WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)

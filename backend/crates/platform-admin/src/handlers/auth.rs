@@ -171,11 +171,13 @@ pub async fn login(
     // to the "no such user" answer above (§4.1).
     verify_password(&req.password, &user.password_hash)?;
 
-    let token = state.auth.issue_token(
+    // §23: carry the account's current token generation so a later revoke wins.
+    let token = state.auth.issue_token_with_version(
         user.id.clone(),
         user.tenant_id.clone(),
         user.role,
         Vec::new(),
+        user.token_version,
     )?;
     let expires_at = Utc::now().timestamp() + state.auth.ttl_secs() as i64;
 

@@ -1535,6 +1535,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 | `api_key.revoke`（v3b） | key id | `{name, role, revoked_at}` → `{revoked:true}` | 否（不复活已吊销密钥） |
 | `mcp_external.create`（v3b） | 目标 id | `null` → `{name,url,transport,enabled,auth_kind}` | **是**（回滚 = 删除该目标） |
 | `mcp_external.delete`（v3b） | 目标 id | 同上 → `null` | 否（`auth_ref` 不可复原） |
+| `user.revoke_tokens`（v3c，§23） | 用户 id | `{token_version}` → `{token_version}` | 否（吊销后必须重登） |
 
 ### 22.2 写入时序
 
@@ -1576,6 +1577,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `api_key_create_is_recorded_and_rolled_back`（v3b）：签发 → 记录 `api_key.create`（before = null，after 不含明文 / hash）→ 回滚后该 key 变为已吊销。
 - `mcp_external_create_is_recorded_and_rolled_back`（v3b）：注册外部目标 → 记录 → 回滚后 `GET /api/v1/mcp/external` 不再包含它。
 - `identity_rollback_requires_matching_permission`（v3b）：无 `tenant:manage` / `datasource:write` 的角色回滚对应动作 403。
+- `revoke_tokens_is_recorded_but_not_reversible`（v3c，§23）：吊销 → 记录 `user.revoke_tokens` → 回滚 400。
 - 前端 `/admin-changes`：列表 + action 筛选 + 详情（before/after）+ 可回滚项的确认按钮；`pnpm verify` 通过。
 
 ### 22.7 数据面快照与回滚（v3，2026-10-29）
@@ -1609,3 +1611,61 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `tenant.create` / `tenant.delete` / `api_key.revoke` / `mcp_external.delete` **不可回滚**：分别是「删租户语义」「级联删除 + 归档」「不复活已吊销密钥」「`auth_ref` 不可复原」。回滚这类行仍返回 **400**（`reversible = false`）。
 
 **兼容性**：纯加法（新 action 取值 + 新回滚分支），v1 / v2 / v3 行为逐字节不变；无迁移、无表结构变更。前端 `ACTIONS` 词表追加 7 项，旧的 action 值不受影响。
+
+## 23. M12 A3 令牌吊销与降权即时生效（2026-10-29 冻结）
+
+> 依据 `docs/dev-plan-v4.md` §4 A3。现状：JWT 有效期 1 小时，角色 / 归属只存在于 claim 里，降权或删号后旧令牌仍可用满 1 小时。本节把「每请求按共享 PostgreSQL 复核身份」冻结为契约——多副本无需协调，因为所有副本读同一张 `users` 表。
+
+### 23.1 存储与令牌
+
+- 迁移 `013_user_token_version.sql`：`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0;`（无索引，主键查询已覆盖）。
+- `Claims` 新增 `ver: u32`（序列化名 `ver`，`#[serde(default)]` ⇒ 缺失按 `0`）。登录签发时写入该用户当前的 `token_version`。
+- `UserRepo::bump_token_version(tenant_id, id)` 原子自增并返回新值；用户不存在 / 跨租户 ⇒ `None`。
+
+### 23.2 每请求复核（REST 与 MCP 同一口径）
+
+验签通过后，按 `sub` 查一次 `users`：
+
+| 情况 | 结果 |
+|---|---|
+| 用户不存在（已删除） | **401** |
+| `users.token_version != claims.ver` | **401**（已吊销） |
+| 通过 | `TenantContext.tenant_id / role` **取自数据库行**；`datasource_ids` 仍取自 claim |
+
+- 失败一律映射为 401，不区分原因（不泄露用户是否存在）。
+- 复核是**每次请求**的（无进程内缓存），与 API Key 路径（§18.2）同量级：一次主键查询。
+- 生效语义：角色变更、用户删除、显式吊销均在**下一个请求**生效，无需等待令牌过期。
+
+### 23.3 吊销端点
+
+`POST /api/v1/users/{id}/tokens/revoke`：权限 **`user:manage`**，仅本租户（跨租户 404），成功 **204**，原子 `token_version += 1`。
+
+- 幂等：重复调用继续 +1，仍 204；该用户所有已签发令牌立即失效，需重新登录。
+- 角色变更**不**自动 bump：降权已由 §23.2 的库内角色即时生效，bump 只会无谓踢掉会话。
+- 留痕：记 `user.revoke_tokens`（§22.1，`before/after = {token_version}`，不可回滚）。
+
+### 23.4 装配
+
+- `platform-auth` 定义 `IdentityGuard` trait（`async fn resolve(&Claims) -> Result<TenantContext, PlatformError>`），并提供 `NoopIdentity`（原样返回 claim，仅测试 / 无库场景）。
+- `platform-gateway::DbIdentity` 用 `UserRepo` 实现该 trait。
+- REST（`platform-admin::require_auth`）与 MCP（`JwtSdkAuthProvider` / `JwtAuth`）都持有同一个 guard；`platform-server` 启动时装配 `DbIdentity`。
+- 未装配 guard 的实现（单元测试）保持纯 claim 解析——生产装配点只有 `platform-server`，并由 `tests/token_identity_http.rs` 覆盖真实路径。
+
+### 23.5 可观测
+
+- 新增 counter `platform_token_rejected_total{reason}`，`reason` ∈ `missing_user` / `version_mismatch`（REST 与 MCP 共用同一指标名）。
+
+### 23.6 兼容性
+
+- 旧令牌无 `ver` ⇒ 按 0 处理；迁移后既有用户 `token_version = 0`，**升级不强制重登**。
+- 纯加法：无响应字段变化，无错误码变化（401 仍是 401）。
+- 代价：每个受保护请求多一次主键查询；不含缓存，避免多副本失效窗口。
+
+### 23.7 验收与反向用例
+
+- `demoted_admin_loses_privileges_immediately`：admin 令牌 → 该用户被改为 viewer → 同一令牌调 `GET /api/v1/users` ⇒ **403**。反向：把角色取回 claim（忽略库内角色）⇒ 200，必红。
+- `revoked_token_is_rejected`：登录 → `POST /users/{id}/tokens/revoke` → 同一令牌 ⇒ **401**。反向：去掉 `ver` 比较 ⇒ 200，必红。
+- `deleted_user_token_is_rejected`：删除用户 → 同一令牌 ⇒ **401**。
+- `legacy_token_without_ver_still_works`：手工签发不带 `ver` 的令牌（等价 0）⇒ 通过（兼容性）。
+- `revoke_requires_user_manage`：operator 调吊销 ⇒ **403**。
+- `revoke_tokens_is_recorded_but_not_reversible`：见 §22.6（v3c）。

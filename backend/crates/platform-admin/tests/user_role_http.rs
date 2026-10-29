@@ -178,8 +178,16 @@ async fn admin_cannot_change_their_own_role() {
         "message should name the rule: {envelope}"
     );
 
-    // The stored role is unchanged.
-    let (status, envelope) = call(&harness.app, "GET", "/api/v1/users", Some(&admin), None).await;
+    // The stored role is unchanged. Explicit page size: the shared test DB
+    // accumulates users across binaries, and the default page is 20.
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/users?page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert_eq!(status.as_u16(), 200);
     let me = envelope["data"]["items"]
         .as_array()

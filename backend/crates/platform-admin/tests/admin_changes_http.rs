@@ -122,7 +122,16 @@ async fn role_change_is_recorded_and_rolled_back() {
     let (status, envelope) = call(&harness.app, "POST", &rollback, Some(&admin), None).await;
     assert_eq!(status.as_u16(), 200, "rollback: {envelope}");
 
-    let (status, envelope) = call(&harness.app, "GET", "/api/v1/users", Some(&admin), None).await;
+    // Explicit page size: the shared test DB accumulates users across binaries,
+    // and the default page is 20.
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/users?page_size=100",
+        Some(&admin),
+        None,
+    )
+    .await;
     assert_eq!(status.as_u16(), 200);
     let user = envelope["data"]["items"]
         .as_array()
