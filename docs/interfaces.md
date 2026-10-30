@@ -272,6 +272,7 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 | `PLATFORM_STATS_ADDR` | `stats.addr` | 容器内设为 `0.0.0.0:15020`，否则只监听容器回环，host 端口映射抓不到 |
 | `PLATFORM_SERVER_ADDR` | `server.addr` | 可选 |
 | `PLATFORM_MCP_HTTP_ADDR` | `mcp.http_addr` | 可选 |
+| `PLATFORM_RUNTIME_ROLE` | `runtime.role` | **2026-10-30 新增（P2b）**：`all` / `control` / `data`（大小写不敏感）；非法值启动即失败，不静默回退 `all`。用于让同一个镜像按 Deployment 切角色，无需为每个角色维护一份 ConfigMap。 |
 
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
 未设置的环境变量不改变配置；覆盖后仍要跑一次 `validate()`。
@@ -2430,7 +2431,7 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 
 ---
 
-## 35. 数据面角色与主备探针（2026-10-30 冻结；**P2 代码已实现**，部署拆分待做，见 progress §7 #58）
+## 35. 数据面角色与主备探针（2026-10-30 冻结；**P2 代码已实现**，部署拆分见 progress §7 #59）
 
 > 本条在**编码前**冻结：现状是单进程三监听、单副本 `Recreate`，重启窗口内服务全断，且 3001 没有独立探针。
 

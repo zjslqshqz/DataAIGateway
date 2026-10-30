@@ -28,6 +28,20 @@ app.kubernetes.io/name: dataaigateway
 app.kubernetes.io/component: app
 {{- end -}}
 
+{{/* P2b：数据面资源共用一套标签，只把 component 换成 data。 */}}
+{{- define "dataaigateway.dataLabels" -}}
+helm.sh/chart: {{ include "dataaigateway.chart" . }}
+app.kubernetes.io/name: dataaigateway
+app.kubernetes.io/component: data
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "dataaigateway.dataSelectorLabels" -}}
+app.kubernetes.io/name: dataaigateway
+app.kubernetes.io/component: data
+{{- end -}}
+
 {{/* Secret holding database-url / jwt-secret / master-key (+ optional bootstrap admin). */}}
 {{- define "dataaigateway.secretName" -}}
 {{- if .Values.secrets.create -}}

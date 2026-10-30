@@ -18,18 +18,31 @@ pub fn load(path: &Path) -> anyhow::Result<AppConfig> {
     let mut cfg = AppConfig::from_file(path)
         .with_context(|| format!("failed to load config `{}`", path.display()))?;
 
-    apply_env_overrides(&mut cfg);
+    apply_env_overrides(&mut cfg)?;
 
     cfg.validate().context("invalid configuration")?;
     Ok(cfg)
 }
 
 /// Frozen env-override whitelist (`docs/interfaces.md` §7).
-fn apply_env_overrides(cfg: &mut AppConfig) {
+fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     apply("DATABASE_URL", &mut cfg.database.url);
     apply("PLATFORM_SERVER_ADDR", &mut cfg.server.addr);
     apply("PLATFORM_STATS_ADDR", &mut cfg.stats.addr);
     apply("PLATFORM_MCP_HTTP_ADDR", &mut cfg.mcp.http_addr);
+
+    // §35（P2b，2026-10-30）：同一个镜像要能按 Deployment 切成 control / data，
+    // 不必为每个角色维护一份 ConfigMap。非法值直接失败（不回退 all）。
+    if let Ok(value) = std::env::var("PLATFORM_RUNTIME_ROLE") {
+        let value = value.trim();
+        if !value.is_empty() {
+            cfg.runtime.role = value
+                .parse()
+                .map_err(|e| anyhow::anyhow!("PLATFORM_RUNTIME_ROLE: {e}"))?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Overwrite `target` when `var` is set to a non-empty value.
@@ -85,6 +98,19 @@ mod tests {
         let cfg = load(&path).unwrap();
         assert_eq!(cfg.database.url, "postgres://localhost/platform");
         assert_eq!(cfg.stats.addr, "127.0.0.1:15020");
+
+        // §35：角色覆盖（P2b）——同一镜像按 env 切成 data，非法值必须失败。
+        std::env::set_var("PLATFORM_RUNTIME_ROLE", "data");
+        let cfg = load(&path).unwrap();
+        assert_eq!(cfg.runtime.role, platform_core::RuntimeRole::Data);
+
+        std::env::set_var("PLATFORM_RUNTIME_ROLE", "worker");
+        let err = format!("{:#}", load(&path).unwrap_err());
+        assert!(
+            err.contains("unknown runtime role"),
+            "非法角色必须拒绝启动（否则会静默按 all 跑）: {err}"
+        );
+        std::env::remove_var("PLATFORM_RUNTIME_ROLE");
 
         std::env::remove_var(JWT_VAR);
     }

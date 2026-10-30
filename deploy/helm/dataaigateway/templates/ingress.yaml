@@ -24,6 +24,17 @@ spec:
     - host: {{ .Values.ingress.host | quote }}
       http:
         paths:
+          {{- if .Values.dataPlane.enabled }}
+          # P2b：拆数据面后，/mcp 直连数据面 Service（控制面 role=control 不监听 3001，
+          # 仍走 nginx 会 502）。更长前缀优先，所以 / 的规则不受影响。
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "dataaigateway.fullname" . }}-data
+                port:
+                  number: 3001
+          {{- end }}
           - path: {{ .Values.ingress.path }}
             pathType: {{ .Values.ingress.pathType }}
             backend:

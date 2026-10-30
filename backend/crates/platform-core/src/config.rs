@@ -85,6 +85,24 @@ impl RuntimeRole {
     }
 }
 
+impl std::str::FromStr for RuntimeRole {
+    type Err = String;
+
+    /// 解析 `all` / `control` / `data`（大小写不敏感，两端空白忽略）。
+    /// 非法值返回错误而不是回退到 `all`：静默回退会让 `role=data` 的部署
+    /// 悄悄变成「三监听」，故障排查时毫无线索。
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "all" => Ok(RuntimeRole::All),
+            "control" => Ok(RuntimeRole::Control),
+            "data" => Ok(RuntimeRole::Data),
+            other => Err(format!(
+                "unknown runtime role `{other}` (expected all|control|data)"
+            )),
+        }
+    }
+}
+
 impl Default for RuntimeConfig {
     fn default() -> Self {
         // 默认打开：单实例下只是多一把锁，行为不变；多副本下才是正确性所需。

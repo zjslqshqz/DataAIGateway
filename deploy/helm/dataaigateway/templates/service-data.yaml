@@ -1,0 +1,20 @@
+{{- if .Values.dataPlane.enabled }}
+# P2b（interfaces §35.2）：数据面 Service。Endpoints 只包含 **Ready** 的 Pod，
+# 而 standby 的 /system/check 是 503 ⇒ 自动被摘掉，流量只会打到持锁的 leader。
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}-data
+  labels:
+    {{- include "dataaigateway.dataLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: dataaigateway
+    app.kubernetes.io/component: data
+  ports:
+    - name: mcp
+      port: 3001
+      targetPort: 3001
+      protocol: TCP
+{{- end }}

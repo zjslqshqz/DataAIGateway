@@ -73,6 +73,23 @@ ingress:
     enabled: true
     secretName: dataaigateway-tls
 
+# ── 数据面拆分（v5 P2b，interfaces §35）────────────────────────────────
+# 打开后：控制面 Deployment 改 role=control（不再监听 3001），另起一个
+# <fullname>-data Deployment（role=data，2 副本共用 PG 咨询锁选主，只有持锁者
+# 监听 3001 并 Ready），Ingress 的 /mcp 直接指向数据面 Service。
+# 关闭（缺省）时渲染结果与单容器形态逐字节一致。
+dataPlane:
+  enabled: false
+  replicas: 2
+  # 数据面不跑 nginx、不写审计归档，资源可以比控制面小。
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
 networkPolicy:
   enabled: true
   # 按集群实际命名空间改；规则命中容器端口（ingress-nginx 直连 Pod IP，不经 Service）

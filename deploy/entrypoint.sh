@@ -4,6 +4,15 @@
 set -eu
 
 CONFIG="${PLATFORM_CONFIG:-/etc/platform/default.yaml}"
+
+# P2b（interfaces §35 / §7）：同一镜像按角色起。
+# data 角色只跑 platform-server（MCP + 探针 + 指标），不需要 nginx，也不需要 8080；
+# 直接 exec 让 tini 继续做 PID 1 的信号转发。
+if [ "${PLATFORM_RUNTIME_ROLE:-all}" = "data" ]; then
+  echo "[entrypoint] role=data → platform-server only (no nginx)"
+  exec platform-server -f "${CONFIG}"
+fi
+
 echo "[entrypoint] starting platform-server -f ${CONFIG}"
 platform-server -f "${CONFIG}" &
 BACKEND_PID=$!

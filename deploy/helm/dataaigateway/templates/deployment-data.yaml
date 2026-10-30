@@ -1,0 +1,126 @@
+{{- if .Values.dataPlane.enabled }}
+# P2b（interfaces §35）：数据面 Deployment。
+# 与主 Deployment 同一镜像：entrypoint 看到 PLATFORM_RUNTIME_ROLE=data 后**不启动 nginx**，
+# 只跑 platform-server（3000 探针面 / 3001 MCP / 15020 指标）。
+# 主备：2 副本抢 PG 咨询锁 dataaigateway:dataplane，只有持锁者 bind 3001 并 Ready；
+# standby 的 readiness 恒 503 ⇒ 不在 Service Endpoints 里。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}-data
+  labels:
+    {{- include "dataaigateway.dataLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.dataPlane.replicas }}
+  strategy:
+    # 先起新 Pod（standby）再停旧的：交接顺序由咨询锁决定，不依赖副本数。
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: dataaigateway
+      app.kubernetes.io/component: data
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: dataaigateway
+        app.kubernetes.io/component: data
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "15020"
+        prometheus.io/path: "/metrics"
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: app
+          image: {{ include "dataaigateway.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            # 3000 只挂探针面（/api/v1/health + /api/v1/system/check），不挂业务路由。
+            - name: api
+              containerPort: 3000
+            - name: mcp
+              containerPort: 3001
+            - name: metrics
+              containerPort: 15020
+          env:
+            - name: PLATFORM_CONFIG
+              value: /etc/platform/default.yaml
+            {{- if .Values.migrate.enabled }}
+            - name: PLATFORM_SKIP_MIGRATE
+              value: "1"
+            {{- end }}
+            - name: PLATFORM_STATS_ADDR
+              value: "0.0.0.0:15020"
+            # 关键：角色由 env 指定；entrypoint 据此跳过 nginx。
+            - name: PLATFORM_RUNTIME_ROLE
+              value: data
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: database-url
+            - name: PLATFORM_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: jwt-secret
+            - name: PLATFORM_MASTER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "dataaigateway.secretName" . }}
+                  key: master-key
+            - name: RUST_LOG
+              value: info
+          volumeMounts:
+            - name: config
+              mountPath: /etc/platform
+              readOnly: true
+            # 自检会往 archive_dir 写探测文件，只读根下必须给它一个可写卷。
+            - name: audit
+              mountPath: /var/lib/dataaigateway/audit
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            # §35.2：standby 恒 503 ⇒ 摘流量；探针周期 5s ⇒ 2 个周期内接管。
+            httpGet:
+              path: /api/v1/system/check
+              port: 3000
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          livenessProbe:
+            # 只探 3000：standby 本来就不监听 3001，探它会误杀。
+            httpGet:
+              path: /api/v1/health
+              port: 3000
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.dataPlane.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "dataaigateway.fullname" . }}-config
+            items:
+              - key: default.yaml
+                path: default.yaml
+        - name: audit
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+{{- end }}

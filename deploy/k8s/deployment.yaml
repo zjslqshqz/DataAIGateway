@@ -20,6 +20,11 @@
 #     （pvc.yaml 的 accessMode 需改成 ReadWriteMany），且后台循环会随副本各跑一份。
 #     推荐路径是用 Helm chart（deploy/helm/dataaigateway，autoscaling.enabled=true 会
 #     自动校验 accessMode）。手写清单保持 replicas: 1 + Recreate 作为最小可用形态。
+#   - **数据面主备（v5 P2b，interfaces §35）只做在 Helm 里**：`--set dataPlane.enabled=true`
+#     会额外渲染 data Deployment/Service/NetworkPolicy，并把本 Deployment 的 role 自动降为
+#     control、Ingress 的 /mcp 指向数据面 Service。手写清单不提供拆分形态——拆开需要同时改
+#     本文件（role=control）、新增 Service 与 Ingress 路径，分散在多个文件里容易只 apply 一半，
+#     反而造出双写者。单机 / 演示继续用本目录的 all-in-one 形态。
 #   - 探针走容器内 3000（不经 nginx）：liveness = /api/v1/health，readiness =
 #     /api/v1/system/check（interfaces §31：依赖不可用只摘流量，不重启）；
 #     镜像内 curl 已具备（Dockerfile.allinone 安装），故也可改用 exec 探针。

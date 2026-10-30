@@ -761,7 +761,16 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`rust:1.94-slim` 容器内 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo check --workspace --all-targets` 全绿；`platform-core` **34 passed**；真 PG16（`TEST_DATABASE_URL`）下 `platform-server --test system_check` **1 passed**（原 2 个场景 + 新 2 个：standby 不监听 3001 且只 `leader` 失败、释放锁后 30s 内接管并翻绿；实测接管约 5s，落在 2 个探针周期内）；`leader::tests::one_session_holds_the_lock_and_handover_works` 1 passed。
     - **反向用例**：① 去掉 `run_mcp_gated` 的 `!leader.is_leader()` 门禁 ⇒ 用例红（`a standby must not listen on the MCP port ... (the lock gate is missing)`）；② 去掉 `validate()` 的 `role=data` 校验 ⇒ `data_role_requires_leadership_enabled` 红。两处恢复后均转绿。
     - **CI**：PR #164 全部 success（`backend-ci` 4m41s——含 `db-tests` 实跑新场景；`e2e-ci` 4m50s / `coverage-ci` 1m20s / `image-build-ci` 5m52s（`config/**` 变更触发）/ `docs-ci` 11.1s；`frontend-ci` / `security-ci` 按 `ifModify` 跳过）。
-    - **遗留**：**部署拆分（P2b）未做**——仍是单容器 all-in-one（nginx + server），拆 `control` / `data` 两个 Deployment 要同时改 nginx 路由、两个 Service 与 NetworkPolicy，且本沙箱无集群可验证，单独立 PR。真集群的 `kill -9` 故障注入同样未执行（用例用「断开持锁会话」模拟，语义等价：咨询锁随会话释放）。
+    - **部署拆分**：见 #59（P2b）。真集群的 `kill -9` 故障注入未执行（用例用「断开持锁会话」模拟，语义等价：咨询锁随会话释放）。
+
+59. **v5 P2b：数据面拆分部署（Helm，2026-10-30）**：缺省形态不变，`dataPlane.enabled=true` 才渲染拆分。
+    - **入口**：`PLATFORM_RUNTIME_ROLE=data` 时 entrypoint **不启动 nginx**，直接 `exec platform-server`（tini 仍是 PID 1，信号转发不变）。
+    - **配置**：新增 env 覆盖 `PLATFORM_RUNTIME_ROLE`（§7 白名单，`all|control|data`，大小写不敏感；非法值启动即失败，不静默回退 `all`）。
+    - **Helm**：`dataPlane.enabled` 渲染 `<fullname>-data` Deployment（2 副本、readiness `/system/check` periodSeconds 5 / failureThreshold 2、liveness 只探 3000——standby 本来不监听 3001）、Service(3001)、独立 NetworkPolicy；控制面自动注入 `role=control`（否则会与数据面形成双写者）；Ingress 增加 `/mcp` → 数据面 Service（更长前缀优先，`/` 规则不变）。
+    - **手写 `deploy/k8s` 保持单容器形态**：拆分只走 Helm。原因：拆开要同时改 Deployment(role) + 新增 Service + Ingress 路径，分散在多个文件，只 `apply` 一半就会造出双写者；已在 `deploy/k8s/deployment.yaml` 头部写明。
+    - **验证**：`helm lint` 通过；4 种形态（default / hpa / min / `dataPlane.enabled`）经 `kubeconform -strict -kubernetes-version 1.31.0` 共 **38 resources，Valid 38 / Invalid 0 / Errors 0**；默认形态断言「不得出现 data 资源或 `PLATFORM_RUNTIME_ROLE`」；`docker compose config` 与 `docker-compose.dev.yml config` 通过；`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` 通过；`platform-server` config 单测（env 覆盖 + 非法值）1 passed。
+    - **反向用例**：把角色解析改成 `unwrap_or_default()`（非法值静默回退 `all`）⇒ 该单测 FAILED；恢复后转绿。
+    - **未覆盖**：真集群（`kubectl --dry-run=server` / 实际主备切换 / NetworkPolicy 对探针的影响，见 `deploy/k8s/SMOKE-TEST.md`）；数据面专属的 PVC（本形态用 emptyDir 承载 `archive_dir` 自检写入，重启即丢，可接受）。
 
 ---
 

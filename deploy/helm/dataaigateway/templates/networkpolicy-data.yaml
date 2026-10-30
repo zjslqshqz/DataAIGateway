@@ -1,0 +1,39 @@
+{{- if and .Values.dataPlane.enabled .Values.networkPolicy.enabled }}
+# P2b：数据面入站白名单。入口控制器 → 3001（MCP），监控 → 15020，kubelet 探针 → 3000。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "dataaigateway.fullname" . }}-data
+  labels:
+    {{- include "dataaigateway.dataLabels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: dataaigateway
+      app.kubernetes.io/component: data
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+      ports:
+        - protocol: TCP
+          port: 3001
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.monitoringNamespace }}
+      ports:
+        - protocol: TCP
+          port: 15020
+    {{- if .Values.networkPolicy.allowKubeletProbes }}
+    - from:
+        - ipBlock:
+            cidr: {{ .Values.networkPolicy.kubeletCidr }}
+      ports:
+        - protocol: TCP
+          port: 3000
+    {{- end }}
+{{- end }}

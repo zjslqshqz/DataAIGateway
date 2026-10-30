@@ -67,6 +67,12 @@ spec:
             {{- end }}
             - name: PLATFORM_STATS_ADDR
               value: "0.0.0.0:15020"
+            {{- if .Values.dataPlane.enabled }}
+            # P2b：数据面拆出去后，控制面必须显式降为 control —— 否则它也会 bind 3001，
+            # 与数据面形成双写者。entrypoint 只在 role=data 时才跳过 nginx。
+            - name: PLATFORM_RUNTIME_ROLE
+              value: control
+            {{- end }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:

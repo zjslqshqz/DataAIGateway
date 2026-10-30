@@ -126,7 +126,7 @@ runtime.version_sync:
 - 验收：起两个进程，断言只有一处执行 reconcile（在 `audit_log` / 日志计数上验证）；反向用例 —— 去掉 `is_leader` 判断，用例变红。
 
 ### P2 数据面主备
-> **实施状态（2026-10-30）**：代码层已交付（`role` 三值 + 5s 数据面锁 + 条件 bind + `leader` 检查项 + 真 PG 用例与反向用例，见 `progress.md §7 #58`）；部署拆分（control/data 双 Deployment、3001 Service）另立 P2b。
+> **实施状态（2026-10-30）**：代码层已交付（`role` 三值 + 5s 数据面锁 + 条件 bind + `leader` 检查项 + 真 PG 用例与反向用例，见 `progress.md §7 #58`）；部署拆分已交付（Helm `dataPlane.enabled`：data Deployment/Service/NetworkPolicy + 控制面 `role=control` + Ingress `/mcp`，见 §7 #59），手写 `deploy/k8s` 仍保持单容器形态。
 - `role` 配置 + 3001 条件 bind + readiness 增 `leader`；
 - 验收：`kill -9` leader，standby 在 ≤ 2 个探针周期内接管；期间控制面 200 不受影响；反向用例 —— 去掉锁判断，两进程同时 bind 3001 必须被用例抓到。
 

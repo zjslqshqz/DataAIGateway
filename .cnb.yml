@@ -493,6 +493,9 @@ main:
               --set migrate.enabled=false \
               --set ingress.enabled=false \
               --set networkPolicy.enabled=false > /tmp/render-min.yaml
+            # P2b：拆数据面（控制面 control + 数据面 data，/mcp 直连数据面 Service）
+            helm template smoke deploy/helm/dataaigateway \
+              --set dataPlane.enabled=true > /tmp/render-data.yaml
 
             # 反向用例 1：HPA + ReadWriteOnce 必须被模板拒绝（否则上线就是 Multi-Attach）
             if helm template smoke deploy/helm/dataaigateway \
@@ -510,6 +513,16 @@ main:
             grep -q "kind: HorizontalPodAutoscaler" /tmp/render-hpa.yaml
             grep -q "kind: Job" /tmp/render-hpa.yaml
 
+            # P2b 拆数据面：必须有 data Deployment/Service/NetworkPolicy 与 role=control 的控制面；
+            # 默认形态不得出现这些资源（否则单容器部署会被意外改变）。
+            grep -q "name: app-data" /tmp/render-data.yaml
+            grep -q "PLATFORM_RUNTIME_ROLE" /tmp/render-data.yaml
+            grep -q "value: control" /tmp/render-data.yaml
+            grep -q "value: data" /tmp/render-data.yaml
+            grep -q "path: /mcp" /tmp/render-data.yaml
+            ! grep -q "component: data" /tmp/render-default.yaml
+            ! grep -q "PLATFORM_RUNTIME_ROLE" /tmp/render-default.yaml
+
             # digest 固定（生产推荐）：设置 image.digest 后必须渲染成 repo@sha256:...，而不是 repo:tag
             helm template smoke deploy/helm/dataaigateway \
               --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
@@ -519,7 +532,7 @@ main:
             kubeconform -strict -summary -kubernetes-version 1.31.0 \
               -ignore-missing-schemas \
               deploy/k8s/*.yaml \
-              /tmp/render-default.yaml /tmp/render-hpa.yaml /tmp/render-min.yaml
+              /tmp/render-default.yaml /tmp/render-hpa.yaml /tmp/render-min.yaml /tmp/render-data.yaml
 
             # 反向用例 2：拼错字段必须被判红，证明 schema 校验不是恒真
             printf "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: bad\nspec:\n  replicas: 1\n  selector:\n    matchLabels: {app: bad}\n  template:\n    metadata:\n      labels: {app: bad}\n    spec:\n      containers:\n        - name: c\n          image: nginx\n          imagePullPolicyy: Always\n" > /tmp/bad.yaml
