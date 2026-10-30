@@ -772,6 +772,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：把角色解析改成 `unwrap_or_default()`（非法值静默回退 `all`）⇒ 该单测 FAILED；恢复后转绿。
     - **未覆盖**：真集群（`kubectl --dry-run=server` / 实际主备切换 / NetworkPolicy 对探针的影响，见 `deploy/k8s/SMOKE-TEST.md`）；数据面专属的 PVC（本形态用 emptyDir 承载 `archive_dir` 自检写入，重启即丢，可接受）。
 
+60. **发布链路实跑验证：v0.0.3（2026-10-30）**：手动推 tag 验证 `tag_push` 四段链路（`docs/release-runbook.md`）。
+    - **结果**：构建 `cnb-ggd-1k6626eq4` **3/3 pipeline success**（amd64 307.7s / arm64 472.4s / manifest 485.1s）；`v0.0.3` 与 `latest` 指向同一 manifest index `app@sha256:205cab0d6b4a3d3af3811ffe51adced44e0bbfe7b962175dc67f4677c796be32`，内含 `linux/amd64`（`sha256:21d71e04…`）与 `linux/arm64`（`sha256:6b6cdb14…`）两个镜像；SBOM 两份（294239 / 294265 bytes）；v0.0.3 之前的 `latest` 基线为 `sha256:39076e74…`（v0.0.2 amd64）。
+    - **发现 1（流程缺陷）**：`auto_tag` 是**独立事件**，手动推 tag 不触发——本次只有 3 条 `tag_push` 流水线，没有 `event=auto_tag` 的构建，`sync-version` 根本没跑，版本号未对齐。runbook 已按实测更正。修复方向：把 `sync-version` 移进 `tag_push` 作为第 4 条作业（`allowFailure` 保持）。
+    - **发现 2（版本漂移，待决策）**：仓库版本是 `0.1.0`，本次发布却打了 `v0.0.3`（低于仓库版本）；一并存在 `Chart.yaml` `appVersion=0.0.1` 与 `values.image.tag` 为空（缺省取 appVersion）⇒ 不传 `--set image.tag` 的 Helm 安装会拉 `app:0.0.1`。三种收口方式（保留 v0.0.3 并把仓库降到 0.0.3 / 删 tag 重发 v0.1.0 / 直接发 v0.1.1）需发布 owner 定。
+    - **回滚锚点**：旧 `latest` 的 amd64 digest `sha256:39076e74…`（v0.0.2）；`latest` 已指向 v0.0.3，回指命令见 runbook 第 5 节。
+
 ---
 
 ## 8. 配置与环境变量
