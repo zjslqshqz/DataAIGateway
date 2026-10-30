@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use platform_core::{DatabaseType, PlatformError};
+use platform_core::{DatabaseType, Leadership, PlatformError};
 use platform_datasource::{DataSourceHandle, StatementSession};
 use tokio::sync::Mutex;
 
@@ -251,7 +251,7 @@ impl TransactionStore {
 
     /// Fixed 30s sweep over idle / overtime handles. Runs only when the feature
     /// is enabled; the lazy path in `DatabaseTools` covers the rest.
-    pub async fn run_reaper(self: Arc<Self>) {
+    pub async fn run_reaper(self: Arc<Self>, leader: Arc<dyn Leadership>) {
         if !self.cfg.enabled {
             return;
         }
@@ -259,6 +259,11 @@ impl TransactionStore {
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             ticker.tick().await;
+            // 单一写者（dev-plan-v5 §4.2）：回收器只跑一份，否则多副本会互相
+            // 回滚对方仍在使用的事务句柄。
+            if !leader.is_leader() {
+                continue;
+            }
             let now = Instant::now();
             for (id, shared) in self.snapshot().await {
                 let mut entry = shared.lock().await;

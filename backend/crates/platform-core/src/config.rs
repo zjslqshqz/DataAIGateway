@@ -29,6 +29,30 @@ pub struct AppConfig {
     pub audit: AuditConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
+    #[serde(default)]
+    pub runtime: RuntimeConfig,
+}
+
+/// 运行时行为开关（dev-plan-v5 §4.2）。
+///
+/// @@leadership_enabled@@：后台任务（reconcile / 审计清理 / 事务回收 / 联邦刷新）
+/// 是否通过 PostgreSQL 咨询锁选主，只让一个进程执行。
+///
+/// 单实例部署可以关掉（恒为 leader），多副本**必须**打开——否则每个副本都会重复
+/// 跑一遍后台任务，并且会互相干扰（并发 purge、互相回收仍在用的事务）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RuntimeConfig {
+    pub leadership_enabled: bool,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        // 默认打开：单实例下只是多一把锁，行为不变；多副本下才是正确性所需。
+        Self {
+            leadership_enabled: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

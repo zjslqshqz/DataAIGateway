@@ -22,6 +22,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use platform_core::Leadership;
 use secrecy::ExposeSecret;
 use serde_json::Value;
 
@@ -547,9 +548,13 @@ impl FederationBackend {
 
     /// Fixed-interval reconcile loop (section 18.3). Failures are logged and
     /// retried on the next tick; the interval never grows (section 14.1 #16).
-    pub async fn run_refresh_loop(self: Arc<Self>) {
+    pub async fn run_refresh_loop(self: Arc<Self>, leader: Arc<dyn Leadership>) {
         loop {
             tokio::time::sleep(REFRESH_INTERVAL).await;
+            // 单一写者（dev-plan-v5 §4.2）：联邦表的刷新只由 leader 做。
+            if !leader.is_leader() {
+                continue;
+            }
             if let Err(e) = self.refresh().await {
                 tracing::warn!(error = %e, "federated target refresh failed");
             }

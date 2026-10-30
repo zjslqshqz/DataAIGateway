@@ -14,6 +14,7 @@
 mod cli;
 mod config;
 mod health;
+mod leader;
 mod logging;
 mod metrics;
 mod reconcile;
@@ -29,7 +30,7 @@ use axum::{Json, Router};
 use clap::Parser;
 use platform_admin::{build_router, AdminState, ApiResponse, StorageAuditSink};
 use platform_auth::{hash_password, AuthService};
-use platform_core::{GrantStore, HotReloadConfig, PolicyStore, Role};
+use platform_core::{GrantStore, HotReloadConfig, Leadership, PolicyStore, Role};
 use platform_datasource::{
     CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
     EnvResolver,
@@ -55,6 +56,16 @@ async fn main() -> anyhow::Result<()> {
     let cfg = config::load(&args.config)?;
     logging::init(&cfg.logging.level, &cfg.logging.format);
     info!(config = %args.config.display(), "starting platform-server");
+
+    // --- 后台任务单一写者（dev-plan-v5 §4.2）------------------------------
+    // 默认走 PG 咨询锁：单实例只是多一把锁（行为不变），多副本才保证
+    // reconcile / 清理 / reaper / 联邦刷新只有一个执行者。
+    let leader: Arc<dyn Leadership> = if cfg.runtime.leadership_enabled {
+        leader::PgLeader::spawn(cfg.database.url.clone(), leader::WORKER_LOCK_KEY)
+    } else {
+        warn!("runtime.leadership_enabled=false: every replica runs background work");
+        platform_core::always_leader()
+    };
 
     // --- master key (v2 §9.1) -------------------------------------------
     // Required. Read from `PLATFORM_MASTER_KEY` (non-empty) or, failing that,
@@ -164,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
         registry.clone(),
         resolver.clone(),
         cfg.mcp.query_timeout_secs,
+        leader.clone(),
     ));
 
     // Publish `platform_datasource_health` for every registered data source.
@@ -181,6 +193,7 @@ async fn main() -> anyhow::Result<()> {
         hot.clone(),
         storage.audit(),
         storage.settings(),
+        leader.clone(),
     ));
 
     // --- MCP routing (BE-07) --------------------------------------------
@@ -249,7 +262,7 @@ async fn main() -> anyhow::Result<()> {
         max_lifetime_secs: cfg.mcp.transaction_max_lifetime_secs,
         max_open_per_datasource: cfg.mcp.max_open_transactions_per_datasource,
     });
-    tokio::spawn(tools.transactions().run_reaper());
+    tokio::spawn(tools.transactions().run_reaper(leader.clone()));
     let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(tools));
     // Rate limiting + auditing apply to every dispatched call on both surfaces
     // (admin API and MCP transports). The governor reads `rate_limit.*` and
@@ -285,7 +298,7 @@ async fn main() -> anyhow::Result<()> {
         warn!(error = %e, "initial federated target refresh failed; the 30s loop retries");
     }
     // Fixed 30s reconcile, same cadence as the data-source pool loop (§14.1 #16).
-    tokio::spawn(federation.clone().run_refresh_loop());
+    tokio::spawn(federation.clone().run_refresh_loop(leader.clone()));
 
     let mut mcp = McpRouter::with_backend(registry.ids(), backend)
         .with_governor(governor)
