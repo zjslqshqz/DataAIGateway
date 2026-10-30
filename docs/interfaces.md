@@ -2430,7 +2430,7 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 
 ---
 
-## 35. 数据面角色与主备探针（2026-10-30 冻结；**待实现 P2**）
+## 35. 数据面角色与主备探针（2026-10-30 冻结；**P2 代码已实现**，部署拆分待做，见 progress §7 #58）
 
 > 本条在**编码前**冻结：现状是单进程三监听、单副本 `Recreate`，重启窗口内服务全断，且 3001 没有独立探针。
 
@@ -2442,9 +2442,11 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 |---|---|---|---|
 | `all` | 3000 + 3001 + 15020 | 参与选主 | 否（信息项） |
 | `control` | 3000 + 15020 | 参与选主 | 否（信息项） |
-| `data` | 3001 + 15020 | 参与选主 | **是（判定项）** |
+| `data` | 3000（**仅探针面**）+ 3001 + 15020 | 参与选主 | **是（判定项）** |
 
 缺省 `all` 时行为与今天完全一致。
+
+> **2026-10-30 订正（P2 实施时发现）**：原表写 `data` 只监听 3001 + 15020，但 §35.2/§35.3 又要求 standby 的 `/system/check` 返回 503，而 k8s readiness 探的就是 3000 —— 两者不可能同时成立（探针永远失败 ⇒ Pod 永 NotReady）。现明确：`data` 也绑定 3000，但**只挂 `/api/v1/health` 与 `/api/v1/system/check`**，不挂任何业务路由；业务路由仍只在 `all` / `control`。这是加法（`all` 行为不变），无需新增错误码或字段。
 
 ### 35.2 数据面主备
 
@@ -2477,7 +2479,7 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `/system/check` 的 `status` 取值（`ok` / `degraded`）不变，仅新增一个 `checks` 项；
 - 单容器部署（compose 单服务 / k8s 单 Deployment）可继续用 `all`，无需改动。
 
-### 35.6 验收与反向用例（实现时补齐）
+### 35.6 验收与反向用例（已补齐，2026-10-30）
 
 - `kill -9` leader：standby 在 ≤2 个探针周期内 Ready 并接管，`/api/v1/health` 全程 200；
 - 拆分形态 e2e：现有 14 个 Playwright spec 零改动通过（前端只打 8080）；

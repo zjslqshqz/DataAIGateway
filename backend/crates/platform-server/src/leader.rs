@@ -18,12 +18,23 @@ use tracing::{info, warn};
 /// 重新竞争 / 保活的固定间隔（禁止累加）。
 pub const LEADERSHIP_TICK: Duration = Duration::from_secs(30);
 
+/// 数据面锁的竞争间隔（interfaces §35.2）。
+///
+/// 契约要求 standby 在 **≤2 个探针周期**（periodSeconds: 5）内接管。后台写者锁用
+/// 30s 是为了少打扰数据库，但数据面用 30s 会让故障转移慢到 30s 以上，所以单独取 5s。
+pub const DATA_PLANE_TICK: Duration = Duration::from_secs(5);
+
 /// 后台任务的写者角色（锁的哈希键）。
 pub const WORKER_LOCK_KEY: &str = "dataaigateway:worker";
+
+/// 数据面（MCP 3001）的写者角色（interfaces §35.2）。
+pub const DATA_LOCK_KEY: &str = "dataaigateway:dataplane";
 
 /// 基于 PG 咨询锁的 `Leadership`。
 pub struct PgLeader {
     held: Arc<AtomicBool>,
+    /// 每次领导权变化时发一条（供数据面在丢锁瞬间关闭监听）。
+    events: tokio::sync::watch::Sender<bool>,
 }
 
 impl Leadership for PgLeader {
@@ -35,10 +46,31 @@ impl Leadership for PgLeader {
 impl PgLeader {
     /// 起一个常驻任务去竞争锁；返回可直接交给各循环的句柄。
     pub fn spawn(database_url: String, key: &'static str) -> Arc<PgLeader> {
+        Self::spawn_with_tick(database_url, key, LEADERSHIP_TICK)
+    }
+
+    /// 同上，但自定义竞争/保活间隔（数据面用更短的 `DATA_PLANE_TICK`）。
+    pub fn spawn_with_tick(
+        database_url: String,
+        key: &'static str,
+        tick: Duration,
+    ) -> Arc<PgLeader> {
         let held = Arc::new(AtomicBool::new(false));
-        let handle = Arc::new(PgLeader { held: held.clone() });
-        tokio::spawn(contend(database_url, key, held));
+        let (events, _) = tokio::sync::watch::channel(false);
+        let handle = Arc::new(PgLeader {
+            held: held.clone(),
+            events: events.clone(),
+        });
+        tokio::spawn(contend(database_url, key, held, events, tick));
         handle
+    }
+
+    /// 订阅领导权变化（初值 = 当前状态）。
+    ///
+    /// 数据面用它实现「丢锁即关闭 3001」：轮询 is_leader() 会有最长 30s 的双写者窗口，
+    /// 而 watch 在丢锁的那一刻就能唤醒。
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.events.subscribe()
     }
 }
 
@@ -63,7 +95,21 @@ fn set_leader_gauge(key: &str, leader: bool) {
     });
 }
 
-async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
+/// 统一发布领导权状态：原子量（供 is_leader）、指标（供告警）、watch（供数据面）。
+fn publish(key: &str, leader: bool, held: &AtomicBool, events: &tokio::sync::watch::Sender<bool>) {
+    held.store(leader, Ordering::Relaxed);
+    set_leader_gauge(key, leader);
+    // 无订阅者时 send 会失败，属正常；忽略即可。
+    let _ = events.send(leader);
+}
+
+async fn contend(
+    url: String,
+    key: &'static str,
+    held: Arc<AtomicBool>,
+    events: tokio::sync::watch::Sender<bool>,
+    tick: Duration,
+) {
     let mut conn: Option<PgConnection> = None;
     // 只在状态**变化**时打日志：DB 挂一小时不该刷 120 条 warn。
     let mut announced: Option<bool> = None;
@@ -72,7 +118,7 @@ async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
             match PgConnection::connect(&url).await {
                 Ok(c) => conn = Some(c),
                 Err(e) => {
-                    set_leader_gauge(key, false);
+                    publish(key, false, &held, &events);
                     if announced != Some(false) {
                         warn!(
                             error = %e,
@@ -94,21 +140,19 @@ async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
                     .is_err()
                 {
                     warn!(key, "leader: keepalive failed, dropping leadership");
-                    held.store(false, Ordering::Relaxed);
-                    set_leader_gauge(key, false);
+                    publish(key, false, &held, &events);
                     announced = Some(false);
                     conn = None;
                 }
             } else {
                 match try_acquire(c, key).await {
                     Ok(true) => {
-                        info!(key, "leader: acquired background writer lock");
-                        held.store(true, Ordering::Relaxed);
-                        set_leader_gauge(key, true);
+                        info!(key, "leader: acquired writer lock");
+                        publish(key, true, &held, &events);
                         announced = Some(true);
                     }
                     Ok(false) => {
-                        set_leader_gauge(key, false);
+                        publish(key, false, &held, &events);
                         if announced.is_none() {
                             info!(
                                 key,
@@ -118,7 +162,7 @@ async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
                         }
                     }
                     Err(e) => {
-                        set_leader_gauge(key, false);
+                        publish(key, false, &held, &events);
                         if announced != Some(false) {
                             warn!(error = %e, key, "leader: acquire failed; retrying next tick");
                             announced = Some(false);
@@ -129,7 +173,7 @@ async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
             }
         }
 
-        tokio::time::sleep(LEADERSHIP_TICK).await;
+        tokio::time::sleep(tick).await;
     }
 }
 

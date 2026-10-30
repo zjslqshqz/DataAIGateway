@@ -14,7 +14,7 @@ pub mod types;
 
 pub use config::{
     AppConfig, AuditConfig, AuthConfig, DatabaseConfig, LoggingConfig, McpConfig, OAuth2Config,
-    RateLimitConfig, RuntimeConfig, ServerConfig, StatsConfig,
+    RateLimitConfig, RuntimeConfig, RuntimeRole, ServerConfig, StatsConfig,
 };
 pub use error::PlatformError;
 pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};

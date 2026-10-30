@@ -14,6 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use platform_admin::ApiResponse;
+use platform_core::{Leadership, RuntimeRole};
 use platform_datasource::{CredentialCipher, DataSourceRegistry};
 use platform_storage::Storage;
 use secrecy::ExposeSecret;
@@ -33,6 +34,13 @@ pub struct CheckState {
     pub registry: Arc<DataSourceRegistry>,
     /// `audit.archive_dir`; `None` means archival is not enabled (treated as ok).
     pub archive_dir: Option<PathBuf>,
+    /// 进程角色（interfaces §35.1）。
+    pub role: RuntimeRole,
+    /// `role=data` 时的数据面 leader；其它角色为 `None`（`leader` 项恒通过）。
+    pub data_leader: Option<Arc<dyn Leadership>>,
+    /// `runtime.leadership_enabled=false` 时没有任何选主，
+    /// `leader` 项按「关掉即视为通过」处理（interfaces §35.3）。
+    pub leadership_enabled: bool,
 }
 
 /// One line of the report. `name` is part of the contract (§31.2).
@@ -75,6 +83,7 @@ pub async fn system_check(State(state): State<CheckState>) -> Response {
         master_key(&state).await,
         archive_dir(&state).await,
         pools(&state),
+        leader(&state),
     ];
     let degraded = checks.iter().any(|check| !check.ok);
     let report = CheckReport {
@@ -166,6 +175,20 @@ async fn archive_dir(state: &CheckState) -> CheckItem {
         Ok(Ok(Err(_))) => fail("archive_dir", "directory is not writable"),
         Ok(Err(_)) => fail("archive_dir", "check aborted"),
         Err(_) => fail("archive_dir", "timeout"),
+    }
+}
+
+/// `leader`（interfaces §35.3）：**只有 `role=data` 是判定项**。
+///
+/// 在 `all` / `control` 下做成判定项会出大问题：多副本时非 leader 副本会被
+/// 摘流，管理 API 反而只剩一个入口，滚动更新还会卡在「新 Pod 永远 NotReady」。
+fn leader(state: &CheckState) -> CheckItem {
+    if !state.leadership_enabled || state.role != RuntimeRole::Data {
+        return pass("leader", Some(format!("role={}", state.role.as_str())));
+    }
+    match state.data_leader.as_ref().map(|l| l.is_leader()) {
+        Some(true) => pass("leader", Some("leader".to_string())),
+        _ => fail("leader", "standby"),
     }
 }
 

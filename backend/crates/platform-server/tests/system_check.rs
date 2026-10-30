@@ -20,6 +20,7 @@ use base64::Engine as _;
 use platform_storage::migrator;
 use serde_json::Value;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Connection, PgConnection};
 
 use std::io::Write;
 
@@ -78,7 +79,7 @@ async fn run_scenarios(
     // --- 1. healthy: writable archive_dir ---------------------------------
     let archive =
         std::env::temp_dir().join(format!("c3-archive-{}", uuid::Uuid::new_v4().simple()));
-    let (mut server, api) = start(db_url, Some(&archive))?;
+    let (mut server, api, _mcp) = start(db_url, Some(&archive), "")?;
     let (status, body) = wait_for_check(&client, &mut server, &api).await?;
     server.stop();
 
@@ -97,7 +98,16 @@ async fn run_scenarios(
         .iter()
         .map(|check| check["name"].as_str().unwrap_or_default())
         .collect();
-    if names != ["database", "schema", "master_key", "archive_dir", "pools"] {
+    if names
+        != [
+            "database",
+            "schema",
+            "master_key",
+            "archive_dir",
+            "pools",
+            "leader",
+        ]
+    {
         return Err(format!(
             "check names/order are part of §31.2, got {names:?}"
         ));
@@ -108,7 +118,7 @@ async fn run_scenarios(
 
     // --- 2. degraded: archive_dir cannot be created/written ---------------
     let unwritable = PathBuf::from("/proc/self/c3-not-writable");
-    let (mut server, api) = start(db_url, Some(&unwritable))?;
+    let (mut server, api, _mcp) = start(db_url, Some(&unwritable), "")?;
     let (status, body) = wait_for_check(&client, &mut server, &api).await?;
     server.stop();
 
@@ -133,8 +143,104 @@ async fn run_scenarios(
     if body["data"]["status"] != "degraded" {
         return Err(format!("status must be degraded: {body}"));
     }
+
+    // --- 3. role=data 且锁被外部持有 -> standby（§35.2 / §35.6）----------
+    // 反向：去掉 `role=data` 的持锁门禁后，这里会 bind 3001，`port_open` 断言立刻变红。
+    let mut holder = PgConnection::connect(db_url)
+        .await
+        .map_err(|e| format!("could not open the lock-holder connection: {e}"))?;
+    let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtext($1))")
+        .bind("dataaigateway:dataplane")
+        .fetch_one(&mut holder)
+        .await
+        .map_err(|e| format!("could not take the data-plane lock: {e}"))?;
+    if !held {
+        return Err("the data-plane lock was already taken; cannot stage a standby".into());
+    }
+
+    let role_data = "runtime:\n  role: data\n";
+    let (mut standby, api, mcp_port) = start(db_url, Some(&archive), role_data)?;
+    let (status, body) = wait_for_check(&client, &mut standby, &api).await?;
+    if status != 503 {
+        standby.stop();
+        return Err(format!(
+            "a standby (data role without the lock) must answer 503, got {status}: {body}"
+        ));
+    }
+    let checks = body["data"]["checks"]
+        .as_array()
+        .ok_or_else(|| format!("checks must be an array: {body}"))?;
+    let failed: Vec<&str> = checks
+        .iter()
+        .filter(|check| check["ok"] != true)
+        .map(|check| check["name"].as_str().unwrap_or_default())
+        .collect();
+    if failed != ["leader"] {
+        standby.stop();
+        return Err(format!(
+            "on a standby only the leader item may fail, got {failed:?}: {body}"
+        ));
+    }
+    let detail = checks
+        .iter()
+        .find(|check| check["name"] == "leader")
+        .and_then(|check| check["detail"].as_str())
+        .unwrap_or_default();
+    if detail != "standby" {
+        standby.stop();
+        return Err(format!(
+            "leader detail must be standby, got {detail:?}: {body}"
+        ));
+    }
+    if port_open(mcp_port) {
+        standby.stop();
+        return Err(format!(
+            "a standby must not listen on the MCP port {mcp_port} (the lock gate is missing)"
+        ));
+    }
+
+    // --- 4. 释放锁 -> 在 ≤2 个探针周期内接管 3001 并翻绿 ------------------
+    // 数据面锁的竞争间隔是 5s（DATA_PLANE_TICK），30s 是宽松上界。
+    drop(holder);
+    let started = Instant::now();
+    let mut took_over = false;
+    while started.elapsed() < Duration::from_secs(30) {
+        let (status, body) = wait_for_check(&client, &mut standby, &api).await?;
+        if status == 200 && port_open(mcp_port) {
+            let detail = body["data"]["checks"]
+                .as_array()
+                .and_then(|checks| checks.iter().find(|check| check["name"] == "leader"))
+                .and_then(|check| check["detail"].as_str())
+                .unwrap_or_default();
+            if detail != "leader" {
+                standby.stop();
+                return Err(format!(
+                    "leader detail must be leader after takeover: {body}"
+                ));
+            }
+            took_over = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    standby.stop();
+    if !took_over {
+        return Err(format!(
+            "standby did not take over within 30s after the lock was released (port {mcp_port})"
+        ));
+    }
+
     let _ = std::fs::remove_dir_all(&archive);
     Ok(())
+}
+
+/// 判断某端口是否有人在监听（standby 断言用）。
+fn port_open(port: u16) -> bool {
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(300),
+    )
+    .is_ok()
 }
 
 /// Poll `/api/v1/system/check` until the server answers (200 or 503), so a
@@ -218,7 +324,11 @@ fn database_url(base: &str, database: &str) -> Result<String, String> {
     })
 }
 
-fn start(db_url: &str, archive_dir: Option<&PathBuf>) -> Result<(ServerGuard, String), String> {
+fn start(
+    db_url: &str,
+    archive_dir: Option<&PathBuf>,
+    extra_yaml: &str,
+) -> Result<(ServerGuard, String, u16), String> {
     let api_port = free_port();
     let stats_port = free_port();
     let mcp_port = free_port();
@@ -227,8 +337,18 @@ fn start(db_url: &str, archive_dir: Option<&PathBuf>) -> Result<(ServerGuard, St
     let config_path = temp_path("config", "yaml");
     let mut file =
         File::create(&config_path).map_err(|e| format!("could not write the config: {e}"))?;
-    file.write_all(server_config(db_url, api_port, stats_port, mcp_port, archive_dir).as_bytes())
-        .map_err(|e| format!("could not write the config: {e}"))?;
+    file.write_all(
+        server_config(
+            db_url,
+            api_port,
+            stats_port,
+            mcp_port,
+            archive_dir,
+            extra_yaml,
+        )
+        .as_bytes(),
+    )
+    .map_err(|e| format!("could not write the config: {e}"))?;
 
     let log_path = temp_path("server", "log");
     let log = File::create(&log_path).map_err(|e| format!("could not open the log: {e}"))?;
@@ -251,6 +371,7 @@ fn start(db_url: &str, archive_dir: Option<&PathBuf>) -> Result<(ServerGuard, St
             log_path,
         },
         api,
+        mcp_port,
     ))
 }
 
@@ -260,6 +381,7 @@ fn server_config(
     stats: u16,
     mcp: u16,
     archive_dir: Option<&PathBuf>,
+    extra_yaml: &str,
 ) -> String {
     let audit = match archive_dir {
         Some(dir) => format!(
@@ -274,7 +396,7 @@ fn server_config(
          database:\n  url: \"{db_url}\"\n  max_connections: 5\n  acquire_timeout_secs: 5\n\
          auth:\n  jwt_secret: \"c3-self-check-test-secret\"\n  jwt_ttl_secs: 3600\n\
          mcp:\n  http_addr: \"127.0.0.1:{mcp}\"\n  query_timeout_secs: 15\n\
-         logging:\n  level: \"warn\"\n  format: \"plain\"\n{audit}"
+         logging:\n  level: \"warn\"\n  format: \"plain\"\n{audit}{extra_yaml}"
     )
 }
 

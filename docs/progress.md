@@ -43,6 +43,8 @@ config/   默认配置 default.yaml
 | 3001 | MCP Streamable HTTP `/mcp` |
 | 15020 | Prometheus `/metrics`（默认仅回环） |
 
+进程角色（`runtime.role`，`interfaces.md §35`）：`all`（缺省）= 3000 + 3001 + 15020，行为与旧版一致；`control` = 3000（完整管理 API）+ 15020；`data` = 3000（**仅探针面**，只有 `/api/v1/health` 与 `/api/v1/system/check`）+ 3001 + 15020。`data` 的主备由 PG 咨询锁 `dataaigateway:dataplane` 选主：standby 不监听 3001，`/system/check` 的 `leader` 项失败 ⇒ 503 ⇒ 摘流量；丢锁即刻关闭监听（watch，不等下一个 tick）。
+
 ---
 
 ## 3. 后端功能
@@ -750,6 +752,16 @@ docker compose up -d          # 界面 http://<host>:8080
     - **修复**（`.cnb.yml`）：① `trivy image` 与 `generate SBOM` 两个 stage 都 `export DOCKER_CONFIG=/tmp/trivy-docker-config` + 写 `{"credsStore":"none","auths":{}}` + 先 `docker login`（auths 落在同一份 config），删掉 `TRIVY_USERNAME/TRIVY_PASSWORD`；② `--cache-to` 由 `mode=max` 改为 `mode=min,image-manifest=true,oci-mediatypes=true`（`mode=max` 要把中间阶段导出成 registry 缓存 index，是首次发布的另一个风险点；缓存不参与门禁）；③ 新增 `$` 下的 `auto_tag` → `sync-version`：把 `backend/crates/*/Cargo.toml`、`backend/Cargo.lock`、`frontend/package.json` 的版本对齐到 Tag 名（`allowFailure`，推不动就打印命令；`docker-compose.yml` 用 `APP_TAG`，无需改）。
     - **遗留（必须复核）**：`auto_tag` 与 `tag_push` 的触发链未在 CNB 实跑验证——两者是否在同一条流水线、以及「已有 Tag 的补跑」口径都需一次实跑确认；推送目标 `main` 受保护，`git push` 很可能被拒（此时按日志手工对齐）。`release-manifest` 的 `cnb:await` 在 amd64 失败时的等待时长未量化（本次 8.6m 后随流水线结束）。
     - **下一步**：重打一个 Tag（如 `v0.1.1`，或删掉 `v0.1.0` 后重推）验证链路：amd64 扫描通过 → arm64 通过 → manifest 合成 → SBOM 产出 → 版本对齐提交。
+
+58. **v5 P2：数据面角色与主备（2026-10-30）**：契约先冻结（#163，`interfaces.md §35`），本批实现。
+    - **角色**：`runtime.role` = `all`（缺省）/ `control` / `data`；`role=data` 且 `leadership_enabled=false` 在 `validate()` 直接拒绝启动（否则每个副本都会 bind 3001）。`config/default.yaml` 补 `role: all`。
+    - **选主**：数据面锁 `dataaigateway:dataplane`，竞争间隔 `DATA_PLANE_TICK = 5s`（后台写者仍是 30s）；持锁才 bind 3001，丢锁经 `watch` 立即关闭监听（不再等 tick），standby 走 `watch.changed()` 而不是 sleep，接管延迟 ≈ 一个竞争周期。
+    - **探针**：`/api/v1/system/check` 末尾新增 `leader` 项（顺序固定）；`all` / `control` 恒通过（detail `role=<role>`），`data` 未持锁 ⇒ 503、detail `standby`。
+    - **契约订正**：§35.1 原表写 `data` 只监听 3001 + 15020，但 §35.2/§35.3 又要求 standby 的 `/system/check` 返回 503，而 readiness 探的是 3000 —— 两个条件不可能同时成立。经确认改为：`data` 也绑定 3000，但**只挂探针面**（`/health` + `/system/check`），业务路由仍只在 `all` / `control`（加法，缺省行为不变）。
+    - **验证**：`rust:1.94-slim` 容器内 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo check --workspace --all-targets` 全绿；`platform-core` **34 passed**；真 PG16（`TEST_DATABASE_URL`）下 `platform-server --test system_check` **1 passed**（原 2 个场景 + 新 2 个：standby 不监听 3001 且只 `leader` 失败、释放锁后 30s 内接管并翻绿；实测接管约 5s，落在 2 个探针周期内）；`leader::tests::one_session_holds_the_lock_and_handover_works` 1 passed。
+    - **反向用例**：① 去掉 `run_mcp_gated` 的 `!leader.is_leader()` 门禁 ⇒ 用例红（`a standby must not listen on the MCP port ... (the lock gate is missing)`）；② 去掉 `validate()` 的 `role=data` 校验 ⇒ `data_role_requires_leadership_enabled` 红。两处恢复后均转绿。
+    - **CI**：PR #164 全部 success（`backend-ci` 4m41s——含 `db-tests` 实跑新场景；`e2e-ci` 4m50s / `coverage-ci` 1m20s / `image-build-ci` 5m52s（`config/**` 变更触发）/ `docs-ci` 11.1s；`frontend-ci` / `security-ci` 按 `ifModify` 跳过）。
+    - **遗留**：**部署拆分（P2b）未做**——仍是单容器 all-in-one（nginx + server），拆 `control` / `data` 两个 Deployment 要同时改 nginx 路由、两个 Service 与 NetworkPolicy，且本沙箱无集群可验证，单独立 PR。真集群的 `kill -9` 故障注入同样未执行（用例用「断开持锁会话」模拟，语义等价：咨询锁随会话释放）。
 
 ---
 

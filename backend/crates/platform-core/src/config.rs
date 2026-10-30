@@ -44,6 +44,45 @@ pub struct AppConfig {
 #[serde(default)]
 pub struct RuntimeConfig {
     pub leadership_enabled: bool,
+    /// 进程角色（interfaces §35）。缺省 `all` = 单进程三监听，行为与旧版一致。
+    #[serde(default)]
+    pub role: RuntimeRole,
+}
+
+/// 进程角色（interfaces §35.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RuntimeRole {
+    /// 管理 API + MCP + 指标（缺省）。
+    #[default]
+    All,
+    /// 只跑管理 API 与指标。
+    Control,
+    /// 只跑 MCP 与指标；3001 仅在持有数据面锁时监听。
+    Data,
+}
+
+impl RuntimeRole {
+    pub fn serves_api(self) -> bool {
+        matches!(self, RuntimeRole::All | RuntimeRole::Control)
+    }
+
+    pub fn serves_mcp(self) -> bool {
+        matches!(self, RuntimeRole::All | RuntimeRole::Data)
+    }
+
+    /// `data` 角色的 3001 需要数据面 leader 锁；`all` 不拿锁（单进程语义不变）。
+    pub fn gates_mcp_on_lock(self) -> bool {
+        matches!(self, RuntimeRole::Data)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuntimeRole::All => "all",
+            RuntimeRole::Control => "control",
+            RuntimeRole::Data => "data",
+        }
+    }
 }
 
 impl Default for RuntimeConfig {
@@ -51,6 +90,7 @@ impl Default for RuntimeConfig {
         // 默认打开：单实例下只是多一把锁，行为不变；多副本下才是正确性所需。
         Self {
             leadership_enabled: true,
+            role: RuntimeRole::All,
         }
     }
 }
@@ -254,6 +294,14 @@ impl AppConfig {
         parse_addr("stats.addr", &self.stats.addr)?;
         parse_addr("mcp.http_addr", &self.mcp.http_addr)?;
 
+        // interfaces §35.2 / dev-plan-v5 §6：`role=data` 必须选主，否则每个副本
+        // 都会 bind 3001（双写者）。这里 fail-fast，而不是启动后才发现。
+        if self.runtime.role.gates_mcp_on_lock() && !self.runtime.leadership_enabled {
+            return Err(PlatformError::Config(
+                "runtime.role=data requires runtime.leadership_enabled=true".into(),
+            ));
+        }
+
         if self.database.url.trim().is_empty() {
             return Err(PlatformError::Config(
                 "database.url must not be empty".into(),
@@ -407,6 +455,45 @@ database:
 auth:
   jwt_secret: "${TEST_CFG_JWT_SECRET}"
 "#;
+
+    const VALID: &str = r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 10
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "not-a-placeholder-0123456789"
+"#;
+
+    #[test]
+    fn role_defaults_to_all_and_parses_the_three_values() {
+        let cfg = AppConfig::from_yaml(VALID).expect("config should load");
+        assert_eq!(cfg.runtime.role, RuntimeRole::All);
+        assert!(cfg.runtime.role.serves_api() && cfg.runtime.role.serves_mcp());
+
+        for (raw, expected) in [
+            ("control", RuntimeRole::Control),
+            ("data", RuntimeRole::Data),
+            ("all", RuntimeRole::All),
+        ] {
+            let yaml = format!("{VALID}runtime:\n  role: {raw}\n");
+            let cfg = AppConfig::from_yaml(&yaml).expect("config should load");
+            assert_eq!(cfg.runtime.role, expected);
+        }
+
+        let bad = format!("{VALID}runtime:\n  role: worker\n");
+        assert!(AppConfig::from_yaml(&bad).is_err(), "未知角色必须被拒绝");
+    }
+
+    #[test]
+    fn data_role_requires_leadership_enabled() {
+        let yaml = format!("{VALID}runtime:\n  role: data\n  leadership_enabled: false\n");
+        let err = AppConfig::from_yaml(&yaml).unwrap_err();
+        assert!(
+            err.to_string().contains("runtime.role=data"),
+            "去掉这条校验后 role=data 会与其它副本抢 3001: {err}"
+        );
+    }
 
     #[test]
     fn expands_env_placeholder() {

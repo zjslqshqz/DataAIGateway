@@ -88,6 +88,18 @@ async fn main() -> anyhow::Result<()> {
         platform_core::always_leader()
     };
 
+    // 数据面写者锁（interfaces §35.2）：只有 role=data 才需要。
+    // all/control 不拿这把锁——all 是单进程语义（行为与旧版一致），control 根本不监听 3001。
+    let data_leader: Option<Arc<leader::PgLeader>> = if cfg.runtime.role.gates_mcp_on_lock() {
+        Some(leader::PgLeader::spawn_with_tick(
+            cfg.database.url.clone(),
+            leader::DATA_LOCK_KEY,
+            leader::DATA_PLANE_TICK,
+        ))
+    } else {
+        None
+    };
+
     // --- data layer -----------------------------------------------------
     let pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(cfg.database.max_connections)
@@ -355,6 +367,9 @@ async fn main() -> anyhow::Result<()> {
 
     let check_state = health::CheckState {
         storage: storage.clone(),
+        role: cfg.runtime.role,
+        data_leader: data_leader.clone().map(|l| l as Arc<dyn Leadership>),
+        leadership_enabled: cfg.runtime.leadership_enabled,
         cipher: cipher.clone(),
         registry: registry.clone(),
         archive_dir: {
@@ -367,16 +382,23 @@ async fn main() -> anyhow::Result<()> {
         },
     };
 
-    let admin_app = Router::new()
-        .route("/api/v1/health", get(health))
-        // §31: readiness points here, liveness stays on /health.
-        .route(
-            "/api/v1/system/check",
-            get(health::system_check).with_state(check_state),
-        )
-        .merge(build_router(state))
-        .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http());
+    // 探针面：`/health`（liveness）与 `/system/check`（readiness，§31）。
+    // 三个角色都必须能回答它——k8s 的 readiness 打的就是 3000，而 `role=data`
+    // 的 standby 要靠 `leader` 项被摘流（§35.2/§35.3）。
+    let probe_app = Router::new().route("/api/v1/health", get(health)).route(
+        "/api/v1/system/check",
+        get(health::system_check).with_state(check_state),
+    );
+    // §35.1：`role=data` 只多一个**探针面**的 3000，业务路由仍只在 control/all。
+    // 这解决了「表格说 data 不监听 3000 / 契约又要求它答 503」的冲突（契约待补）。
+    let admin_app = if cfg.runtime.role.serves_api() {
+        probe_app
+            .merge(build_router(state))
+            .layer(CorsLayer::permissive())
+            .layer(TraceLayer::new_for_http())
+    } else {
+        probe_app
+    };
 
     let metrics_app = Router::new().route(
         "/metrics",
@@ -388,6 +410,7 @@ async fn main() -> anyhow::Result<()> {
     let metrics_addr = parse_addr(&cfg.stats.addr, "stats.addr")?;
     let mcp_addr = parse_addr(&cfg.mcp.http_addr, "mcp.http_addr")?;
 
+    // 每个角色都监听 3000：control/all 是完整管理 API，data 只有探针面。
     let api_listener = tokio::net::TcpListener::bind(api_addr)
         .await
         .with_context(|| format!("failed to bind admin API on {api_addr}"))?;
@@ -411,13 +434,33 @@ async fn main() -> anyhow::Result<()> {
     // 连续失败超过上限才把故障上报给主循环（届时才退出，交给编排层重启整容器）。
     // 这样 MCP 的瞬时故障不再波及管理 API 与指标。
     let (mcp_fatal_tx, mut mcp_fatal_rx) = tokio::sync::oneshot::channel::<String>();
-    let _mcp_supervisor = tokio::spawn(supervise_mcp(
-        mcp.clone(),
-        catalog.clone(),
-        mcp_auth.clone(),
-        mcp_addr,
-        mcp_fatal_tx,
-    ));
+    match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
+        (false, _) => info!(
+            role = cfg.runtime.role.as_str(),
+            "MCP listener disabled for this role"
+        ),
+        // data 角色：只有持有数据面锁才 bind 3001，丢锁立即关闭（避免双写者）。
+        (true, Some(plane)) => {
+            tokio::spawn(run_mcp_gated(
+                mcp.clone(),
+                catalog.clone(),
+                mcp_auth.clone(),
+                mcp_addr,
+                plane,
+                mcp_fatal_tx,
+            ));
+        }
+        // all：单进程语义，与旧版一致（不拿数据面锁）。
+        (true, None) => {
+            tokio::spawn(supervise_mcp(
+                mcp.clone(),
+                catalog.clone(),
+                mcp_auth.clone(),
+                mcp_addr,
+                mcp_fatal_tx,
+            ));
+        }
+    }
 
     info!(
         %api_addr,
@@ -495,12 +538,7 @@ async fn supervise_mcp(
 ) {
     let mut consecutive_failures: u32 = 0;
     loop {
-        let handler = GatewayServerHandler::new(mcp.clone()).with_catalog(catalog.clone());
-        let details = server_details("dataaigateway-mcp", env!("CARGO_PKG_VERSION"));
-        let options = HttpServeOptions::new(addr).with_auth(auth.clone());
-        if let Err(e) = serve_http(handler, details, options).await {
-            warn!(error = %e, "MCP HTTP server stopped with an error");
-        }
+        serve_mcp_once(mcp.clone(), catalog.clone(), auth.clone(), addr).await;
         consecutive_failures += 1;
         match restart_decision(consecutive_failures) {
             RestartDecision::GiveUp => {
@@ -519,6 +557,81 @@ async fn supervise_mcp(
                     "MCP HTTP server stopped; restarting after a fixed delay"
                 );
                 tokio::time::sleep(MCP_RESTART_DELAY).await;
+            }
+        }
+    }
+}
+
+/// 起一次 MCP 监听，直到它停止（返回即表示监听已结束）。
+async fn serve_mcp_once(
+    mcp: Arc<platform_gateway::McpRouter>,
+    catalog: McpCatalog,
+    auth: Arc<CompositeSdkAuthProvider>,
+    addr: SocketAddr,
+) {
+    let handler = GatewayServerHandler::new(mcp).with_catalog(catalog);
+    let details = server_details("dataaigateway-mcp", env!("CARGO_PKG_VERSION"));
+    let options = HttpServeOptions::new(addr).with_auth(auth);
+    if let Err(e) = serve_http(handler, details, options).await {
+        warn!(error = %e, "MCP HTTP server stopped with an error");
+    }
+}
+
+/// `role=data` 的 MCP 监听：**持锁才监听**，丢锁立刻关闭（interfaces §35.2）。
+///
+/// 轮询 `is_leader()` 会有最长 30s 的双写者窗口，所以这里用 watch 订阅：领导权一变
+/// 就 `select!` 命中，serve future 被丢弃 → 监听 socket 关闭 → 旧 leader 不再接流量。
+async fn run_mcp_gated(
+    mcp: Arc<platform_gateway::McpRouter>,
+    catalog: McpCatalog,
+    auth: Arc<CompositeSdkAuthProvider>,
+    addr: SocketAddr,
+    leader: Arc<leader::PgLeader>,
+    fatal: tokio::sync::oneshot::Sender<String>,
+) {
+    let mut loss = leader.subscribe();
+    let mut consecutive_failures: u32 = 0;
+
+    loop {
+        if !leader.is_leader() {
+            // standby：不监听 3001。等 watch 而不是 sleep——持锁瞬间就 bind，
+            // 故障转移窗口只取决于锁的竞争间隔（DATA_PLANE_TICK），不是 30s。
+            consecutive_failures = 0;
+            if loss.changed().await.is_err() {
+                // 选主任务已消失（进程收尾）：退出本循环。
+                return;
+            }
+            continue;
+        }
+
+        tokio::select! {
+            _ = serve_mcp_once(mcp.clone(), catalog.clone(), auth.clone(), addr) => {
+                consecutive_failures += 1;
+                match restart_decision(consecutive_failures) {
+                    RestartDecision::GiveUp => {
+                        let message = format!(
+                            "MCP HTTP server stopped {consecutive_failures} times in a row \
+                             (limit {MCP_MAX_CONSECUTIVE_FAILURES}); exiting so the orchestrator restarts the container"
+                        );
+                        error!("{message}");
+                        let _ = fatal.send(message);
+                        return;
+                    }
+                    RestartDecision::Restart => {
+                        warn!(
+                            consecutive_failures,
+                            delay_secs = MCP_RESTART_DELAY.as_secs(),
+                            "MCP HTTP server stopped; restarting after a fixed delay"
+                        );
+                        tokio::time::sleep(MCP_RESTART_DELAY).await;
+                    }
+                }
+            }
+            _ = loss.changed() => {
+                // 丢锁：立即关闭监听，宁可短暂不可用，也不要两个 leader 同时对外服务。
+                info!("data-plane leadership lost; closing the MCP listener");
+                loss.borrow_and_update();
+                consecutive_failures = 0;
             }
         }
     }
