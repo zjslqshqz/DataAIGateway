@@ -1046,10 +1046,15 @@ $:
                   -u "${CNB_TOKEN_USER_NAME}" "${CNB_DOCKER_REGISTRY}" >/dev/null
             # 注意：shell 变量一律用无花括号的 `$arch` 形式——CNB 只替换 `${...}`
             # （未定义会被抹成空），`$arch` 才会原样交给 shell。
+            # `--platform` 必给（2026-10-30 修复，v0.0.2 首发红）：runner 是 amd64，
+            # 不给平台时 trivy 按 linux/amd64 去解析目标镜像；`-arm64` 是单架构镜像，
+            # 于是报 `no child with platform linux/amd64 in index ...:v0.0.2-arm64`。
+            # 本地用同一 trivy 0.60.0 复现：不带 --platform 必 FATAL，带 linux/arm64 正常出 SBOM。
             for arch in amd64 arm64; do
               OUT="sbom-${CNB_BRANCH}-$arch.cdx.json"
               trivy image \
                 --image-src remote \
+                --platform "linux/$arch" \
                 --format cyclonedx \
                 --output "$OUT" \
                 --no-progress \
