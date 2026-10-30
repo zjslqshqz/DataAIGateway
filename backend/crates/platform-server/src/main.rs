@@ -17,6 +17,7 @@ mod health;
 mod logging;
 mod metrics;
 mod reconcile;
+mod state_sync;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -207,6 +208,26 @@ async fn main() -> anyhow::Result<()> {
         }
         Err(e) => warn!(error = %e, "could not load role grants; the role matrix applies"),
     }
+
+    // --- runtime state versions (dev-plan-v5 §4.1) ------------------------
+    // 写请求所在副本仍然立即刷新自己（handler 的 refresh_*），这里补的是**跨副本**
+    // 收敛：其它副本改完策略/授权后，本副本最迟 30s 跟上。没有它，多副本下快照会
+    // 无限期陈旧。版本读取失败不阻塞启动——空表会在第一个 tick 触发一次全量重载。
+    let initial_versions = match storage.state_version().versions().await {
+        Ok(versions) => versions,
+        Err(e) => {
+            warn!(error = %e, "could not read runtime state versions; reloading on first tick");
+            Default::default()
+        }
+    };
+    tokio::spawn(state_sync::run_state_sync_loop(Arc::new(
+        state_sync::StateSync::new(
+            storage.clone(),
+            policies.clone(),
+            grants.clone(),
+            initial_versions,
+        ),
+    )));
 
     // Session transactions (interfaces §20.5): read once at startup, unlike
     // the hot-reloadable rate limits. The reaper ticks every 30s against the

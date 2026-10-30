@@ -155,6 +155,10 @@ main:
             cd backend
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-storage --test repos -- --test-threads=1
+            # P0（dev-plan-v5 §4.1）：写路径必须 bump 运行时状态版本 —— 跨副本
+            # 收敛的全部机制都建立在这条不变量上，漏一次就是另一个副本永久陈旧。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-storage --test state_version -- --test-threads=1
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-admin --test tenant_api -- --test-threads=1
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \

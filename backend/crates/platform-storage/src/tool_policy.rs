@@ -7,6 +7,8 @@
 use platform_core::{PlatformError, PolicyTable, ToolPolicy};
 use sqlx::PgPool;
 
+use crate::state_version::{StateVersionRepo, KEY_TOOL_POLICIES};
+
 /// One persisted policy row, as stored.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ToolPolicyRecord {
@@ -137,6 +139,9 @@ impl ToolPolicyRepo {
     /// Insert or overwrite the policy for one tool.
     pub async fn upsert(&self, entry: &NewToolPolicy) -> Result<(), PlatformError> {
         let p = &entry.policy;
+        // The version bump rides the same transaction as the write (dev-plan-v5
+        // §4.1): a committed policy change always carries a new version.
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO tool_policies \
              (tenant_id, datasource_id, tool_name, enabled, max_rows, timeout_secs, max_bytes, \
@@ -162,8 +167,10 @@ impl ToolPolicyRepo {
         .bind(p.confirm_required)
         .bind(p.qps.map(|v| v as i32))
         .bind(p.daily_quota.map(|v| v as i32))
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        StateVersionRepo::bump_in_tx(&mut tx, KEY_TOOL_POLICIES).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -177,6 +184,7 @@ impl ToolPolicyRepo {
         datasource_id: &str,
         tool_name: &str,
     ) -> Result<bool, PlatformError> {
+        let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
             "DELETE FROM tool_policies \
              WHERE tenant_id = $1 AND datasource_id = $2 AND tool_name = $3",
@@ -184,8 +192,12 @@ impl ToolPolicyRepo {
         .bind(tenant_id)
         .bind(datasource_id)
         .bind(tool_name)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        if result.rows_affected() == 1 {
+            StateVersionRepo::bump_in_tx(&mut tx, KEY_TOOL_POLICIES).await?;
+        }
+        tx.commit().await?;
         Ok(result.rows_affected() == 1)
     }
 

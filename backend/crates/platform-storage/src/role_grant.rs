@@ -9,6 +9,8 @@ use std::str::FromStr;
 use platform_core::{Grant, GrantKind, GrantTable, PlatformError, Role};
 use sqlx::PgPool;
 
+use crate::state_version::{StateVersionRepo, KEY_ROLE_GRANTS};
+
 /// One persisted grant row, as stored.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RoleGrantRecord {
@@ -104,6 +106,9 @@ impl RoleGrantRepo {
             .await?;
         }
 
+        // Same transaction as the write: a committed grant change always
+        // carries a new version (dev-plan-v5 §4.1).
+        StateVersionRepo::bump_in_tx(&mut tx, KEY_ROLE_GRANTS).await?;
         tx.commit().await?;
         Ok(())
     }

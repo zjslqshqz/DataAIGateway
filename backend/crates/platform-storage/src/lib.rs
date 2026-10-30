@@ -30,6 +30,7 @@ pub mod retention;
 pub mod role_grant;
 pub mod settings;
 pub mod sort;
+pub mod state_version;
 pub mod support_session;
 pub mod tenant;
 pub mod tool_policy;
@@ -60,6 +61,7 @@ pub use settings::{
     RETENTION_OVERRIDE_PREFIX,
 };
 pub use sort::{SortDirection, SortSpec};
+pub use state_version::{StateVersionRepo, KEY_ROLE_GRANTS, KEY_TOOL_POLICIES};
 pub use support_session::{NewSupportSession, SupportSession, SupportSessionRepo};
 pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantOverview, TenantRepo, TenantSort};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
@@ -132,6 +134,12 @@ impl Storage {
 
     pub fn tool_policies(&self) -> ToolPolicyRepo {
         ToolPolicyRepo::new(self.pool.clone())
+    }
+
+    /// Runtime state versions (dev-plan-v5 §4.1): the cross-replica
+    /// "did this snapshot change?" signal.
+    pub fn state_version(&self) -> StateVersionRepo {
+        StateVersionRepo::new(self.pool.clone())
     }
 
     pub fn quota(&self) -> QuotaRepo {
