@@ -52,13 +52,36 @@ pub async fn try_acquire(conn: &mut PgConnection, key: &str) -> Result<bool, sql
         .await
 }
 
+/// 发布「本进程是否后台写者」的 gauge（监控与告警的唯一来源）。
+///
+/// 以 `lock` 标签区分不同的锁键，便于将来加数据面 leader 时共用同一条规则。
+fn set_leader_gauge(key: &str, leader: bool) {
+    metrics::gauge!("platform_background_leader", "lock" => key.to_string()).set(if leader {
+        1.0
+    } else {
+        0.0
+    });
+}
+
 async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
     let mut conn: Option<PgConnection> = None;
+    // 只在状态**变化**时打日志：DB 挂一小时不该刷 120 条 warn。
+    let mut announced: Option<bool> = None;
     loop {
         if conn.is_none() {
             match PgConnection::connect(&url).await {
                 Ok(c) => conn = Some(c),
-                Err(e) => warn!(error = %e, "leader: connect failed; staying follower"),
+                Err(e) => {
+                    set_leader_gauge(key, false);
+                    if announced != Some(false) {
+                        warn!(
+                            error = %e,
+                            key,
+                            "leader: database unreachable; background work is NOT running here"
+                        );
+                        announced = Some(false);
+                    }
+                }
             }
         }
 
@@ -70,8 +93,10 @@ async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
                     .await
                     .is_err()
                 {
-                    warn!("leader: keepalive failed, dropping leadership");
+                    warn!(key, "leader: keepalive failed, dropping leadership");
                     held.store(false, Ordering::Relaxed);
+                    set_leader_gauge(key, false);
+                    announced = Some(false);
                     conn = None;
                 }
             } else {
@@ -79,10 +104,25 @@ async fn contend(url: String, key: &'static str, held: Arc<AtomicBool>) {
                     Ok(true) => {
                         info!(key, "leader: acquired background writer lock");
                         held.store(true, Ordering::Relaxed);
+                        set_leader_gauge(key, true);
+                        announced = Some(true);
                     }
-                    Ok(false) => {}
+                    Ok(false) => {
+                        set_leader_gauge(key, false);
+                        if announced.is_none() {
+                            info!(
+                                key,
+                                "leader: another replica holds the lock; staying follower"
+                            );
+                            announced = Some(false);
+                        }
+                    }
                     Err(e) => {
-                        warn!(error = %e, "leader: acquire failed; retrying next tick");
+                        set_leader_gauge(key, false);
+                        if announced != Some(false) {
+                            warn!(error = %e, key, "leader: acquire failed; retrying next tick");
+                            announced = Some(false);
+                        }
                         conn = None;
                     }
                 }

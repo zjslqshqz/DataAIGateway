@@ -34,6 +34,10 @@ pub fn install() -> PrometheusHandle {
         "platform_datasource_health",
         "1 when a data source is healthy, 0 otherwise."
     );
+    metrics::describe_gauge!(
+        "platform_background_leader",
+        "1 when this process holds a background-writer advisory lock, 0 otherwise."
+    );
     metrics::describe_counter!(
         "platform_query_rows_dropped_total",
         "Reads stopped by the row/byte budget, labelled by db_type (interfaces.md section 19.1)."

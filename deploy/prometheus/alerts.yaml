@@ -8,6 +8,7 @@
 #   platform_mcp_requests_total{method,tool,outcome}  outcome ∈ ok / error / unauthorized
 #   platform_mcp_request_duration_seconds             histogram（MCP 工具调用耗时）
 #   platform_audit_purged_total{tenant}               审计清理删除行数
+#   platform_background_leader{lock}                  1/0，本进程是否持有后台写者锁（P1）
 #
 # 用法：把本文件与 prometheus.yml 放在同一目录，并在 prometheus.yml 的 rule_files 中引用。
 groups:
@@ -56,6 +57,19 @@ groups:
         annotations:
           summary: "MCP 工具调用 P99 延迟超过 5s"
           description: "P99 = {{ $value }}s，持续 10 分钟；检查慢查询与数据源负载。"
+
+      - alert: BackgroundWriterMissing
+        # 后台任务（连接池 reconcile / 审计清理 / 事务回收 / 联邦刷新）全局无人执行。
+        # 单副本里出现 follower 是正常的，所以必须 sum 之后再判 0：
+        #   全部为 0  ⇒ 数据库不可达、锁被其它会话占死、或令牌无权限。
+        # 与 AuditPurgeStalled 的区别：那条只看清理有没有进展，这条覆盖四个循环。
+        expr: sum(platform_background_leader) by (job) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "后台写者锁全集群无人持有"
+          description: "5 分钟内所有副本的 platform_background_leader 均为 0：后台任务已停摆（连接池不会 reconcile、审计不会清理、事务不会被回收、联邦表不会刷新）。先查平台库连通性与 advisory lock 占用。"
 
       - alert: AuditPurgeStalled
         # 只在「曾经清理成功过」的实例上判断停滞：平台默认 retention_days=0（不清理），

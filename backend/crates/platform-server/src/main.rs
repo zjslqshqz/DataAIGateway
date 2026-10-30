@@ -57,16 +57,6 @@ async fn main() -> anyhow::Result<()> {
     logging::init(&cfg.logging.level, &cfg.logging.format);
     info!(config = %args.config.display(), "starting platform-server");
 
-    // --- 后台任务单一写者（dev-plan-v5 §4.2）------------------------------
-    // 默认走 PG 咨询锁：单实例只是多一把锁（行为不变），多副本才保证
-    // reconcile / 清理 / reaper / 联邦刷新只有一个执行者。
-    let leader: Arc<dyn Leadership> = if cfg.runtime.leadership_enabled {
-        leader::PgLeader::spawn(cfg.database.url.clone(), leader::WORKER_LOCK_KEY)
-    } else {
-        warn!("runtime.leadership_enabled=false: every replica runs background work");
-        platform_core::always_leader()
-    };
-
     // --- master key (v2 §9.1) -------------------------------------------
     // Required. Read from `PLATFORM_MASTER_KEY` (non-empty) or, failing that,
     // the file named by `PLATFORM_MASTER_KEY_FILE`; never from YAML. A missing
@@ -85,6 +75,18 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let metrics_handle = metrics::install();
+
+    // --- 后台任务单一写者（dev-plan-v5 §4.2）------------------------------
+    // 默认走 PG 咨询锁：单实例只是多一把锁（行为不变），多副本才保证
+    // reconcile / 清理 / reaper / 联邦刷新只有一个执行者。
+    // 必须放在 metrics::install() 之后：gauge 在 recorder 安装前发出会被丢弃，
+    // 而这条 gauge 只在状态**变化**时更新（稳定持锁期间不会重发）。
+    let leader: Arc<dyn Leadership> = if cfg.runtime.leadership_enabled {
+        leader::PgLeader::spawn(cfg.database.url.clone(), leader::WORKER_LOCK_KEY)
+    } else {
+        warn!("runtime.leadership_enabled=false: every replica runs background work");
+        platform_core::always_leader()
+    };
 
     // --- data layer -----------------------------------------------------
     let pool = sqlx::postgres::PgPoolOptions::new()
