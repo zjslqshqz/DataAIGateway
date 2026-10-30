@@ -85,8 +85,10 @@
 
 | 位置 | 变更 | 兼容性 |
 |---|---|---|
-| `interfaces.md` 新增 §33「运行时状态版本与失效通知」 | 版本表语义、NOTIFY 频道名、收敛上界 30s | 新增 |
-| `interfaces.md` 新增 §34「数据面单写者与角色探针」 | leader 语义、standby 行为、故障转移时序、`/system/check` 新增 `leader` 项 | 新增字段，`status` 取值不变 |
+| `interfaces.md` 新增 §34「后台单一写者与运行时状态版本」 | 版本表语义、收敛上界 30s、advisory lock 选主、`platform_background_leader` 指标 | 新增 |
+| `interfaces.md` 新增 §35「数据面角色与主备探针」 | role 语义、standby 行为、故障转移时序、`/system/check` 新增 `leader` 项 | 新增取值与新检查项，`status` 取值不变 |
+
+> 编号校正（2026-10-30）：本节曾写「§33 / §34」，但 **§33 已被 M11 D1 仪表盘占用**；新增章节顺延为 **§34 / §35**。
 | 对外 REST / MCP | **零变更** | — |
 
 ## 6. 配置变更

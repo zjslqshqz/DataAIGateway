@@ -2275,7 +2275,9 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 | `master_key` | 用主密钥加密再解密一个探针字符串且往返一致 | 失败时 `decrypt failed` 之类 |
 | `archive_dir` | 已配置 ⇒ 目录可创建且可写；未配置 ⇒ 视为通过 | `not configured` / 失败原因 |
 | `pools` | 恒通过（信息项） | 当前活跃数据源池数量 |
+| `leader` | 见 §35.3：`role=data` 时为**判定项**（未持数据面锁 ⇒ 失败），其余角色为信息项 | `role=all` / `standby` / `leader` |
 
+- `leader` 为 **2026-10-30 增补**（§35，P2 实现）；追加在末尾，既有项顺序不变。
 - `pools` **不参与**健康判定：某个上游数据库挂了不代表本服务不该接流量，它有自己的数据源健康视图。
 - 每一项独立 **2 秒超时**，超时按失败计（`detail = "timeout"`）。
 
@@ -2293,6 +2295,8 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 ### 31.5 兼容性
 
 纯新增端点；`/health` 行为不变；只改部署清单的探针路径，无数据、无迁移、无鉴权矩阵变化。
+
+**2026-10-30 增补**：`checks` 末尾新增 `leader` 项（§35.3）。`status` 取值与 HTTP 码不变；老消费者忽略未知 `name` 即可，解析按 `name` 取值而非下标。
 
 ### 31.6 验收与反向用例
 
@@ -2380,3 +2384,101 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `dashboard_summary_fills_missing_days`（真 PG）：造 3 天数据（含失败行与 `duration_ms = NULL` 行）⇒ `by_day` 长度 = `days`、缺失日为 0、`avg_duration_ms` 只按有样本的算。
 - `dashboard_summary_is_tenant_scoped`（真 PG）：他租户写入更大的计数 ⇒ 不出现。**反向**：去掉 `tenant_id` 过滤 ⇒ 变红。
 - `dashboard_summary_rejects_out_of_range_days`：`days=0` / `days=91` ⇒ 400。
+
+---
+
+## 34. 后台单一写者与运行时状态版本（2026-10-30 冻结；实现已合入 #160/#161/#162）
+
+> 起因：多副本下每个进程各持一份内存快照与后台循环 —— 策略/授权在**写请求所在进程**之外无限期陈旧；reconcile / 审计清理 / 事务回收 / 联邦刷新被每个副本各跑一遍。
+> 本条为**追认冻结**：实现先落地（P0/P1），此处把对外可见的语义与不变量补进契约。
+
+### 34.1 状态版本表
+
+表 `platform_state_version(key TEXT PRIMARY KEY, version BIGINT, updated_at TIMESTAMPTZ)`，每个「会被多个进程读的快照」一行（当前：`tool_policies`、`role_grants`）。
+
+- **写者**：在**同一事务**内 `version = version + 1` 并提交 —— 数据变更与版本变更原子；
+- **读者**：比对版本，**仅当严格变大**时重载快照；相等或变小（库回滚/旧快照）不重载；
+- **收敛上界**：30 秒（固定间隔对账，**不累加**，§14.1 #16）。写请求所在副本仍是立即生效。
+
+### 34.2 后台单一写者
+
+后台任务（连接池 reconcile、审计保留清理、事务 reaper、联邦刷新）**全局只有一个进程执行**：
+
+- 锁：`pg_try_advisory_lock(hashtext('dataaigateway:worker'))`，绑定**专用连接**（非业务池）；
+- 会话存活即持锁；连接断开锁自动释放，下一周期由其它副本竞争；
+- 非 leader 副本**跳过本轮**（不报错、不排队），每 30 秒重新竞争一次；
+- 关闭开关：`runtime.leadership_enabled=false` ⇒ 所有副本都执行（单实例/排障用，多副本下不安全）。
+
+### 34.3 可观测性
+
+指标 `platform_background_leader{lock="dataaigateway:worker"}` ∈ {0,1}，在获取/丢失/连接失败时更新。
+
+告警（`deploy/prometheus/alerts.yaml`）：`sum(platform_background_leader) by (job) == 0` 持续 5 分钟 ⇒ 后台任务停摆。
+必须 **sum**：单副本是 follower 属正常，全集群为 0 才是故障（DB 不可达 / 锁被占死 / 令牌无权限）。
+
+### 34.4 兼容性
+
+- 纯内部机制：对外 REST / MCP 的路径、错误码、鉴权**均不变**；
+- 迁移 `016_state_version.sql` 为**新增表 + 两行种子**，旧版本二进制不受影响；
+- 单实例行为不变（多争一把锁；`leadership_enabled=false` 可完全回到旧行为）。
+
+### 34.5 验收与反向用例
+
+- `policy_upsert_and_delete_bump_the_version` / `grant_replace_bumps_the_version`（真 PG16）：写路径必 bump；空删除**不** bump。
+- `one_session_holds_the_lock_and_handover_works`（真 PG16）：同一键同时只有一个持有者；持有者断开后另一会话 2s 内接管。
+- **反向**：去掉 upsert 的 bump ⇒ 第一条变红；把 `try_acquire` 改成恒真 ⇒ 第二条变红。
+
+---
+
+## 35. 数据面角色与主备探针（2026-10-30 冻结；**待实现 P2**）
+
+> 本条在**编码前**冻结：现状是单进程三监听、单副本 `Recreate`，重启窗口内服务全断，且 3001 没有独立探针。
+
+### 35.1 角色
+
+配置 `runtime.role`，取值 `all`（缺省，等价于今天）、`control`、`data`。
+
+| 角色 | 监听 | 后台循环 | readiness 含 leader |
+|---|---|---|---|
+| `all` | 3000 + 3001 + 15020 | 参与选主 | 否（信息项） |
+| `control` | 3000 + 15020 | 参与选主 | 否（信息项） |
+| `data` | 3001 + 15020 | 参与选主 | **是（判定项）** |
+
+缺省 `all` 时行为与今天完全一致。
+
+### 35.2 数据面主备
+
+- `role=data` 时，进程只有在持有 `pg_try_advisory_lock(hashtext('dataaigateway:dataplane'))` 时才 `bind` 3001；standby 不监听 3001，仅连库并预热快照/注册表；
+- standby 的 `/system/check` 恒 503（`leader.ok=false`），Service 只把流量给 Ready 的 leader；
+- leader 丢失（进程崩溃 / 连接断开）⇒ 锁随会话释放 ⇒ standby 在 **≤ 2 个探针周期**内接管（`periodSeconds` 建议 5s）。
+
+### 35.3 `/system/check` 新增 `leader` 项
+
+追加到 §31.2 的检查项末尾（**顺序固定**）：
+
+| name | 判定 | detail |
+|---|---|---|
+| `leader` | `role != data` 或 `leadership_enabled=false` ⇒ 通过；`role=data` 时要求持有数据面锁 | `role=all` / `standby` / `leader` |
+
+- 在 `all` / `control` 下是**信息项**（与 `pools` 同类，不参与健康判定）—— 否则多副本时非 leader 的副本会被摘流，管理 API 反而只剩一个入口；
+- 在 `data` 下是**判定项**：未持锁 ⇒ 503 ⇒ 摘流量。
+
+### 35.4 会话事务语义（不跨进程）
+
+会话事务（§20.5）是**进程内内存态**，主备切换后在途事务不可恢复：
+
+- 切换后客户端对旧事务句柄的调用返回**既有**错误码（不新增错误码），语义为「事务已失效」；
+- 新建事务不受影响；
+- 该限制写入 §7 已知限制。
+
+### 35.5 兼容性
+
+- `runtime.role` 为**新增配置**，缺省 `all` ⇒ 升级不改变行为；
+- `/system/check` 的 `status` 取值（`ok` / `degraded`）不变，仅新增一个 `checks` 项；
+- 单容器部署（compose 单服务 / k8s 单 Deployment）可继续用 `all`，无需改动。
+
+### 35.6 验收与反向用例（实现时补齐）
+
+- `kill -9` leader：standby 在 ≤2 个探针周期内 Ready 并接管，`/api/v1/health` 全程 200；
+- 拆分形态 e2e：现有 14 个 Playwright spec 零改动通过（前端只打 8080）；
+- **反向**：去掉 `role=data` 的 leader 判定 ⇒ 两个进程会同时 `bind` 3001，用例必须抓到（address already in use / 双 leader）。
