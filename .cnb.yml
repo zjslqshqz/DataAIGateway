@@ -159,6 +159,9 @@ main:
             # 收敛的全部机制都建立在这条不变量上，漏一次就是另一个副本永久陈旧。
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-storage --test state_version -- --test-threads=1
+            # P1（dev-plan-v5 §4.2）：后台任务的单一写者 —— 咨询锁排他性 + 交接。
+            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
+              cargo test -p platform-server --bin platform-server leader::tests -- --test-threads=1
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
               cargo test -p platform-admin --test tenant_api -- --test-threads=1
             TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \

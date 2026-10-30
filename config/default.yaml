@@ -43,3 +43,8 @@ audit:
 logging:
   level: "info"
   format: "json"
+
+runtime:
+  # 后台任务（reconcile / 审计清理 / 事务回收 / 联邦刷新）只让一个进程执行。
+  # 单实例部署可关掉（恒为 leader）；多副本必须为 true，否则每个副本都会重复跑。
+  leadership_enabled: true

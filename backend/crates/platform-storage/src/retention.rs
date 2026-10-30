@@ -25,10 +25,11 @@
 //! `--dry-run` preview) so a manual purge archives-before-delete exactly like
 //! the scheduled loop.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use platform_core::{AuditConfig, HotReloadConfig, PlatformError};
+use platform_core::{AuditConfig, HotReloadConfig, Leadership, PlatformError};
 use serde_json::Value;
 use tracing::{debug, info, warn};
 
@@ -311,10 +312,17 @@ async fn purge_overridden_tenants(
 /// additionally needs `retention_days > 0` (per-tenant windows come from the
 /// overrides themselves). Order is fixed and any single failure is only
 /// logged — best-effort, never propagated.
-pub async fn run_retention_loop(cfg: HotReloadConfig, repo: AuditRepo, settings: SettingsRepo) {
+pub async fn run_retention_loop(
+    cfg: HotReloadConfig,
+    repo: AuditRepo,
+    settings: SettingsRepo,
+    leader: Arc<dyn Leadership>,
+) {
     loop {
         let audit = cfg.current().audit.clone();
-        let task_alive = audit.enabled && audit.cleanup_interval_secs > 0;
+        // 单一写者（dev-plan-v5 §4.2）：非 leader 与「未启用」等价——本轮不清理，
+        // 只按空闲周期睡一觉。多副本下否则会并发 purge 同一批行。
+        let task_alive = audit.enabled && audit.cleanup_interval_secs > 0 && leader.is_leader();
 
         if task_alive {
             let overrides = purge_overridden_tenants(&settings, &repo, &audit).await;

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use platform_admin::spec::spec_from_record;
+use platform_core::Leadership;
 use platform_datasource::{fingerprint, needs_reload, CredentialResolver, DataSourceRegistry};
 use platform_storage::Storage;
 use tracing::{info, warn};
@@ -156,6 +157,7 @@ pub async fn run_reconcile_loop(
     registry: Arc<DataSourceRegistry>,
     resolver: Arc<dyn CredentialResolver>,
     statement_timeout_secs: u64,
+    leader: Arc<dyn Leadership>,
 ) {
     let mut ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + RECONCILE_INTERVAL,
@@ -165,6 +167,10 @@ pub async fn run_reconcile_loop(
 
     loop {
         ticker.tick().await;
+        // 单一写者（dev-plan-v5 §4.2）：非 leader 本轮跳过，避免多副本重复 reconcile。
+        if !leader.is_leader() {
+            continue;
+        }
         reconcile_datasources(
             &storage,
             registry.as_ref(),

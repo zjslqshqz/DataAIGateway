@@ -7,17 +7,19 @@ pub mod config;
 pub mod error;
 pub mod grants;
 pub mod hot_reload;
+pub mod leadership;
 pub mod policy;
 pub mod quota;
 pub mod types;
 
 pub use config::{
     AppConfig, AuditConfig, AuthConfig, DatabaseConfig, LoggingConfig, McpConfig, OAuth2Config,
-    RateLimitConfig, ServerConfig, StatsConfig,
+    RateLimitConfig, RuntimeConfig, ServerConfig, StatsConfig,
 };
 pub use error::PlatformError;
 pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};
 pub use hot_reload::HotReloadConfig;
+pub use leadership::{always_leader, AlwaysLeader, Leadership};
 pub use policy::{daily_quota_allows, PolicyStore, PolicyTable, ToolPolicy};
 pub use quota::QuotaSink;
 pub use types::{
