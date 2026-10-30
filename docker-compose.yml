@@ -44,9 +44,12 @@ services:
       # 日志级别：调试时在 .env 设 RUST_LOG=debug（或 platform_server=debug）
       - RUST_LOG=${RUST_LOG:-info}
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/health || exit 1"]
+      # S（2026-10-30）：同时探 3000（必须 2xx）与 3001（有 HTTP 响应即可，
+      # MCP 端点对 GET 返回 4xx 属正常）—— 只探 3000 会漏掉 MCP 僵死。
+      test: ["CMD-SHELL", "curl -fsS --max-time 2 http://127.0.0.1:3000/api/v1/health >/dev/null && curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3001/"]
       interval: 10s
-      timeout: 3s
+      # 两次 curl 各自 --max-time 2，最坏 4s，留 1s 余量
+      timeout: 5s
       retries: 5
       start_period: 20s
     depends_on:

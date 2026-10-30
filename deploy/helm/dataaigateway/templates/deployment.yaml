@@ -118,12 +118,20 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 3
           livenessProbe:
-            httpGet:
-              path: /api/v1/health
-              port: 3000
+            # S（2026-10-30）：MCP（3001）卡死但进程还在时，只看 3000 的 /health
+            # 发现不了 —— 那正是「僵而不死」。这里用 exec 同时探两个监听：3000 要求
+            # 2xx；3001 只要求「有 HTTP 响应」（MCP 端点对 GET 返回 4xx 属于正常，
+            # curl 不加 -f 即视为连通）。任一失败 → 重启容器，由重启兜住。
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  curl -fsS --max-time 2 http://127.0.0.1:3000/api/v1/health >/dev/null &&
+                  curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3001/
             initialDelaySeconds: 30
             periodSeconds: 20
-            timeoutSeconds: 3
+            timeoutSeconds: 5
             failureThreshold: 3
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
