@@ -14,7 +14,7 @@
 | `frontend/` | Vue 3 + TypeScript + Ant Design Vue 管理界面 |
 | `deploy/` | 单镜像制品的构建文件（Dockerfile / nginx / entrypoint） |
 | `config/` | 默认配置 `default.yaml` |
-| `.cnb.yml` | CI：PR 全量校验；main 推送产出制品镜像 |
+| `.cnb.yml` | CI：PR 全量校验；**推送 Tag 才**构建并发布多架构镜像（main 普通 push 不发布） |
 
 ## 快速开始
 
