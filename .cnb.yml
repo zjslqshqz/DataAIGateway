@@ -651,19 +651,33 @@ main:
         - deploy/nginx.allinone.conf
         - config/**
         - .dockerignore
+        # 本 stage 自身的改动也应有门禁：否则改坏镜像构建要等到发版 tag 才暴露
+        - .cnb.yml
       services:
         - docker
       docker:
         image: rust:1.94-slim
       stages:
-        # 注：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会
-        # "unauthorized: action: push" 失败，故 PR 版维持普通 build；层缓存留给
-        # main/tag 的 release 作业（CNB_TOKEN 登录后 push）。
+        # 层缓存（2026-11-01）：只读复用最近一次发布的同架构镜像的构建层。
+        # PR 令牌**有 pull 但无 push** 权限，所以只给 `--cache-from`、不给 `--cache-to`：
+        # 命中则跳过 rust 编译与 pnpm build，未命中自动退化为完整构建（与改动前一致）。
+        # 实测（2026-11-01 本地空缓存）：5m48s → 2m45s；二次命中 1.2s（全 CACHED）。
+        - name: registry login (read-only)
+          timeout: 3m
+          script: |
+            set -eu
+            echo "$CNB_TOKEN" | docker login --password-stdin \
+              -u "$CNB_TOKEN_USER_NAME" "$CNB_DOCKER_REGISTRY"
         - name: build all-in-one image
-          # PR 上下文无 registry 层缓存，每次都是完整多阶段构建（rust 编译 + pnpm build），
-          # 实测 5m48s（#29）已接近 8m 的 72%，故放宽到 12m 防慢节点误杀
           timeout: 12m
-          script: docker build -f deploy/Dockerfile.allinone -t local/dataaigateway-app:ci .
+          script: |
+            set -eu
+            docker buildx build \
+              --platform linux/amd64 \
+              --cache-from "type=registry,ref=$CNB_DOCKER_REGISTRY/$CNB_REPO_SLUG_LOWERCASE/app:latest" \
+              -f deploy/Dockerfile.allinone \
+              -t local/dataaigateway-app:ci \
+              --load .
 
     # C4：前端 e2e 门禁（Playwright，12 个 spec）。
     # 在同一作业容器内：起 PG（DinD）→ 源码构建并启动 platform-server（复用 target 缓存）
