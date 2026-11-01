@@ -665,10 +665,15 @@ main:
       docker:
         image: rust:1.94-slim
       stages:
-        # 层缓存（2026-11-01）：只读复用最近一次发布的同架构镜像的构建层。
-        # PR 令牌**有 pull 但无 push** 权限，所以只给 `--cache-from`、不给 `--cache-to`：
-        # 命中则跳过 rust 编译与 pnpm build，未命中自动退化为完整构建（与改动前一致）。
-        # 实测（2026-11-01 本地空缓存）：5m48s → 2m45s；二次命中 1.2s（全 CACHED）。
+        # 层缓存（2026-11-01）：只用 `--cache-from`、不给 `--cache-to`（PR 令牌有 pull 无 push）。
+        # 两个来源，命中能力差别很大：
+        #   1) `app:buildcache-amd64` —— 发布作业导出的**真正的 buildx 缓存体**
+        #      （`mode=min,image-manifest=true`）。mode=min 只含最终阶段层，故命中集中在
+        #      运行镜像的 apt / COPY 层；本地实测 4 个 CACHED。
+        #   2) `app:latest` —— 普通镜像。BuildKit 对它只能做镜像层复用，实测**几乎不命中**
+        #      （同一份源码 0 个 CACHED，见 `cnb-sqh-1k6b4rab8-006`）；保留作兜底，无副作用。
+        # 本地空缓存对照：只给 latest → 2m45s / 0 CACHED；加 `buildcache-amd64` → 2m23s / 4 CACHED。
+        # `--progress=plain` 让 CI 日志可直接数 CACHED 行，便于持续核对命中率（此前是默认 tty 输出，看不到）。
         - name: registry login (read-only)
           timeout: 3m
           script: |
@@ -679,9 +684,12 @@ main:
           timeout: 12m
           script: |
             set -eu
+            REG="$CNB_DOCKER_REGISTRY/$CNB_REPO_SLUG_LOWERCASE/app"
             docker buildx build \
+              --progress=plain \
               --platform linux/amd64 \
-              --cache-from "type=registry,ref=$CNB_DOCKER_REGISTRY/$CNB_REPO_SLUG_LOWERCASE/app:latest" \
+              --cache-from "type=registry,ref=$REG:buildcache-amd64" \
+              --cache-from "type=registry,ref=$REG:latest" \
               -f deploy/Dockerfile.allinone \
               -t local/dataaigateway-app:ci \
               --load .
