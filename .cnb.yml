@@ -98,9 +98,10 @@ main:
         # 行为没有回归门禁。这里用 DinD 起一次性 PG，显式注入 URL 让它们真跑。
         - name: db-tests
           image: $BACKEND_CACHE_IMAGE
-          # 20 个 suite、用例串行；热节点复用 test stage 的 target。12m：冷节点要重编
-          # 这些测试二进制，另加 `cargo build -p platform-cli`（BE5 用例要真 CLI）。
-          timeout: 12m
+          # 21 个 suite、用例串行；热节点复用 test stage 的 target。14m：冷节点要重编
+          # 这些测试二进制，另加 `cargo build -p platform-cli`（BE5 用例要真 CLI）与
+          # 双进程 per-replica 用例（两次启动 + 最多两个 30s 周期）。
+          timeout: 14m
           script: |
             set -eu
             # 5432 与 container-tests 的 testcontainers PG 共用同一白名单端口，
@@ -206,6 +207,9 @@ main:
             run_suite schema_ahead cargo test -p platform-server --test schema_ahead -- --test-threads=1
             # C3（interfaces §31）：自检端点——真二进制 + 一次性库，覆盖 200（全 ok）与 503（逐项降级）。
             run_suite system_check cargo test -p platform-server --test system_check -- --test-threads=1
+            # §34.2（2026-11-01）：进程本地循环每副本执行——两个真进程共享一个库，
+            # 只有一个是 worker leader，但 follower 也要 reconcile 新插入的数据源。
+            run_suite per_replica_loops cargo test -p platform-server --test per_replica_loops -- --test-threads=1
             # BE5（interfaces §9.5.1）：主密钥轮换后，运行中的 server 在一个 30s reconcile
             # tick 内自愈（不重启、不吃旧池）。用例起真二进制 + 真 platform-cli，并自建/
             # 自删目标库，故排最后，避免与其它 suite 抢库状态。

@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use platform_admin::spec::spec_from_record;
-use platform_core::Leadership;
 use platform_datasource::{fingerprint, needs_reload, CredentialResolver, DataSourceRegistry};
 use platform_storage::Storage;
 use tracing::{info, warn};
@@ -152,12 +151,16 @@ pub async fn reconcile_datasources(
 
 /// Reconcile forever on a fixed 30s cadence. The first tick is one interval
 /// after startup because the caller reconciles synchronously before spawning.
+///
+/// **Runs on every replica** (`interfaces.md §34.2`): the registry it maintains is
+/// process-local. Gating this on the worker lock left standbys with the registry
+/// captured at startup — a standby that took over would miss every data source
+/// added since it booted.
 pub async fn run_reconcile_loop(
     storage: Storage,
     registry: Arc<DataSourceRegistry>,
     resolver: Arc<dyn CredentialResolver>,
     statement_timeout_secs: u64,
-    leader: Arc<dyn Leadership>,
 ) {
     let mut ticker = tokio::time::interval_at(
         tokio::time::Instant::now() + RECONCILE_INTERVAL,
@@ -167,10 +170,6 @@ pub async fn run_reconcile_loop(
 
     loop {
         ticker.tick().await;
-        // 单一写者（dev-plan-v5 §4.2）：非 leader 本轮跳过，避免多副本重复 reconcile。
-        if !leader.is_leader() {
-            continue;
-        }
         reconcile_datasources(
             &storage,
             registry.as_ref(),

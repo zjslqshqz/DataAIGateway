@@ -76,9 +76,10 @@ async fn main() -> anyhow::Result<()> {
 
     let metrics_handle = metrics::install();
 
-    // --- 后台任务单一写者（dev-plan-v5 §4.2）------------------------------
-    // 默认走 PG 咨询锁：单实例只是多一把锁（行为不变），多副本才保证
-    // reconcile / 清理 / reaper / 联邦刷新只有一个执行者。
+    // --- 后台任务的作用域（dev-plan-v5 §4.2 / interfaces §34.2）-----------
+    // worker 锁只保护**全局副作用**（审计保留清理）。连接池 reconcile、事务 reaper、
+    // 联邦刷新维护的是**本进程**内存状态，每副本都要跑——挂锁会让 standby / follower
+    // 永久陈旧（2026-11-01 修订，见 §34.2）。
     // 必须放在 metrics::install() 之后：gauge 在 recorder 安装前发出会被丢弃，
     // 而这条 gauge 只在状态**变化**时更新（稳定持锁期间不会重发）。
     let leader: Arc<dyn Leadership> = if cfg.runtime.leadership_enabled {
@@ -189,7 +190,6 @@ async fn main() -> anyhow::Result<()> {
         registry.clone(),
         resolver.clone(),
         cfg.mcp.query_timeout_secs,
-        leader.clone(),
     ));
 
     // Publish `platform_datasource_health` for every registered data source.
@@ -276,7 +276,7 @@ async fn main() -> anyhow::Result<()> {
         max_lifetime_secs: cfg.mcp.transaction_max_lifetime_secs,
         max_open_per_datasource: cfg.mcp.max_open_transactions_per_datasource,
     });
-    tokio::spawn(tools.transactions().run_reaper(leader.clone()));
+    tokio::spawn(tools.transactions().run_reaper());
     let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(tools));
     // Rate limiting + auditing apply to every dispatched call on both surfaces
     // (admin API and MCP transports). The governor reads `rate_limit.*` and
@@ -312,7 +312,7 @@ async fn main() -> anyhow::Result<()> {
         warn!(error = %e, "initial federated target refresh failed; the 30s loop retries");
     }
     // Fixed 30s reconcile, same cadence as the data-source pool loop (§14.1 #16).
-    tokio::spawn(federation.clone().run_refresh_loop(leader.clone()));
+    tokio::spawn(federation.clone().run_refresh_loop());
 
     let mut mcp = McpRouter::with_backend(registry.ids(), backend)
         .with_governor(governor)
