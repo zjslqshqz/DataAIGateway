@@ -98,9 +98,9 @@ main:
         # 行为没有回归门禁。这里用 DinD 起一次性 PG，显式注入 URL 让它们真跑。
         - name: db-tests
           image: $BACKEND_CACHE_IMAGE
-          # 4 个测试二进制、用例串行；热节点复用 test stage 的 target。10m 与
-          # container-tests 对齐（冷节点要重编这 4 个测试二进制）。
-          timeout: 10m
+          # 20 个 suite、用例串行；热节点复用 test stage 的 target。12m：冷节点要重编
+          # 这些测试二进制，另加 `cargo build -p platform-cli`（BE5 用例要真 CLI）。
+          timeout: 12m
           script: |
             set -eu
             # 5432 与 container-tests 的 testcontainers PG 共用同一白名单端口，
@@ -156,59 +156,64 @@ main:
             # --test x` 会把 --test 作用到所有包，缺该 target 的包直接报错。
             # 同一 DB 被多组用例共享（含级联计数），故一律 --test-threads=1。
             cd backend
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-storage --test repos -- --test-threads=1
+            export TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test
+
+            # 每个 suite 必须**真跑**：setup() 拿不到库就 early return，cargo 依旧绿灯。
+            # 逐条断言输出里至少 1 个 passed，空跑即判红（比只查「库里有表」更严）。
+            run_suite() {
+              name=$1; shift
+              out=$("$@" 2>&1) || { printf '%s\n' "$out"; echo "suite failed: $name" >&2; exit 1; }
+              printf '%s\n' "$out"
+              if ! printf '%s\n' "$out" | grep -Eq 'test result: ok\. [1-9][0-9]* passed'; then
+                echo "suite $name ran no tests（疑似静默 skip）" >&2
+                exit 1
+              fi
+            }
+
+            run_suite repos cargo test -p platform-storage --test repos -- --test-threads=1
             # P0（dev-plan-v5 §4.1）：写路径必须 bump 运行时状态版本 —— 跨副本
             # 收敛的全部机制都建立在这条不变量上，漏一次就是另一个副本永久陈旧。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-storage --test state_version -- --test-threads=1
+            run_suite state_version cargo test -p platform-storage --test state_version -- --test-threads=1
             # P1（dev-plan-v5 §4.2）：后台任务的单一写者 —— 咨询锁排他性 + 交接。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-server --bin platform-server leader::tests -- --test-threads=1
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test tenant_api -- --test-threads=1
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test audit_sink -- --test-threads=1
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test sql_precheck_http -- --test-threads=1
+            run_suite leader cargo test -p platform-server --bin platform-server leader::tests -- --test-threads=1
+            run_suite tenant_api cargo test -p platform-admin --test tenant_api -- --test-threads=1
+            run_suite audit_sink cargo test -p platform-admin --test audit_sink -- --test-threads=1
+            run_suite sql_precheck cargo test -p platform-admin --test sql_precheck_http -- --test-threads=1
             # A2（interfaces §21）：users/roles 权限点拆分 + 两条自提权守卫。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test user_role_http -- --test-threads=1
+            run_suite user_role cargo test -p platform-admin --test user_role_http -- --test-threads=1
+            # P0-2（interfaces §18.2）：API Key 签发 / 吊销 / 角色上限 / 租户隔离。
+            run_suite api_keys cargo test -p platform-admin --test api_keys_http -- --test-threads=1
+            # P0-3（interfaces §18.3）：联邦工具策略（最长前缀 / 跨租户 / 非法名）。
+            run_suite tool_policy cargo test -p platform-admin --test tool_policy_http -- --test-threads=1
             # A1（interfaces §22）：管理员变更留痕 + 回滚。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test admin_changes_http -- --test-threads=1
+            run_suite admin_changes cargo test -p platform-admin --test admin_changes_http -- --test-threads=1
             # A3（interfaces §23）：令牌吊销 / 降权即时生效（每请求复核 users）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test token_identity_http -- --test-threads=1
+            run_suite token_identity cargo test -p platform-admin --test token_identity_http -- --test-threads=1
             # E3（interfaces §24）：用量聚合（按天 / 工具 / 数据源，租户隔离）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test usage_http -- --test-threads=1
+            run_suite usage cargo test -p platform-admin --test usage_http -- --test-threads=1
             # B4（interfaces §25）：列级脱敏策略的增删查 + 租户隔离。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test column_mask_http -- --test-threads=1
+            run_suite column_mask cargo test -p platform-admin --test column_mask_http -- --test-threads=1
             # E2（interfaces §27）：权限试算（角色矩阵 + 授权覆盖 + 租户隔离）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test permission_preview_http -- --test-threads=1
+            run_suite permission_preview cargo test -p platform-admin --test permission_preview_http -- --test-threads=1
             # E2 切片 2（interfaces §29）：跨租户只读汇总（计数 / 字段白名单 / 非默认租户 403 / 留痕）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test platform_overview_http -- --test-threads=1
+            run_suite platform_overview cargo test -p platform-admin --test platform_overview_http -- --test-threads=1
             # E2 支持访问（interfaces §30）：限时只读窗口（换租户 / 只读门 / 过期与吊销 / 开窗审计）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test support_access_http -- --test-threads=1
+            run_suite support_access cargo test -p platform-admin --test support_access_http -- --test-threads=1
             # D1（interfaces §33）：仪表盘按日聚合（补齐缺失日 / 租户隔离 / days 边界）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-admin --test dashboard_http -- --test-threads=1
+            run_suite dashboard cargo test -p platform-admin --test dashboard_http -- --test-threads=1
             # C2：库比二进制新时启动即拒（interfaces §19.2）。用例自建/自删临时库，
             # 另起真 platform-server 进程核对退出码与日志，故与其它用例串行。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-server --test schema_ahead -- --test-threads=1
+            run_suite schema_ahead cargo test -p platform-server --test schema_ahead -- --test-threads=1
             # C3（interfaces §31）：自检端点——真二进制 + 一次性库，覆盖 200（全 ok）与 503（逐项降级）。
-            TEST_DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/platform_test \
-              cargo test -p platform-server --test system_check -- --test-threads=1
+            run_suite system_check cargo test -p platform-server --test system_check -- --test-threads=1
+            # BE5（interfaces §9.5.1）：主密钥轮换后，运行中的 server 在一个 30s reconcile
+            # tick 内自愈（不重启、不吃旧池）。用例起真二进制 + 真 platform-cli，并自建/
+            # 自删目标库，故排最后，避免与其它 suite 抢库状态。
+            cargo build -p platform-cli
+            run_suite reencrypt cargo test -p platform-server --test reencrypt_reconcile -- --test-threads=1
 
-            # 防「假绿」：各用例的 setup() 在连不上库时会 early return，cargo 依旧
-            # 绿灯。真跑过的话 migrator() 已在 public schema 建表；查不到表即说明
-            # DB 实际不可达（例如端口/账号写错），必须判红。
+            # 第二重防「假绿」：`run_suite` 已逐条断言「至少 1 passed」，这里再确认
+            # migrator() 真的建过表——两者都过才算 DB 与用例都活着。
             tables=$(docker exec db-tests-pg psql -h 127.0.0.1 -p 5432 -U postgres -d platform_test -tAc \
               "select count(*) from information_schema.tables where table_schema='public'")
             if [ "${tables:-0}" -lt 1 ]; then
