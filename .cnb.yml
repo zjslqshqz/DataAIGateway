@@ -8,6 +8,9 @@
 main:
   pull_request:
     - name: backend-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       # 资源优化（2026-10-27）：纯文档 PR 不跑后端；代码/配置/流水线变化仍全跑。
       ifModify:
         - backend/**
@@ -307,6 +310,9 @@ main:
 
 
     - name: frontend-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       # 资源优化（2026-10-27）：纯文档 PR 不跑前端。
       ifModify:
         - frontend/**
@@ -353,6 +359,9 @@ main:
     # ── 文档门禁（2026-10-27 新增）：纯文档 PR 跳过重作业后，至少保留一个轻量检查。
     #    只做「冲突标记 + 关键文档存在」；不做 markdownlint（存量文档规则噪音太大）。
     - name: docs-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       ifModify:
         - docs/**
         - README.md
@@ -391,6 +400,9 @@ main:
     #    · 镜像本身的扫描放在 release-amd64 / release-arm64（镜像已进制品库、可按引用
     #      远程扫描），不在 PR 里做：DinD 下 `docker save` 的产物无法 bind mount 进扫描容器。
     - name: security-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       ifModify:
         - backend/Cargo.lock
         - backend/Cargo.toml
@@ -569,6 +581,9 @@ main:
     #    放进 PR 关键路径会把门禁作业拖长数分钟。独立作业 + 专属 target 卷
     #    （target-cov）既能隔离两种产物，热节点又能复用。
     - name: coverage-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       ifModify:
         - backend/**
       docker:
@@ -622,6 +637,9 @@ main:
     # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
     # frontend-ci 覆盖，避免每次 PR 都与 main 的两架构发布构建重复。
     - name: image-build-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       # 触发精确化（2026-10-27）：只认 allinone 构建**真正读取**的输入。
       # deploy/k8s、deploy/prometheus、deploy/ci/*、Dockerfile.dev、entrypoint.dev.sh
       # 都不是本镜像的构建输入；原先的 `deploy/**` + `**/Dockerfile*` 会让这些改动
@@ -653,6 +671,9 @@ main:
     # 说明：后端进程与 PG 需在同网络内可互达；默认 DinD 下经 localhost:5432 即可。
     # 若集群为远程 DOCKER_HOST(tcp://)，需把 database.url 改指到 daemon 主机（见 docs/local-dev.md §10.1）。
     - name: e2e-ci
+      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+      skipIfModify: true
       # 资源优化（2026-10-27）：纯文档 PR 不跑端到端；代码/配置/流水线变化才跑。
       ifModify:
         - backend/**
