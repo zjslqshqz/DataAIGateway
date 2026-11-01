@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-10-29 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）。逐条证据见 §6 与 §7（#14–#55）。
+> 更新日期：2026-11-01 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）；**v5 数据面（P2/P2b）已交付**（`runtime.role` + PG 咨询锁选主 + Helm `dataPlane` 拆分）；**2026-11-01 CI 优化批次已并入**（`skipIfModify` / 镜像层缓存 / pnpm store / trivy 库落节点卷 / 发布缓存 `mode=max` 带回退）。逐条证据见 §6 与 §7（#14–#61）。
 > 历史基线（按批次倒序）：M10 第二波 P0-3 外部 MCP 联邦（§18.3，§7 #14）· M10 第一波 `20b9071` 租户硬边界 / `e2b0649` API Key / `13b26bf` Agent 密钥页 / `2653cd9` 契约 §18 · PR #64 迁移独立 Job + Helm/HPA · PR #63 供应链门禁转阻断 + SBOM · `ae20950` M9 第二波 · `a748644` M9 第一波 · `cbe31d4` M8 · `ab169eb` M7 · `c115130` M5+M6 · `d9ac06f` 历史基线。
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
@@ -98,11 +98,15 @@ config/   默认配置 default.yaml
 |---|---|---|
 | POST | `/api/v1/auth/login` | 登录，返回 `{token, role, tenant_id, expires_at}`；body 为 `{username, password, tenant?}`（**BE1**：`tenant` 可选、缺省 `default`，失败一律 401，限速 10 次/分/`(IP,username)` → 429） |
 | GET | `/api/v1/auth/userinfo` | 当前用户（token 会话刷新时使用） |
+| GET | `/api/v1/dashboard/summary` | 仪表盘聚合（`days` 1..=90、缺省 7；`datasource:read`，仅本租户；口径见 `interfaces.md §33`）—— M11 D1，2026-10-29 |
+| GET | `/api/v1/usage` | 用量聚合（按天 / 工具 / 数据源；`days` 1..=90、缺省 7；`datasource:read`，仅本租户）—— M12 E3，见 `interfaces.md §24` |
 | GET | `/api/v1/datasources` | 数据源列表（按 type/status/keyword 筛选，分页 `{items,total,page,page_size}`） |
 | POST | `/api/v1/datasources` | 注册数据源 |
 | GET/PUT/PATCH/DELETE | `/api/v1/datasources/{id}` | 详情（GET）/ 更新（PUT）/ 启停状态（PATCH）/ 删除（DELETE） |
 | POST | `/api/v1/datasources/{id}/test` | 已存在数据源的连通性测试（返回 `status/latency_ms/error`） |
 | POST | `/api/v1/datasources/test` | 未保存数据源的连通性测试（表单「测试连接」，body 同创建入参） |
+| GET/PUT | `/api/v1/datasources/{id}/column-masks` | 列脱敏策略读写（`datasource:read` / `datasource:write`；`PUT` 整体替换，空数组 = 清空；跨租户 404）—— M12 B4，见 `interfaces.md §25.3` |
+| POST | `/api/v1/datasources/{id}/column-masks/preview` | 掩码策略试算（`datasource:read`；`value` ≤ 256 字符，与调用出口共用同一实现）—— 见 `interfaces.md §25.8` |
 | GET | `/api/v1/mcp/tools` | 当前租户可见工具列表（**被策略禁用的工具不出现在列表中**） |
 | POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`；`confirm_required` 的策略要求带 `confirm: true`，否则 409） |
 | GET | `/api/v1/mcp/tools/{name}/policy` | 单个工具的合成后策略（未配置则回全局默认） |
@@ -116,17 +120,27 @@ config/   默认配置 default.yaml
 | GET/POST | `/api/v1/users` | 用户列表（**支持 `page`/`page_size`，返回 `{items,total,page,page_size}`**；FE1 起前端走服务端分页）/ 创建用户（admin）—— ✅ **已实现（B1，2026-10-15）**，见 `interfaces.md §5.3` |
 | PATCH | `/api/v1/users/{id}/role` | 修改用户角色（admin；防最后一个 admin 被降级）—— ✅ **已实现（B1，2026-10-15）** |
 | DELETE | `/api/v1/users/{id}` | 删除用户（admin；防自删、防最后一个 admin 被删）—— ✅ **已实现（B1，2026-10-15）** |
+| GET | `/api/v1/users/{id}/permissions` | 权限试算（`user:manage`，仅本租户，404 不泄露存在性；返回生效 operations + 可见 tools，只读、不审计）—— M12 E2，见 `interfaces.md §27.1` |
+| POST | `/api/v1/users/{id}/tokens/revoke` | 吊销该用户全部已签发令牌（`user:manage`，204、幂等；下一个请求即 401）—— M12 A3，见 `interfaces.md §23.3` |
+| GET/POST | `/api/v1/api-keys` | Agent 密钥列表 / 签发（`settings:manage`，按租户隔离；明文仅创建时返回一次）—— M10 P0-2，见 `interfaces.md §18.2` |
+| DELETE | `/api/v1/api-keys/{id}` | 吊销 API Key（`settings:manage`；204，吊销即时生效） |
 | GET/POST | `/api/v1/tenants` | 租户列表（分页）/ 创建（**仅 `default` 租户 admin**）—— ✅ **已实现（B4，2026-10-15）**，见 `interfaces.md §5.4`；权限点已由 `settings:manage` 换为 **`tenant:manage`（BE2，2026-10-17）** |
 | GET/PATCH/DELETE | `/api/v1/tenants/{id}` | 读取 / 改名 / 删除（默认**仅空租户**；`?cascade=true&confirm=<id>` 可显式级联并先归档审计，见 `interfaces.md §5.4.1`；`default` 禁删）；同样走 `tenant:manage` |
 | GET | `/api/v1/audit/logs` | 审计查询（分页 + 筛选） |
 | GET | `/api/v1/audit/logs/export` | 审计 CSV 导出 |
+| GET | `/api/v1/admin-changes` | 管理员变更审计列表（`audit:read`，仅本租户，`created_at DESC`，可按 `action` 精确筛选 + 分页）—— M12 A1，见 `interfaces.md §22.3` |
+| POST | `/api/v1/admin-changes/{id}/rollback` | 回滚一次已记录变更（权限按动作映射，见 §22.4；不可回滚 400 / 已回滚 409 / 跨租户 404） |
 | GET/PUT | `/api/v1/settings` | 受管设置读写（白名单：`rate_limit.global_qps`、`rate_limit.per_datasource_qps`、`audit.enabled`、`ui.theme`；**BE3 起另接受前缀 key `audit.retention_days.<tenant_id>`**，见 §7.6） |
 | GET/PUT | `/api/v1/roles/{role}/grants` | 角色授权读写（admin；`PUT` 为整体替换，空数组=回到默认矩阵；`admin` 角色不可改写，返回 400） |
-| GET | `/api/v1/health` | 健康检查（由 platform-server 挂载） |
+| GET | `/api/v1/health` | 健康检查（由 platform-server 挂载；liveness 探针） |
+| GET | `/api/v1/system/check` | 自检（**未认证**、只读；五项 + v5 的 `leader` 项，任一失败 503；readiness 探针）—— M11 C3 / v5 P2，见 `interfaces.md §31` / §35 |
+| GET | `/api/v1/platform/tenants/overview` | 跨租户**只读计数**汇总（`tenant:manage` **且**调用者属 `default` 租户，非默认租户 403；`/platform/*` 只放只读）—— M12 E2 切片 2，见 `interfaces.md §29` |
+| POST/GET | `/api/v1/platform/support-sessions` | 开 / 列支持访问只读窗口（同 §29 守卫；`reason` ≥ 8 字符、`ttl_secs` 60..=3600）—— M12 E2，见 `interfaces.md §30` |
+| DELETE | `/api/v1/platform/support-sessions/{id}` | 吊销**本人**的支持会话（不存在 / 已吊销 / 非本人一律 404；204） |
 
 ### 3.6 平台存储（platform-storage，PostgreSQL）
 
-8 个迁移（`001_initial`–`008_daily_quota`），表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`、`tool_policies`、`role_grants`、`tool_usage_daily`；启动时自动迁移并创建 `default` 租户。
+16 个迁移（`001_initial`–`016_state_version`），表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`、`tool_policies`、`role_grants`、`tool_usage_daily`、`admin_changes`、`column_masks`、`support_sessions`、`platform_state_version`；启动时自动迁移并创建 `default` 租户。`PLATFORM_SKIP_MIGRATE=1` 时只校验不迁移，schema 落后即拒绝启动（§7 #27）；schema 超前默认也拒绝，`PLATFORM_ALLOW_SCHEMA_AHEAD=1` 可放行。
 
 ### 3.7 运维命令行（platform-cli）
 
@@ -134,14 +148,20 @@ config/   默认配置 default.yaml
 |---|---|
 | `datasource add / list / test` | 注册、列出、探测连通性（复用平台的注册表与凭证解析） |
 | `user add / list` | 建用户（Argon2id 哈希）、列用户 |
+| `api-key issue / revoke / list` | 签发（明文仅打印一次）/ 吊销（幂等）/ 列出 Agent 密钥（永不回显明文）—— §18.2 |
 | `credential reencrypt --from-version N` | 主密钥轮换：重加密旧版本密文并递增 `key_version` |
 | `config validate` | 校验配置文件（无效时非零退出） |
+| `audit purge --older-than-days N [--archive-dir DIR] [--dry-run] [--tenant ID]` | 审计保留清理（先归档后删除；`0` 拒参；缺省跑全局批）—— §17.5 |
+| `db migrate` | 应用迁移 + 种子 `default` 租户（幂等；k8s 迁移 Job 用，配 `PLATFORM_SKIP_MIGRATE=1`）—— §19.2 / §7 |
+| `db status [--json]` | 只读报告 schema 落后 / 超前（退出码 0 / 2 / 1）—— §19.2 |
+| `db backup --out DIR` / `db restore --from FILE --force` | 逻辑备份（dump + `MANIFEST.txt`，含 sha256）/ 就地恢复（`--force` 必填）—— §26 |
+| `replay seed / run / capture` | 审计回放的种子库 / 回放 / 从审计日志捕获 fixture（退出码 SKIP>FAIL>PASS）—— §28 |
 
 ### 3.8 运维与可观测（platform-server）
 
 - 单进程三监听、SIGINT/SIGTERM **优雅关闭**。
 - 配置热重载（文件变更后重新校验并原子切换）。
-- Prometheus 指标（前缀 `platform_`）：`platform_mcp_requests_total`、`platform_mcp_request_duration_seconds`、`platform_datasource_health`、`platform_build_info`。
+- Prometheus 指标（前缀 `platform_`，共 13 个 family）：`platform_mcp_requests_total` / `platform_mcp_request_duration_seconds`（MCP 调用量与耗时）、`platform_datasource_health` / `platform_datasource_key_version` / `platform_datasource_pool_reload_total`（健康、主密钥代次、30s 对账重建）、`platform_background_leader`（后台写的选主状态）、`platform_query_rows_dropped_total`（行/字节预算截断）、`platform_privileged_statements_total` / `platform_privileged_transactions_total`（特权写与会话事务）、`platform_federation_refresh_total`、`platform_token_rejected_total`（`reason` = `missing_user` / `version_mismatch`）、`platform_audit_purged_total`（含 `tenant` label）、`platform_build_info`。
 - **首个管理员引导**：设置 `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` 且用户不存在时自动创建 admin（幂等，便于开箱登录）。
 
 ---
@@ -151,11 +171,11 @@ config/   默认配置 default.yaml
 | 路由 | 页面 | 已实现内容 |
 |---|---|---|
 | `/login` | 登录 | 账号密码登录、token 持久化、失败提示；**BE1 起含可选「租户」输入**（`data-testid="login-tenant"`，缺省 `default`，zh-CN/en-US 同步） |
-| `/dashboard` | 仪表盘 | 4 个统计卡（数据源总数/活跃连接/今日调用/平均延迟）+ ECharts 近 7 天调用折线 + 健康列表 + 最近审计 |
-| `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 **password（默认）** / env / vault / k8s + 连接池参数 + schema 白名单，含环境变量名格式校验；inline 明文仅后端受 `PLATFORM_ALLOW_INLINE_CREDENTIALS` 控制，前端不提供入口） |
+| `/dashboard` | 仪表盘 | 4 个统计卡（数据源总数/活跃连接/今日调用/平均延迟）+ ECharts 近 7 天调用折线 + 健康列表 + 最近审计；**M11 D1 起统计改接 `GET /dashboard/summary`**（不再由浏览器拉 500 条审计现算），**M12 E3 起增「工具调用排行（本租户）」卡片**（`GET /usage`） |
+| `/datasource` | 数据源管理 | 列表（类型/状态/关键词筛选、分页）、启停开关、**测试连接**（显示真实失败原因，不健康项 hover 可看原因）、新增/编辑抽屉（按类型动态字段 + 凭证类型 **password（默认）** / env / vault / k8s + 连接池参数 + schema 白名单，含环境变量名格式校验；inline 明文仅后端受 `PLATFORM_ALLOW_INLINE_CREDENTIALS` 控制，前端不提供入口）、**行操作「列脱敏」抽屉**（M12 B4，2026-10-29：读 / 写列级掩码策略 + 策略试算，e2e `19-column-masks.spec.ts`） |
 | `/datasource/:id` | 数据源详情 | 详情展示 + 测试连接 |
 | `/mcp-tools` | MCP 工具 | 工具按数据源分组、**按 JSON Schema 渲染的动态参数表单**、调用结果展示、Schema 浏览器 |
-| `/tool-policies` | 工具策略 | 选数据源 → 列该源 6 个工具 → 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps`/**`daily_quota`（§10.2，空 = 不限额，填 0 前端拦截）** + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
+| `/tool-policies` | 工具策略 | 选数据源 → 列该源 **7 个工具**（6 个只读 + `execute_statement`，`DATA_SOURCE_TOOLS`）→ 每行启用开关 + `max_rows`/`max_bytes`/`timeout_secs`/`qps`/**`daily_quota`（§10.2，空 = 不限额，填 0 前端拦截）** + 二次确认开关，支持「保存」与「恢复默认」（仅 admin） |
 | `/mcp-resources` | 资源浏览 | 列出可见资源与资源模板，点击读取并按 mimeType 展示（JSON 美化 / SQL 原文） |
 | `/mcp-prompts` | 提示词 | 按 `PromptSpec.arguments` 生成表单（必填校验）→ 渲染 → 展示 role + 消息正文 |
 | `/mcp-external` | 外部 MCP 目标 | 列表（名称/传输方式/地址/状态）、新增抽屉（name/url/enabled）、删除（仅 admin）。**M10 P0-3（2026-10-28）起传输固定 `http`**：类型上锁死为 `'http'`，表单不再提供选择；e2e 见 `16-mcp-external.spec.ts` |
@@ -163,7 +183,10 @@ config/   默认配置 default.yaml
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings；**`per_datasource_qps` 可填 0 = 关闭按数据源限流**（2026-10-28，D4）。该页保存此前因请求体形状错误一直 422（见 §7 #17），已同批修复 |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
-| `/users` | 用户管理 | 列表（**FE1 起服务端分页**，不再 `page_size:100` 静默截断）/ 创建 / 改角色（**FE3 起二次确认**，失败回滚）/ 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示） |
+| `/users` | 用户管理 | 列表（**FE1 起服务端分页**，不再 `page_size:100` 静默截断）/ 创建 / 改角色（**FE3 起二次确认**，失败回滚）/ 删除（仅 admin；含「不可自删」「最后一个 admin 不可降级/删除」提示）；**M12 补两项**：权限试算抽屉（`/users/{id}/permissions`，只读展示 role / tenant / 生效 operations / 可见 tools）与吊销会话（二次确认 → `/users/{id}/tokens/revoke`），e2e `20-users-permissions.spec.ts` |
+| `/api-keys` | Agent 密钥 | 列表（名称 / 角色 / 数据源范围 / 状态 / 创建时间）、新建（**一次性明文弹窗**，仅创建时返回）、吊销（二次确认）—— M10 P0-2（2026-10-28，PR #71 / #73）；e2e `15-api-keys.spec.ts` |
+| `/admin-changes` | 变更审计 | 列表（时间 / 操作者+角色 / 动作 / 对象 / 状态）、`action` 筛选、详情 before/after、可回滚项二次确认后回滚、已回滚标记；`platform.tenant_overview` 标为「读操作」—— M12 A1（v2 2026-10-28、v3/v3b 2026-10-29） |
+| `/platform` | 平台概览 | 按租户展示 9 个只读计数字段、`days` 7/30/90 切换重拉、空态与错误态；**仅 `default` 租户 admin 可见，403 渲染为权限边界提示**；每行「支持访问」开窗（时长 15/30/60 + 理由 ≥ 8 字符）—— M12 E2 切片 2 / 支持访问（2026-10-29，PR #133 / #140） |
 | `/tenants` | 租户管理 | 列表（分页）/ 新建 / 改名 / 普通删除 / **级联删除**（M9：危险弹窗 + 逐字符输入租户 id + 归档路径/行数提示；`default` 行两个删除入口禁用）—— 普通删除/租户 CRUD 为 B4（2026-10-15），级联入口为 M9（2026-10-27，PR #53） |
 | `/403`、`404` | 错误页 | 无权限 / 未找到 |
 
@@ -217,7 +240,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 事件 | 作业 | 内容 |
 |---|---|---|
 | PR | `backend-ci` | **`ifModify`**：`backend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；`cargo fmt --check` → `clippy -D warnings` → `test --workspace` → **`db-tests`（M9 新增）**：DinD 起 PG16，跑 `platform-storage --test repos` + `platform-admin` 的 **12 个** DB/HTTP suite（`tenant_api` / `audit_sink` / `sql_precheck_http` / `user_role_http` / `admin_changes_http` / `token_identity_http` / `usage_http` / `column_mask_http` / `permission_preview_http` / `platform_overview_http` / `support_access_http` / `dashboard_http`）+ `platform-server --test {schema_ahead,system_check}`，带防假绿表数校验；**stage `container-tests`（2026-10-15 修复+收窄，2026-10-29 加 `statement_timeout_containers`）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault --test statement_timeout_containers -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注）；**stage `replay`（E1a，2026-10-29）**：独立 PG 5433 + 确定性 sqlite 种子 + 3 条只读回放用例，退出码 0/1/2 阻断 |
-| PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | **`ifModify`**：`backend/**` / `frontend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright 14 spec；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
+| PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | **`ifModify`**：`backend/**` / `frontend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright **22 spec / 47 用例**；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
 | PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile --store-dir /workspace/.pnpm-store`（节点卷缓存平台无关 store，2026-11-01）→ `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `docs-ci`（2026-10-27） | **`ifModify`**：`docs/**` / `README.md` / `**/*.md`；只做冲突标记 + 关键文档存在检查；纯文档 PR 唯一门禁（约秒级） |
 | PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`（2026-10-27 精确化）**：仅 `deploy/Dockerfile.allinone`、`deploy/entrypoint.sh`、`deploy/nginx.allinone.conf`、`config/**`、`.dockerignore` —— 即 Dockerfile 真正 COPY/依赖的输入；`deploy/k8s/**`、`deploy/prometheus/**`、`deploy/ci/**`、`Dockerfile.dev`、`docker-compose*.yml` 不再触发（它们不是该镜像的构建输入）。纯源码 PR 跳过。**PR 版（2026-11-01 起）= buildx + 只读 registry 层缓存**：`--cache-from type=registry,ref=<registry>/<repo>/app:latest`，**不给 `--cache-to`**（PR 令牌有 pull 无 push，写了会 `unauthorized: action: push`）；未命中即退化为完整构建。`.cnb.yml` 亦纳入本作业 `ifModify`（改坏该 stage 不必等到发版才暴露） |
@@ -284,13 +307,13 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **288 passed / 0 failed / 5 ignored**（2026-10-15 本批实测；gateway、admin、storage、mcp、core、datasource 等；容器/Vault 类用例默认 `#[ignore]`，另有一部分用例**只认显式 `TEST_DATABASE_URL`**（无 `DATABASE_URL` 回退），未设时自动跳过） |
+| `cargo test --workspace` | ✅ 2026-10-15 全量基线 **288 passed / 0 failed / 5 ignored**；此后未再跑全量，最近单测记录 **`--workspace --lib` 306 passed / 0 failed**（2026-10-29）、`platform-admin` 全量 **143 passed**（真 PG16）。（容器/Vault 类用例默认 `#[ignore]`；另一部分用例**只认显式 `TEST_DATABASE_URL`**（无 `DATABASE_URL` 回退），未设时自动跳过） |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色 × 全部权限（当前 9）**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
 | resources / prompts（§12） | ✅ 单测 + **真实传输集成测试**（`platform-gateway/tests/mcp_resources_http.rs`：真起 `serve_http` + SSE + JWT + 真 SQLite，裸 TCP 打 5 个方法）；另起真实服务验证 REST 4 端点与 MCP 5 方法（含 `read` 返回 `{"schemas":["main"]}`、`get` 渲染真实列清单、被限缩的 viewer 渲染他源数据得 403） |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
-| 前端 e2e（Playwright，17 spec） | ✅ 2026-10-15 基线 **24 passed / 2 skipped / 0 failed**（13 spec / 26 用例；2 处 skip 为预期：`03-encryption` 直连 PG 需 `E2E_DB_CHECK`、`10` 无可用提示词）；M7 新增 `14-tenant-login.spec.ts`（8 例），PR #45 `e2e-ci` 通过 |
+| 前端 e2e（Playwright，**22 spec / 47 用例**） | ✅ 2026-10-15 基线 24 passed / 2 skipped / 0 failed（13 spec）；最近一次整批 **42 passed / 0 failed**（PR #127，当时 20 spec）；其后新增 `21-platform-overview` / `22-support-access` 已在 `e2e-ci` 实跑通过（PR #133 / #140）。条件跳过仍存在且为预期：`03-encryption` 的直连 PG 断言需 `E2E_DB_CHECK`、`07-ports` 的 `/metrics` 断言需 `E2E_METRICS`、`10` 需有可用提示词 |
 | `docker compose config`（两种 compose） | ✅ |
 | 镜像构建 + 运行 | ✅ 多架构发布成功；容器 `healthy` |
 | 端到端（真实 PostgreSQL 16） | ✅ 健康检查、自动迁移、登录、数据源注册、工具调用、只读守卫拒绝写操作、MCP `tools/list`/`tools/call`、`/metrics` 指标、引导建管理员 |
