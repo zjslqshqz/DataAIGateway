@@ -265,8 +265,9 @@ docker compose up -d          # 界面 http://<host>:8080
 
 > **CI 优化（2026-11-01，PR #169 / #171 / #172；#170 为供应链修复）**
 > - **过期构建自动跳过**：7 个 `pull_request` 作业统一加 `skipIfModify: true` —— 连推同一 PR 时旧流水线在开跑前被平台跳过，省额度并避免与 `copy-on-write` 卷并发写。
-> - **all-in-one 层缓存**：`image-build-ci` 改用 buildx `--cache-from` 指向 `app:latest`（只读）。实测 `368.7s → 267.6s`（`cnb-avb-1k6b4cn2d`，冷 builder）；本地空缓存 `5m48s → 2m45s`，二次命中 1.2s（全 CACHED）。
+> - **all-in-one 层缓存**：`image-build-ci` 改用 buildx `--cache-from`（只读，无 `--cache-to`），来源 = `app:buildcache-amd64`（发布作业导出的真缓存体，`mode=min,image-manifest=true`）+ `app:latest`（兜底）。**实测修正**：指向 `app:latest` 时缓存清单被导入但 **CACHED = 0**（`cnb-sqh-1k6b4rab8-006`）——普通镜像不是缓存导出体；改指 `buildcache-amd64` 后 **CACHED = 3**、作业 265.9s（`cnb-3eo-1k6bi05og`）。`mode=min` 只含最终阶段层，rust 依赖编译层仍每次重编。加 `--progress=plain` 后 CI 日志可直接数 CACHED。
 > - **前端 pnpm store 落节点卷**：只缓存平台无关的 store，不缓存 `node_modules`（原生 binding 与平台绑定，alpine/musl 与 glibc 混用会炸）。**CI 实测（2026-11-01，临时分支连跑 4 次）：冷 `downloaded 493` 21.2s / 20.8s，热 `reused 493, downloaded 0` 14.7s / 16.1s ⇒ 约省 6s（~28%）**。注意两点：① 卷是**节点级**，跨节点不共享——实测同一提交序列在第 3 次又回到冷态（换节点）；② 本地 `store` 命中接近 0.09s 是本地 registry 缓存造成的假象，不能当作 CI 预期。
+> - **trivy 漏洞库落节点卷**：`TRIVY_CACHE_DIR=/workspace/.ci-cache/trivy`（复用该作业已有节点卷）。冷跑 65.3s（日志 `Downloading artifact`），**第二次运行 32.3s 且不再下载**（`cnb-3eo-1k6bi05og-004`）。
 > - **供应链修复（#170）**：`follow-redirects 1.16.1 → 1.16.2`（CVE-2026-116689，HIGH）—— 否则任何改 `.cnb.yml` 的 PR 都会被 `security-ci` 拦红。
 > - **复核后否决的三项**：① backend 三个 DB stage 拆分 —— 两作业各挂 `copy-on-write` target 卷、拿不到对方产物，拆分要重编测试二进制（+70s），净收益归零；② 发版 `versionBy` 指纹 —— 缓存镜像用 `cargo fetch --locked`，不同步 `Cargo.lock` 会直接构建失败，需发布工具产出独立指纹文件，属设计变更；③ release 的 `docker login` 去重与 trivy 扫 arm64 —— 前者是刻意的临时 `DOCKER_CONFIG`，后者在无 QEMU 的 amd64 runner 上无法执行。
 
@@ -786,7 +787,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **回滚锚点**：旧 `latest` 的 amd64 digest `sha256:39076e74…`（v0.0.2）；`latest` 已指向 v0.0.3，回指命令见 runbook 第 5 节。
 
 61. **CI 优化批次（2026-11-01）**：详见 §5.3「CI 优化（2026-11-01）」。
-    - **实测**：`image-build-ci` 368.7s → 267.6s；`backend-ci` 热节点 126.8s（冷节点仍可达 ~410s，波动来自 hydrate 与全量重编）；整条 PR 构建 376.5s → 342.4s（该次 `image-build-ci` 仍耗 341s，说明命中率取决于源码与 `app:latest` 的接近程度）。
+    - **实测**：`image-build-ci` 命中来源修正后 265.9s（CACHED=3，`cnb-3eo-1k6bi05og`）；`security-ci` 因 trivy 库命中从 65.3s 降到 **32.3s**；`backend-ci` 热节点 110.7–126.8s，冷节点可达 ~432s —— 冷节点最大单项是**缓存镜像 stage 144s**（拉 GB 级镜像，网络主导），其次 db-tests 96s / container-tests 97s。
     - **已实测（2026-11-01，临时分支 `tmp/verify-pnpm-store`，用完即删）**：pnpm store 跨构建命中成立——冷态 `downloaded 493` 21.2s/20.8s、热态 `reused 493, downloaded 0` 14.7s/16.1s，净省 ~6s；但**卷是节点级**，换节点即回冷（第 3 次运行又全量下载）。
     - **`skipIfModify` 的适用条件（实测修正）**：连推三次（间隔 3–12s）**都没有跳过**——runner 空闲时 Job 在 2–3 秒内即开跑，「源分支已更新」的判定窗口已经过去。该开关只在**排队期**（本仓多作业并行、8C runner，实测常有 5–10 分钟 pending）才生效，属额度保护而非提速手段。
     - **遗留**：`DataAIGateway/dockerfile-caches` 的 27 个历史层缓存 tag（清单口径 84.78 GiB）未删除 —— 删除需 `registry-package-delete:rw`，当前身份（含流水线令牌）实测 `errcode 10023`；清理作业保留在独立分支 `ci/registry-gc-dockerfile-caches`（**未合并 main**）。
