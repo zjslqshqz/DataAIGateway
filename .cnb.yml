@@ -938,10 +938,11 @@ $:
           timeout: 5m
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         # 单架构（原生）构建 + 制品库缓存（依赖层可复用）
-        # 缓存导出用 buildx 的 **min** 模式，不用 mode=max（2026-10-29，首次 tag 发布红）：
-        #   mode=max 会把中间构建阶段（rust 编译层）一并导出成 registry 缓存 index，
-        #   首次发布时该 index 的 PUT 被制品库拒（`cache export` 失败，见 PR #152 诊断），
-        #   而缓存只是加速手段——不值得为它冒发布失败的风险。
+        # 缓存导出：**先试 mode=max，失败自动回退 mode=min**（2026-11-01）。
+        #   背景：mode=max 会把中间构建阶段（rust 依赖编译层）也导出，PR 的 image-build-ci
+        #   才能命中真正的大头；min 只含最终阶段层，实测仅 3 层命中。
+        #   2026-10-29 首次发布时 max 的缓存 index PUT 被制品库拒（PR #152），故此处带自动回退：
+        #   缓存只是加速手段，不得让发布变红。
         #   `image-manifest=true` 让 cache 导出成单个 OCI manifest（而非 index），
         #   避开制品库对「index 引用的子 manifest 未登记即 404」的限制
         #   （docs.cnb.cool/zh/artifact/docker.md「推送 buildx 构建缓存」）。
@@ -949,12 +950,21 @@ $:
           # 多架构构建 + registry 缓存推送，最重的一段；取 25m 防误杀
           timeout: 25m
           script: |
-            docker buildx build --platform linux/amd64 \
-              --cache-from type=registry,ref="${IMAGE}:buildcache-amd64" \
-              --cache-to type=registry,ref="${IMAGE}:buildcache-amd64",mode=min,image-manifest=true,oci-mediatypes=true \
-              -f deploy/Dockerfile.allinone \
-              -t "${IMAGE}:${CNB_BRANCH}-amd64" \
-              --push .
+            set -eu
+            CACHE="${IMAGE}:buildcache-amd64"
+            TARGET="${IMAGE}:${CNB_BRANCH}-amd64"
+            if docker buildx build --platform linux/amd64 \
+                 --cache-from "type=registry,ref=$CACHE" \
+                 --cache-to "type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
+                 -f deploy/Dockerfile.allinone -t "$TARGET" --push . ; then
+              echo "cache export: mode=max 成功（PR 侧可复用到依赖层）"
+            else
+              echo "⚠️ mode=max 缓存导出失败，回退 mode=min 重跑（发布不受影响）" >&2
+              docker buildx build --platform linux/amd64 \
+                --cache-from "type=registry,ref=$CACHE" \
+                --cache-to "type=registry,ref=$CACHE,mode=min,image-manifest=true,oci-mediatypes=true" \
+                -f deploy/Dockerfile.allinone -t "$TARGET" --push .
+            fi
         # CI3：对**刚推送**的镜像跑 trivy（2026-10-27 起**阻断发布**）。
         # 用 `--image-src remote` 直接按引用从制品库拉取扫描——不依赖 Docker daemon，
         # 绕开 DinD 下「本地 tar 在宿主侧不可 bind mount」的坑；凭据与登录同一套 token。
@@ -1029,13 +1039,22 @@ $:
           # 同 amd64：多架构构建 + 缓存推送，取 25m
           timeout: 25m
           script: |
-            # 与 amd64 同口径：min + image-manifest，避免首次发布时缓存导出把发布拖红。
-            docker buildx build --platform linux/arm64 \
-              --cache-from type=registry,ref="${IMAGE}:buildcache-arm64" \
-              --cache-to type=registry,ref="${IMAGE}:buildcache-arm64",mode=min,image-manifest=true,oci-mediatypes=true \
-              -f deploy/Dockerfile.allinone \
-              -t "${IMAGE}:${CNB_BRANCH}-arm64" \
-              --push .
+            # 与 amd64 同口径：先 mode=max、失败回退 mode=min。
+            set -eu
+            CACHE="${IMAGE}:buildcache-arm64"
+            TARGET="${IMAGE}:${CNB_BRANCH}-arm64"
+            if docker buildx build --platform linux/arm64 \
+                 --cache-from "type=registry,ref=$CACHE" \
+                 --cache-to "type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
+                 -f deploy/Dockerfile.allinone -t "$TARGET" --push . ; then
+              echo "cache export: mode=max 成功"
+            else
+              echo "⚠️ arm64 mode=max 缓存导出失败，回退 mode=min 重跑" >&2
+              docker buildx build --platform linux/arm64 \
+                --cache-from "type=registry,ref=$CACHE" \
+                --cache-to "type=registry,ref=$CACHE,mode=min,image-manifest=true,oci-mediatypes=true" \
+                -f deploy/Dockerfile.allinone -t "$TARGET" --push .
+            fi
         - name: resolve arm64
           type: cnb:resolve
           options:
