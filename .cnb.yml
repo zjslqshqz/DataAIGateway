@@ -319,6 +319,11 @@ main:
         - .cnb.yml
       docker:
         image: node:20-alpine
+        volumes:
+          # 只缓存 **平台无关的 pnpm store**（tar 包级），不缓存 node_modules——
+          # node_modules 里的原生 binding 与平台绑定（alpine/musl），跨平台复用会炸
+          # （见下方注释）。节点卷按 copy-on-write 语义在并发构建间隔离。
+          - /workspace/.pnpm-store:copy-on-write
         # ⚠️ 不要挂 /workspace/frontend/node_modules 卷：该卷会残留**别的平台**的原生
         #    binding（历史上被 glibc 版 e2e-ci 共用过），而本作业是 alpine/**musl**；
         #    pnpm 对**已存在**的 node_modules 不会补装可选原生依赖（npm/cli#4828）→
@@ -334,7 +339,9 @@ main:
           script: |
             cd frontend
             corepack enable
-            pnpm install --frozen-lockfile
+            # store-dir 指向节点卷：命中时只做链接，不重复下载（57.6s → 秒级）；
+            # 未命中时按原样全量下载，行为与改动前一致。
+            pnpm install --frozen-lockfile --store-dir /workspace/.pnpm-store
         - name: format-check
           # 实测 2.2s（#29）；取 3m 防节点抖动
           timeout: 3m
