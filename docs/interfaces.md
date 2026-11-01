@@ -2436,6 +2436,7 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `policy_upsert_and_delete_bump_the_version` / `grant_replace_bumps_the_version`（真 PG16）：写路径必 bump；空删除**不** bump。
 - `one_session_holds_the_lock_and_handover_works`（真 PG16）：同一键同时只有一个持有者；持有者断开后另一会话 2s 内接管。
 - `follower_reconciles_within_one_tick`（真 PG16 + 两个真进程，`platform-server --test per_replica_loops`）：两个进程共享一个库，只有一个是 worker leader（`sum(platform_background_leader) == 1`），但**两个进程都会**对新插入的数据源产生 `platform_datasource_pool_reload_total`；
+- `policy_change_reaches_the_other_replica_within_one_tick`（`platform-server --test state_convergence`）：A 上 `PUT …/policy` 关掉工具后，B 的 `GET /api/v1/mcp/tools` 必须在 60s（两个对账周期余量）内不再包含它；
 - **反向**：去掉 upsert 的 bump ⇒ 第一条变红；把 `try_acquire` 改成恒真 ⇒ 第二条变红；把 reconcile 重新挂回 worker 锁 ⇒ 第三条的 follower 不再出指标、必须变红。
 
 ---
