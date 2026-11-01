@@ -426,6 +426,10 @@ main:
           - /workspace/.ci-cache:copy-on-write
       env:
         CARGO_INCREMENTAL: "0"
+        # trivy 的漏洞库（vuln.db / metadata）默认落在容器内 ~/.cache/trivy，
+        # 每次运行都要重新下载（数十秒且依赖网络）。改指节点卷后第二次起直接复用；
+        # 卷未挂上的场景下 trivy 会自建目录，行为与改动前一致（不引入失败面）。
+        TRIVY_CACHE_DIR: /workspace/.ci-cache/trivy
       stages:
         - name: cargo audit (blocking)
           # 首次要编译 cargo-audit（依赖树较大，且 cargo-audit 的 git2 依赖需要
