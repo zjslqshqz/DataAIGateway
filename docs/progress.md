@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-11-01 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）；**v5 数据面（P2/P2b）已交付**（`runtime.role` + PG 咨询锁选主 + Helm `dataPlane` 拆分）；**2026-11-01 CI 优化批次已并入**（`skipIfModify` / 镜像层缓存 / pnpm store / trivy 库落节点卷 / 发布缓存 `mode=max` 带回退）。逐条证据见 §6 与 §7（#14–#61）。
+> 更新日期：2026-11-01 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）；**v5 数据面（P2/P2b）已交付**（`runtime.role` + PG 咨询锁选主 + Helm `dataPlane` 拆分）；**2026-11-01 CI 优化批次已并入**（`skipIfModify` / 镜像层缓存 / pnpm store / trivy 库落节点卷 / 发布缓存 `mode=max` 带回退）。逐条证据见 §6 与 §7（#14–#62）。
 > 历史基线（按批次倒序）：M10 第二波 P0-3 外部 MCP 联邦（§18.3，§7 #14）· M10 第一波 `20b9071` 租户硬边界 / `e2b0649` API Key / `13b26bf` Agent 密钥页 / `2653cd9` 契约 §18 · PR #64 迁移独立 Job + Helm/HPA · PR #63 供应链门禁转阻断 + SBOM · `ae20950` M9 第二波 · `a748644` M9 第一波 · `cbe31d4` M8 · `ab169eb` M7 · `c115130` M5+M6 · `d9ac06f` 历史基线。
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
@@ -161,6 +161,7 @@ config/   默认配置 default.yaml
 
 - 单进程三监听、SIGINT/SIGTERM **优雅关闭**。
 - 配置热重载（文件变更后重新校验并原子切换）。
+- **运行时状态版本化与后台单一写者（`interfaces.md §34`，2026-10-30，PR #160–#162）**：`platform_state_version` 每类快照一行，写路径在**同一事务**里 `version + 1`；其它副本每 **30s**（固定间隔）比对版本，**严格变大才**重载 → 跨副本收敛上界 30s，写请求所在副本仍即时生效。后台循环（连接池 reconcile / 审计清理 / 事务 reaper / 联邦刷新）由 PG 咨询锁 `dataaigateway:worker` 选主，全局只有一个执行者；指标 `platform_background_leader{lock}`，`sum(...) by (job) == 0` 持续 5m 触发 `BackgroundWriterMissing`。**简化**：未实现 NOTIFY 加速（契约未要求，纯 30s 轮询）。
 - Prometheus 指标（前缀 `platform_`，共 13 个 family）：`platform_mcp_requests_total` / `platform_mcp_request_duration_seconds`（MCP 调用量与耗时）、`platform_datasource_health` / `platform_datasource_key_version` / `platform_datasource_pool_reload_total`（健康、主密钥代次、30s 对账重建）、`platform_background_leader`（后台写的选主状态）、`platform_query_rows_dropped_total`（行/字节预算截断）、`platform_privileged_statements_total` / `platform_privileged_transactions_total`（特权写与会话事务）、`platform_federation_refresh_total`、`platform_token_rejected_total`（`reason` = `missing_user` / `version_mismatch`）、`platform_audit_purged_total`（含 `tenant` label）、`platform_build_info`。
 - **首个管理员引导**：设置 `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` 且用户不存在时自动创建 admin（幂等，便于开箱登录）。
 
@@ -816,6 +817,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **已实测（2026-11-01，临时分支 `tmp/verify-pnpm-store`，用完即删）**：pnpm store 跨构建命中成立——冷态 `downloaded 493` 21.2s/20.8s、热态 `reused 493, downloaded 0` 14.7s/16.1s，净省 ~6s；但**卷是节点级**，换节点即回冷（第 3 次运行又全量下载）。
     - **`skipIfModify` 的适用条件（实测修正）**：连推三次（间隔 3–12s）**都没有跳过**——runner 空闲时 Job 在 2–3 秒内即开跑，「源分支已更新」的判定窗口已经过去。该开关只在**排队期**（本仓多作业并行、8C runner，实测常有 5–10 分钟 pending）才生效，属额度保护而非提速手段。
     - **容量（2026-11-01 复核）**：产品库占用由 **99,422,153,780 B（92.6%）降到 31,745,501,591 B（29.6%）**，其中 `DataAIGateway` 28.25 GiB / `dsh` 1.31 GiB；`dockerfile-caches` 的 tag 由 31 降到 8（人工清理）。自动清理作业仍在独立分支 `ci/registry-gc-dockerfile-caches`（**未合并 main**）——删除接口需 `registry-package-delete:rw`，当前身份（含流水线令牌）实测 `errcode 10023`，因此该作业目前只能空转报警，不能真正回收。
+
+62. **补记：v5 P0/P1 已交付但本文档漏记（2026-10-30，PR #160 / #161 / #162）**：契约 `interfaces.md §34` 为**追认冻结**（实现先落地）。三条 PR 合入时 §7 未同步，2026-11-01 核对时发现，补齐如下。
+    - **P0 状态版本化（#160）**：迁移 `016_state_version.sql` + 写路径在**同一事务**内 `version + 1`；其它副本每 30s 比对版本（严格变大才 `load_table` 重载），跨副本收敛上界 30s，写请求所在副本仍即时生效（`platform-server/src/state_sync.rs`）。**简化**：NOTIFY 加速未实现（契约 §34.1 只约束 30s 上界，未要求通知）。
+    - **P1 后台单一写者（#161）**：`leader.rs` 用 PG 咨询锁 `hashtext('dataaigateway:worker')` 选主，锁绑定专用连接；连接池 reconcile / 审计保留清理 / 事务 reaper / 联邦刷新四个循环只有 leader 执行，非 leader 每 30s 重新竞争；`runtime.leadership_enabled=false` 回到「每个副本都跑」（单实例 / 排障用，多副本不安全）。
+    - **可观测（#162）**：`platform_background_leader{lock}` gauge（获取 / 丢失 / 连接失败时更新）+ `deploy/prometheus/alerts.yaml` 的 `BackgroundWriterMissing`（`sum(...) by (job) == 0` 持续 5m；必须 sum，单副本 follower 属正常）。
+    - **门禁**：`platform-storage --test state_version` 与 `platform-server --bin platform-server leader::tests` 都在 `db-tests` 实跑（真 PG16）；契约 §34.5 的两条反向用例（去掉 bump / `try_acquire` 恒真）随实现合入。
 
 ---
 
