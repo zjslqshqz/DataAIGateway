@@ -2401,18 +2401,25 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - **读者**：比对版本，**仅当严格变大**时重载快照；相等或变小（库回滚/旧快照）不重载；
 - **收敛上界**：30 秒（固定间隔对账，**不累加**，§14.1 #16）。写请求所在副本仍是立即生效。
 
-### 34.2 后台单一写者
+### 34.2 后台任务的作用域（2026-11-01 修订）
 
-后台任务（连接池 reconcile、审计保留清理、事务 reaper、联邦刷新）**全局只有一个进程执行**：
+> 原表述「后台任务（reconcile / 审计清理 / 事务 reaper / 联邦刷新）全局只有一个进程执行」把两类工作混为一谈：**共享库上的全局副作用**（重复执行会重复删除/重复劳动）与**每进程各自持有的内存状态**（只让一个进程执行会让其余副本永久陈旧）。P1 实施时按第一类处理，导致 standby 的注册表只在启动时对账一次。本节按作用域拆分。
 
-- 锁：`pg_try_advisory_lock(hashtext('dataaigateway:worker'))`，绑定**专用连接**（非业务池）；
+| 循环 | 维护对象 | 作用域 | 规则 |
+|---|---|---|---|
+| 审计保留清理 `run_retention_loop` | 共享库行 + 归档文件 | **全局** | 单写者：worker 咨询锁，全局仅一个执行者 |
+| 连接池 reconcile `run_reconcile_loop` | 本进程 `DataSourceRegistry` | **进程本地** | 每副本执行；否则 standby 切换后缺新建/变更的数据源 |
+| 会话事务 reaper `run_reaper` | 本进程事务表 | **进程本地** | 每副本执行；否则非 leader 副本的过期会话不被回收 |
+| 联邦目标刷新 `run_refresh_loop` | 本进程联邦快照 | **进程本地** | 每副本执行；否则非 leader 副本的 `tools/list` 长期陈旧 |
+
+- worker 锁：`pg_try_advisory_lock(hashtext('dataaigateway:worker'))`，绑定**专用连接**（非业务池）；只保护**全局副作用**；
 - 会话存活即持锁；连接断开锁自动释放，下一周期由其它副本竞争；
-- 非 leader 副本**跳过本轮**（不报错、不排队），每 30 秒重新竞争一次；
-- 关闭开关：`runtime.leadership_enabled=false` ⇒ 所有副本都执行（单实例/排障用，多副本下不安全）。
+- 关闭开关：`runtime.leadership_enabled=false` ⇒ 全局副作用由所有副本执行（单实例/排障用，多副本下不安全）；**不影响**进程本地循环——它们本来就每副本执行；
+- 数据面接管（拿到 `dataaigateway:dataplane`）后，注册表最迟在**一个 reconcile 周期（30s）**内追平；切换瞬间可能仍带上一轮（≤30s）快照，这是已接受的上界。
 
 ### 34.3 可观测性
 
-指标 `platform_background_leader{lock="dataaigateway:worker"}` ∈ {0,1}，在获取/丢失/连接失败时更新。
+指标 `platform_background_leader{lock="dataaigateway:worker"}` ∈ {0,1}，在获取/丢失/连接失败时更新。语义**仅覆盖全局副作用**的写者，**不**代表进程本地循环（reconcile / reaper / 联邦刷新）是否在跑——后者按 §34.2 每副本执行。
 
 告警（`deploy/prometheus/alerts.yaml`）：`sum(platform_background_leader) by (job) == 0` 持续 5 分钟 ⇒ 后台任务停摆。
 必须 **sum**：单副本是 follower 属正常，全集群为 0 才是故障（DB 不可达 / 锁被占死 / 令牌无权限）。
@@ -2421,13 +2428,15 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 
 - 纯内部机制：对外 REST / MCP 的路径、错误码、鉴权**均不变**；
 - 迁移 `016_state_version.sql` 为**新增表 + 两行种子**，旧版本二进制不受影响；
-- 单实例行为不变（多争一把锁；`leadership_enabled=false` 可完全回到旧行为）。
+- 单实例行为不变（多争一把锁；`leadership_enabled=false` 可完全回到旧行为）；
+- §34.2 的 2026-11-01 修订只改变**哪些进程执行哪些循环**，对外 REST / MCP 响应、错误码、探针字段均不变。
 
 ### 34.5 验收与反向用例
 
 - `policy_upsert_and_delete_bump_the_version` / `grant_replace_bumps_the_version`（真 PG16）：写路径必 bump；空删除**不** bump。
 - `one_session_holds_the_lock_and_handover_works`（真 PG16）：同一键同时只有一个持有者；持有者断开后另一会话 2s 内接管。
-- **反向**：去掉 upsert 的 bump ⇒ 第一条变红；把 `try_acquire` 改成恒真 ⇒ 第二条变红。
+- `follower_reconciles_within_one_tick`（真 PG16 + 两个真进程，`platform-server --test per_replica_loops`）：两个进程共享一个库，只有一个是 worker leader（`sum(platform_background_leader) == 1`），但**两个进程都会**对新插入的数据源产生 `platform_datasource_pool_reload_total`；
+- **反向**：去掉 upsert 的 bump ⇒ 第一条变红；把 `try_acquire` 改成恒真 ⇒ 第二条变红；把 reconcile 重新挂回 worker 锁 ⇒ 第三条的 follower 不再出指标、必须变红。
 
 ---
 

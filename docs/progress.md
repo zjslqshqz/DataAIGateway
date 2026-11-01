@@ -161,7 +161,7 @@ config/   默认配置 default.yaml
 
 - 单进程三监听、SIGINT/SIGTERM **优雅关闭**。
 - 配置热重载（文件变更后重新校验并原子切换）。
-- **运行时状态版本化与后台单一写者（`interfaces.md §34`，2026-10-30，PR #160–#162）**：`platform_state_version` 每类快照一行，写路径在**同一事务**里 `version + 1`；其它副本每 **30s**（固定间隔）比对版本，**严格变大才**重载 → 跨副本收敛上界 30s，写请求所在副本仍即时生效。后台循环（连接池 reconcile / 审计清理 / 事务 reaper / 联邦刷新）由 PG 咨询锁 `dataaigateway:worker` 选主，全局只有一个执行者；指标 `platform_background_leader{lock}`，`sum(...) by (job) == 0` 持续 5m 触发 `BackgroundWriterMissing`。**简化**：未实现 NOTIFY 加速（契约未要求，纯 30s 轮询）。
+- **运行时状态版本化与后台单一写者（`interfaces.md §34`，2026-10-30，PR #160–#162）**：`platform_state_version` 每类快照一行，写路径在**同一事务**里 `version + 1`；其它副本每 **30s**（固定间隔）比对版本，**严格变大才**重载 → 跨副本收敛上界 30s，写请求所在副本仍即时生效。后台任务按作用域拆分（`§34.2`，**2026-11-01 修订**）：**全局副作用**（审计保留清理）由 PG 咨询锁 `dataaigateway:worker` 选主、全局仅一个执行者；**进程本地状态**（连接池 reconcile / 事务 reaper / 联邦快照刷新）**每副本都执行**，否则 standby 与 follower 会永久陈旧。指标 `platform_background_leader{lock}` 只表示全局写者，`sum(...) by (job) == 0` 持续 5m 触发 `BackgroundWriterMissing`。**简化**：未实现 NOTIFY 加速（契约未要求，纯 30s 轮询）。
 - Prometheus 指标（前缀 `platform_`，共 13 个 family）：`platform_mcp_requests_total` / `platform_mcp_request_duration_seconds`（MCP 调用量与耗时）、`platform_datasource_health` / `platform_datasource_key_version` / `platform_datasource_pool_reload_total`（健康、主密钥代次、30s 对账重建）、`platform_background_leader`（后台写的选主状态）、`platform_query_rows_dropped_total`（行/字节预算截断）、`platform_privileged_statements_total` / `platform_privileged_transactions_total`（特权写与会话事务）、`platform_federation_refresh_total`、`platform_token_rejected_total`（`reason` = `missing_user` / `version_mismatch`）、`platform_audit_purged_total`（含 `tenant` label）、`platform_build_info`。
 - **首个管理员引导**：设置 `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` 且用户不存在时自动创建 admin（幂等，便于开箱登录）。
 
@@ -820,7 +820,7 @@ docker compose up -d          # 界面 http://<host>:8080
 
 62. **补记：v5 P0/P1 已交付但本文档漏记（2026-10-30，PR #160 / #161 / #162）**：契约 `interfaces.md §34` 为**追认冻结**（实现先落地）。三条 PR 合入时 §7 未同步，2026-11-01 核对时发现，补齐如下。
     - **P0 状态版本化（#160）**：迁移 `016_state_version.sql` + 写路径在**同一事务**内 `version + 1`；其它副本每 30s 比对版本（严格变大才 `load_table` 重载），跨副本收敛上界 30s，写请求所在副本仍即时生效（`platform-server/src/state_sync.rs`）。**简化**：NOTIFY 加速未实现（契约 §34.1 只约束 30s 上界，未要求通知）。
-    - **P1 后台单一写者（#161）**：`leader.rs` 用 PG 咨询锁 `hashtext('dataaigateway:worker')` 选主，锁绑定专用连接；连接池 reconcile / 审计保留清理 / 事务 reaper / 联邦刷新四个循环只有 leader 执行，非 leader 每 30s 重新竞争；`runtime.leadership_enabled=false` 回到「每个副本都跑」（单实例 / 排障用，多副本不安全）。
+    - **P1 后台单一写者（#161，**2026-11-01 修订**）**：`leader.rs` 用 PG 咨询锁 `hashtext('dataaigateway:worker')` 选主，锁绑定专用连接。初版把四个循环全部挂在锁上；后续核对发现其中三个维护的是**进程本地状态**，挂锁会让 standby / follower 永久陈旧（standby 的注册表只在启动时对账一次），已按 §34.2 修订契约：**只有审计保留清理**保持单写者，reconcile / reaper / 联邦刷新改为每副本执行（代码随同一主题的后续 PR 落地）。`runtime.leadership_enabled=false` 仍表示「全局副作用由所有副本执行」（单实例 / 排障用，多副本不安全）。
     - **可观测（#162）**：`platform_background_leader{lock}` gauge（获取 / 丢失 / 连接失败时更新）+ `deploy/prometheus/alerts.yaml` 的 `BackgroundWriterMissing`（`sum(...) by (job) == 0` 持续 5m；必须 sum，单副本 follower 属正常）。
     - **门禁**：`platform-storage --test state_version` 与 `platform-server --bin platform-server leader::tests` 都在 `db-tests` 实跑（真 PG16）；契约 §34.5 的两条反向用例（去掉 bump / `try_acquire` 恒真）随实现合入。
 
