@@ -218,9 +218,9 @@ docker compose up -d          # 界面 http://<host>:8080
 |---|---|---|
 | PR | `backend-ci` | **`ifModify`**：`backend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；`cargo fmt --check` → `clippy -D warnings` → `test --workspace` → **`db-tests`（M9 新增）**：DinD 起 PG16，跑 `platform-storage --test repos` + `platform-admin` 的 **12 个** DB/HTTP suite（`tenant_api` / `audit_sink` / `sql_precheck_http` / `user_role_http` / `admin_changes_http` / `token_identity_http` / `usage_http` / `column_mask_http` / `permission_preview_http` / `platform_overview_http` / `support_access_http` / `dashboard_http`）+ `platform-server --test {schema_ahead,system_check}`，带防假绿表数校验；**stage `container-tests`（2026-10-15 修复+收窄，2026-10-29 加 `statement_timeout_containers`）**：`cargo test -p platform-datasource --test containers --test describe_table_containers --test vault --test statement_timeout_containers -- --ignored`（testcontainers PG/MySQL/Vault；容器固定映射到白名单宿主端口 5432/8080/3001，见下注）；**stage `replay`（E1a，2026-10-29）**：独立 PG 5433 + 确定性 sqlite 种子 + 3 条只读回放用例，退出码 0/1/2 阻断 |
 | PR | `e2e-ci` **（M4-C4 新增；t13 2026-10-15 缓存化）** | **`ifModify`**：`backend/**` / `frontend/**` / `config/**` / `.cnb.yml`，纯文档 PR 跳过；作业镜像 = `docker:cache`（`deploy/ci/e2e-cache.Dockerfile`：node20 + Rust 1.94 标准路径 + Chromium 及系统依赖 + 预热 node_modules / 后端 target）→ `hydrate` 回填 → 单 stage：起 PG → `cargo build -p platform-server -p platform-cli`（仅本仓 crate 重编）→ 起 `platform-server`（`PLATFORM_BOOTSTRAP_ADMIN_*` 免 cli 建号）→ 建 viewer → `pnpm e2e`（Playwright 14 spec；`CI=1` ⇒ workers=1 串行）。**CI 内不再 apt/rustup/`pnpm install`/`e2e:install`** |
-| PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile` → `format:check` → `lint` → `stylelint` → `type-check` → `build` |
+| PR | `frontend-ci` | **`ifModify`**：`frontend/**` / `.cnb.yml`，纯文档 PR 跳过；`pnpm install --frozen-lockfile --store-dir /workspace/.pnpm-store`（节点卷缓存平台无关 store，2026-11-01）→ `format:check` → `lint` → `stylelint` → `type-check` → `build` |
 | PR | `docs-ci`（2026-10-27） | **`ifModify`**：`docs/**` / `README.md` / `**/*.md`；只做冲突标记 + 关键文档存在检查；纯文档 PR 唯一门禁（约秒级） |
-| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`（2026-10-27 精确化）**：仅 `deploy/Dockerfile.allinone`、`deploy/entrypoint.sh`、`deploy/nginx.allinone.conf`、`config/**`、`.dockerignore` —— 即 Dockerfile 真正 COPY/依赖的输入；`deploy/k8s/**`、`deploy/prometheus/**`、`deploy/ci/**`、`Dockerfile.dev`、`docker-compose*.yml` 不再触发（它们不是该镜像的构建输入）。纯源码 PR 跳过。**PR 版 = 普通 `docker build`**：PR 上下文的 token **无制品库 push 权限**，`--cache-to type=registry` 会 `unauthorized: action: push`（层缓存仅留给 tag 发布作业） |
+| PR | `image-build-ci` | 实际构建制品镜像（防止 Dockerfile 回归）；**`ifModify`（2026-10-27 精确化）**：仅 `deploy/Dockerfile.allinone`、`deploy/entrypoint.sh`、`deploy/nginx.allinone.conf`、`config/**`、`.dockerignore` —— 即 Dockerfile 真正 COPY/依赖的输入；`deploy/k8s/**`、`deploy/prometheus/**`、`deploy/ci/**`、`Dockerfile.dev`、`docker-compose*.yml` 不再触发（它们不是该镜像的构建输入）。纯源码 PR 跳过。**PR 版（2026-11-01 起）= buildx + 只读 registry 层缓存**：`--cache-from type=registry,ref=<registry>/<repo>/app:latest`，**不给 `--cache-to`**（PR 令牌有 pull 无 push，写了会 `unauthorized: action: push`）；未命中即退化为完整构建。`.cnb.yml` 亦纳入本作业 `ifModify`（改坏该 stage 不必等到发版才暴露） |
 | PR | `security-ci`（CI3，2026-10-26；**2026-10-27 起全部阻断**） | `ifModify`：依赖清单 / 构建定义 / 白名单文件变化时触发；**三个 stage 均阻断合并**：① `cargo audit`（未登记的 RUSTSEC advisory 即红，存量项在 `backend/.cargo/audit.toml`）；② `trivy fs`（vuln/secret/misconfig 的 HIGH·CRITICAL，`--ignore-unfixed` 只拦「有修复版本却没升」的，存量项在 `.trivyignore.yaml` 且带 `expired_at`）；③ `promtool`（M9，2026-10-27）校验 `deploy/prometheus/prometheus.yml` + `alerts.yaml`；④ `helm lint/template + kubeconform`（CI5b-3，2026-10-27）校验 `deploy/helm/dataaigateway` 三种形态 + 9 个手写清单的 **k8s 1.31 OpenAPI schema**（`-strict`，未知字段也判错），并有 2 个反向用例（HPA+RWO 必须渲染失败、拼错字段必须被 schema 拒绝） |
 | PR | `coverage-ci`（CI4，2026-10-26） | `ifModify`：`backend/**` 变化时触发；`cargo llvm-cov --workspace` 输出 lcov + summary 并上传附件，**只看趋势、不设阈值**；M7 未触发，PR #47/#48 首次实跑通过 |
 | tag push | `release-amd64`（原生 amd64 节点） | 构建推送 `<tag>-amd64` → **`trivy image` 阻断式扫描**（2026-10-27 起；`--ignore-unfixed` + `.trivyignore.yaml`，HIGH/CRITICAL 有修复版本即拦发布）→ `cnb:resolve`（**2026-10-15 起不再重跑 fmt/clippy/test**：已由 PR `backend-ci` 合并前把关，且本仓禁止直推 `main`） |
@@ -262,6 +262,13 @@ docker compose up -d          # 界面 http://<host>:8080
 > ✅ **PR #18 首跑验证通过（2026-10-15）**：`backend-ci` success（4m32s，`container-tests` 转绿）、`frontend-ci`/`e2e-ci` success、`image-build-ci` skipped（`ifModify` 生效）。Runner 白名单确认放行 5432 / 8080 / 3001。
 
 > **Vault 宿主端口就绪（2026-10-27，PR #61）**：`container-tests` 的 Vault 用例在 runner `10.235.16.11` 上，容器已 healthy 却仍 `Connection refused`（`127.0.0.1:3001`；同 stage 的 PG/MySQL 用例正常通过）——容器内 healthcheck 只证明容器内 8200 在监听，**不证明宿主演射端口已接受连接**。修法：seed 之前先对 `get_host_port_ipv4(8200)` 得到的宿主演射端口做 TCP 重试（`tests/vault.rs::wait_for_host_port`，200ms 间隔、上限 30s，超时 panic 并打印端口），容器内 healthcheck 保留。**重跑验证 `cnb-sj5-1k5u00743`**：`backend-ci` stage-6 success（PG 2 / MySQL 2 / **Vault 1** passed）。
+
+> **CI 优化（2026-11-01，PR #169 / #171 / #172；#170 为供应链修复）**
+> - **过期构建自动跳过**：7 个 `pull_request` 作业统一加 `skipIfModify: true` —— 连推同一 PR 时旧流水线在开跑前被平台跳过，省额度并避免与 `copy-on-write` 卷并发写。
+> - **all-in-one 层缓存**：`image-build-ci` 改用 buildx `--cache-from` 指向 `app:latest`（只读）。实测 `368.7s → 267.6s`（`cnb-avb-1k6b4cn2d`，冷 builder）；本地空缓存 `5m48s → 2m45s`，二次命中 1.2s（全 CACHED）。
+> - **前端 pnpm store 落节点卷**：只缓存平台无关的 store，不缓存 `node_modules`（原生 binding 与平台绑定，alpine/musl 与 glibc 混用会炸）。本地实测冷 13.2s / 热 0.09s。
+> - **供应链修复（#170）**：`follow-redirects 1.16.1 → 1.16.2`（CVE-2026-116689，HIGH）—— 否则任何改 `.cnb.yml` 的 PR 都会被 `security-ci` 拦红。
+> - **复核后否决的三项**：① backend 三个 DB stage 拆分 —— 两作业各挂 `copy-on-write` target 卷、拿不到对方产物，拆分要重编测试二进制（+70s），净收益归零；② 发版 `versionBy` 指纹 —— 缓存镜像用 `cargo fetch --locked`，不同步 `Cargo.lock` 会直接构建失败，需发布工具产出独立指纹文件，属设计变更；③ release 的 `docker login` 去重与 trivy 扫 arm64 —— 前者是刻意的临时 `DOCKER_CONFIG`，后者在无 QEMU 的 amd64 runner 上无法执行。
 
 > **变更（2026-10-14）**：main 流水线**不再构建/发布 dev 镜像**（原 `release-amd64` 内有一个
 > `build dev image and push :dev` 阶段，已移除，`deploy/Dockerfile.dev` 本身保留）。
@@ -777,6 +784,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **发现 1（流程缺陷）**：`auto_tag` 是**独立事件**，手动推 tag 不触发——本次只有 3 条 `tag_push` 流水线，没有 `event=auto_tag` 的构建，`sync-version` 根本没跑，版本号未对齐。runbook 已按实测更正。修复方向：把 `sync-version` 移进 `tag_push` 作为第 4 条作业（`allowFailure` 保持）。
     - **发现 2（版本漂移，待决策）**：仓库版本是 `0.1.0`，本次发布却打了 `v0.0.3`（低于仓库版本）；一并存在 `Chart.yaml` `appVersion=0.0.1` 与 `values.image.tag` 为空（缺省取 appVersion）⇒ 不传 `--set image.tag` 的 Helm 安装会拉 `app:0.0.1`。**决策（2026-10-30）：以 v0.0.3 为基线**——仓库版本由 `0.1.0` 对齐到 `0.0.3`（9 个 crate + `Cargo.lock` + `frontend/package.json` + `Chart.yaml appVersion`），此后按 0.0.x 线继续发版。
     - **回滚锚点**：旧 `latest` 的 amd64 digest `sha256:39076e74…`（v0.0.2）；`latest` 已指向 v0.0.3，回指命令见 runbook 第 5 节。
+
+61. **CI 优化批次（2026-11-01）**：详见 §5.3「CI 优化（2026-11-01）」。
+    - **实测**：`image-build-ci` 368.7s → 267.6s；`backend-ci` 热节点 126.8s（冷节点仍可达 ~410s，波动来自 hydrate 与全量重编）；整条 PR 构建 376.5s → 342.4s（该次 `image-build-ci` 仍耗 341s，说明命中率取决于源码与 `app:latest` 的接近程度）。
+    - **未验证**：pnpm store 的跨构建命中 —— #172 首跑为冷 store（install 65.8s，与改前持平），收益需下一次 `frontend-ci` 才能量到；`skipIfModify` 的「连推跳过」需人工连推才可观察。
+    - **遗留**：`DataAIGateway/dockerfile-caches` 的 27 个历史层缓存 tag（清单口径 84.78 GiB）未删除 —— 删除需 `registry-package-delete:rw`，当前身份（含流水线令牌）实测 `errcode 10023`；清理作业保留在独立分支 `ci/registry-gc-dockerfile-caches`（**未合并 main**）。
 
 ---
 
