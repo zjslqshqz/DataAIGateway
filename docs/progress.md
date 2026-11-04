@@ -847,6 +847,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：① 探针四分支逻辑用例——standby(503) PASS、leader+mcp(401) PASS、mcp 拒连 FAIL、mcp 接受但不响应 FAIL；② Docker 端到端（两副本 + 每 5s 执行同一探针的看门狗）：SIGSTOP leader → **t+24s 连续 3 次失败 → 重启 → t+29s standby 接管 3001**；③ `helm lint` 通过，`helm template`（默认 + `dataPlane.enabled=true`）经 kubeconform `-strict`（k8s 1.31）**17 resources Valid / 0 Invalid**。
     - **边界**：只覆盖「进程还在但不应答」；节点失联 / PG 侧会话被长期保留（TCP keepalive 默认数小时）仍可能锁死，需要租约 + `pg_terminate_backend`（未排期）。单副本形态（`dataPlane.enabled=false`）行为不变；真集群未执行（#64）。
 
+66. **并发压测发现并修复 tracing 并发 panic（2026-11-04）**：压测脚本与基线见 `docs/load-test.md`（**本地手册，不进 CI**）。
+    - **现象**：`SELECT 1` 2000 请求 / 32 并发 → **8 次 panic、8 条请求挂死到 20s 超时**；1000 请求 / 8 并发 → 12 次 panic。进程不死（`/health` 仍 200），但单条调用永久无响应。
+    - **根因**：`tracing-subscriber` 0.3.22/0.3.23 的已知并发回归（tokio-rs/tracing#3567）——`Span::current()` / `clone_span` 在多线程运行时可能克隆一个已被并发关闭的 span，命中 `sharded.rs:317` 的硬断言。本项目 `tracing-subscriber = "0.3"` 被解析到 0.3.23；栈显示由工具出口的 `ColumnMaskRepo::list`（sqlx `in_current_span`）触发。
+    - **修复**：`backend/Cargo.toml` 固定 `tracing-subscriber = "=0.3.20"`（该版本无此回归），注释写明原因与解除条件；`Cargo.lock` 同步降级。未改业务代码。
+    - **验证**（同一 Docker 环境、同负载）：2000 @ 32 → **2000 ok / 0 panic**（修复前 8 panic）；5000 @ 64 → **0 panic**，p50 24 ms / p99 102 ms；500 万查询 200 @ 16 → 0 panic，p50 733 ms。
+    - **边界**：debug 构建 + 单副本 + 同机 PG；真集群与 release 构建未跑（后者建议按同一手册复测）。
+
 ---
 
 ## 8. 配置与环境变量

@@ -38,7 +38,11 @@ notify = "8"
 thiserror = "2"
 anyhow = "1"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+# 固定 0.3.20：0.3.22/0.3.23 有已知并发回归 —— `Span::current()`/`clone_span`
+# 在 tokio 多线程运行时下会 panic "tried to clone a span that already closed"
+# （tokio-rs/tracing#3567；并发 2000 请求约 0.4% 命中，单条请求挂死）。
+# 上游修复后解除此 pin。
+tracing-subscriber = { version = "=0.3.20", features = ["env-filter", "json"] }
 # jsonwebtoken 11 requires an explicit crypto provider; rust_crypto is pure-Rust.
 jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 oauth2 = "5"

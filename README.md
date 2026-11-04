@@ -431,6 +431,8 @@ cd backend && cargo fmt --all -- --check && cargo clippy --workspace --all-targe
 cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm build
 ```
 
+并发压测（本地执行，**不进 CI**）：见 `docs/load-test.md`——含 Docker 环境、压测脚本、难度递增/并发扫描基线与「0 panic / 0 超时」通过标准。
+
 ## 已知限制
 
 `rust-mcp-sdk` 2.0 仅支持草稿协议 `2026-07-28`（握手为 `server/discover`，无 `initialize`），不兼容使用 `2025-06-18` 的旧版 MCP 客户端。详见 `docs/interfaces.md` §6.1。
