@@ -959,12 +959,17 @@ $:
         #   （docs.cnb.cool/zh/artifact/docker.md「推送 buildx 构建缓存」）。
         - name: build amd64 (native) and push
           # 多架构构建 + registry 缓存推送，最重的一段；取 25m 防误杀
+          # `--provenance=false --sbom=false`：默认 attestation 会让 <tag>-amd64 变成
+          # OCI index（镜像 manifest + attestation 子 manifest），而制品库对 index 子
+          # manifest 的按 digest 读取不稳定（cnb-tdc-1k6iudhvg: unexpected EOF）。
+          # 关掉后每个架构 tag 都是单 manifest，最终多架构 index 只由 release-manifest 生成。
           timeout: 25m
           script: |
             set -eu
             CACHE="${IMAGE}:buildcache-amd64"
             TARGET="${IMAGE}:${CNB_BRANCH}-amd64"
             if docker buildx build --platform linux/amd64 \
+                 --provenance=false --sbom=false \
                  --cache-from "type=registry,ref=$CACHE" \
                  --cache-to "type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
                  -f deploy/Dockerfile.allinone -t "$TARGET" --push . ; then
@@ -972,6 +977,7 @@ $:
             else
               echo "⚠️ mode=max 缓存导出失败，回退 mode=min 重跑（发布不受影响）" >&2
               docker buildx build --platform linux/amd64 \
+                --provenance=false --sbom=false \
                 --cache-from "type=registry,ref=$CACHE" \
                 --cache-to "type=registry,ref=$CACHE,mode=min,image-manifest=true,oci-mediatypes=true" \
                 -f deploy/Dockerfile.allinone -t "$TARGET" --push .
@@ -1048,6 +1054,8 @@ $:
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         - name: build arm64 (native) and push
           # 同 amd64：多架构构建 + 缓存推送，取 25m
+          # 同样关闭 provenance / SBOM：保证 <tag>-arm64 是单个 image manifest，
+          # 否则 release-manifest 读取 index 子 manifest 会得到 unexpected EOF。
           timeout: 25m
           script: |
             # 与 amd64 同口径：先 mode=max、失败回退 mode=min。
@@ -1055,6 +1063,7 @@ $:
             CACHE="${IMAGE}:buildcache-arm64"
             TARGET="${IMAGE}:${CNB_BRANCH}-arm64"
             if docker buildx build --platform linux/arm64 \
+                 --provenance=false --sbom=false \
                  --cache-from "type=registry,ref=$CACHE" \
                  --cache-to "type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
                  -f deploy/Dockerfile.allinone -t "$TARGET" --push . ; then
@@ -1062,6 +1071,7 @@ $:
             else
               echo "⚠️ arm64 mode=max 缓存导出失败，回退 mode=min 重跑" >&2
               docker buildx build --platform linux/arm64 \
+                --provenance=false --sbom=false \
                 --cache-from "type=registry,ref=$CACHE" \
                 --cache-to "type=registry,ref=$CACHE,mode=min,image-manifest=true,oci-mediatypes=true" \
                 -f deploy/Dockerfile.allinone -t "$TARGET" --push .

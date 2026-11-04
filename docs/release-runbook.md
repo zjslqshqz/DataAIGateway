@@ -83,7 +83,11 @@ git commit -am "chore(release): 对齐版本号到 v0.1.1"
 ## 7. 已知失败模式（2026-11-04）
 
 - **`release-manifest` 的 `create and push multi-arch manifest` 失败，日志含**
-  `copy sha256:… unexpected EOF`：制品库在跨 tag 拷贝 manifest/config blob 时瞬时断开
-  （实例 `cnb-dqp-1k6it2qsg` / tag `v0.0.4`，839ms 即失败；同构建的 amd64、arm64 均成功）。
-  流水线已改为**固定 30s 间隔、最多 3 次**重试（`.cnb.yml`）；仍失败时优先重跑该 pipeline，
-  **不要重新打 tag**——架构镜像 `-amd64` / `-arm64` 已推送成功，重跑只重做合成与后续 SBOM。
+  `copy sha256:… unexpected EOF`：架构构建默认开启 buildx provenance，推上去的
+  `<tag>-amd64` / `<tag>-arm64` 实际是 **OCI index**（镜像 manifest + attestation 子 manifest）；
+  制品库对 index 子 manifest 的按 digest 读取不稳定，合成时读子 manifest 失败
+  （`cnb-tdc-1k6iudhvg` / `v0.0.4`：重试 3 次仍失败在同一 digest，非瞬时错误）。
+  处理：两个架构构建均加 `--provenance=false --sbom=false`（2026-11-04 起），
+  让架构 tag 保持**单个 image manifest**，最终 index 只由 `release-manifest` 生成；
+  合成步骤另有固定 30s / 最多 3 次重试，兜底真正的瞬时错误。
+  历史上缓存导出也因同类限制改用 `image-manifest=true`（见 `.cnb.yml` 注释）。
