@@ -898,6 +898,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **本轮补充**：`platform-gateway --test rmcp_http` 增加 2026 `tools/call` 用例（只带 `_meta`、无版本头），验证补头链路对调用路径同样生效。
     - **下一步（独立一期）**：在 `RmcpServer` 实现上述 5 个方法（映射 `McpCatalog`），加 2025/2026 双版本资源用例；之后再参数化 3 个旧传输测试并切默认。
 
+74. **rmcp 适配层补齐 resources / prompts（2026-11-04）**：切默认前的最后能力缺口已关闭。
+    - **实现**（`platform-gateway/src/rmcp_server.rs`，`with_catalog`）：`list_resources` / `list_resource_templates` / `read_resource` / `list_prompts` / `get_prompt` 五个方法，映射现有 `McpCatalog`（资源与提示词语义不变）；`platform-server` 的 rmcp 监听已挂 catalog。
+    - **冒烟**（Docker + 真 PG16，3002 = rmcp）：2026 `prompts/list` → `analyze_table`；`resources/list` → `db://rp/schemas`；2025-06-18 会话内同样返回 `analyze_table` 与 `db://rp/schemas`。
+    - **验证**：`fmt`/`clippy -D warnings` 全绿；`cargo test --workspace` **532 passed**（新增 catalog 映射用例）；`rmcp_http` 4 passed。
+    - **剩余**：3 个旧传输测试参数化 → 默认切 rmcp → 下线旧 SDK 服务端；联邦客户端迁移单独一期。
+
 ---
 
 ## 8. 配置与环境变量

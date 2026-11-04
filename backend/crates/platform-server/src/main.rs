@@ -454,7 +454,8 @@ async fn main() -> anyhow::Result<()> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
     {
-        let rmcp_server = RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity));
+        let rmcp_server =
+            RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity)).with_catalog(catalog.clone());
         let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
             provider: mcp_auth.clone(),
         });

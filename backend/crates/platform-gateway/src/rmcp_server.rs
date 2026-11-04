@@ -7,10 +7,15 @@
 use std::sync::Arc;
 
 use platform_core::TenantContext;
+use platform_mcp_server::McpCatalog;
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Extensions,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+        Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
+        ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ServerCapabilities,
+        ServerConfig, Tool,
     },
     service::RequestContext,
     ErrorData as McpError, RoleServer, ServerHandler,
@@ -32,11 +37,23 @@ pub trait IdentitySource: Send + Sync {
 pub struct RmcpServer {
     router: Arc<McpRouter>,
     identity: Arc<dyn IdentitySource>,
+    catalog: Option<McpCatalog>,
 }
 
 impl RmcpServer {
     pub fn new(router: Arc<McpRouter>, identity: Arc<dyn IdentitySource>) -> Self {
-        Self { router, identity }
+        Self {
+            router,
+            identity,
+            catalog: None,
+        }
+    }
+
+    /// Attach the resource / prompt catalog (interfaces §12). Additive: without
+    /// one, `resources/*` and `prompts/*` stay method-not-found, as before.
+    pub fn with_catalog(mut self, catalog: McpCatalog) -> Self {
+        self.catalog = Some(catalog);
+        self
     }
 
     /// Map the router-visible tools to rmcp `Tool` (schema stays JSON Schema 2020-12).
@@ -79,6 +96,31 @@ impl RmcpServer {
     }
 }
 
+fn map_resource(spec: platform_mcp_server::ResourceSpec) -> Resource {
+    Resource::new(spec.uri, spec.name)
+        .with_description(spec.description)
+        .with_mime_type(spec.mime_type)
+}
+
+fn map_template(spec: platform_mcp_server::ResourceSpec) -> ResourceTemplate {
+    ResourceTemplate::new(spec.uri, spec.name)
+        .with_description(spec.description)
+        .with_mime_type(spec.mime_type)
+}
+
+fn map_prompt(spec: platform_mcp_server::PromptSpec) -> Prompt {
+    let arguments = spec
+        .arguments
+        .into_iter()
+        .map(|argument| {
+            PromptArgument::new(argument.name)
+                .with_description(argument.description)
+                .with_required(argument.required)
+        })
+        .collect();
+    Prompt::new(spec.name, Some(spec.description), Some(arguments))
+}
+
 impl ServerHandler for RmcpServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
@@ -104,6 +146,104 @@ impl ServerHandler for RmcpServer {
             .call_for(&tenant, request.name.as_ref(), args)
             .await
             .into())
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        let tenant = self.tenant_from(&context)?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| McpError::invalid_request("catalog unavailable", None))?;
+        let items = catalog
+            .list_resources(&tenant)
+            .into_iter()
+            .map(map_resource)
+            .collect();
+        Ok(ListResourcesResult::with_all_items(items))
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
+        let tenant = self.tenant_from(&context)?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| McpError::invalid_request("catalog unavailable", None))?;
+        let items = catalog
+            .list_templates(&tenant)
+            .into_iter()
+            .map(map_template)
+            .collect();
+        Ok(ListResourceTemplatesResult::with_all_items(items))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        let tenant = self.tenant_from(&context)?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| McpError::invalid_request("catalog unavailable", None))?;
+        let body = catalog
+            .read(&tenant, &request.uri)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let contents = ResourceContents::text(body.text, body.uri).with_mime_type(body.mime_type);
+        Ok(ReadResourceResult::new(vec![contents]).into())
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListPromptsResult, McpError> {
+        let _tenant = self.tenant_from(&context)?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| McpError::invalid_request("catalog unavailable", None))?;
+        let items = catalog.list_prompts().into_iter().map(map_prompt).collect();
+        Ok(ListPromptsResult::with_all_items(items))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetPromptResponse, McpError> {
+        let tenant = self.tenant_from(&context)?;
+        let catalog = self
+            .catalog
+            .as_ref()
+            .ok_or_else(|| McpError::invalid_request("catalog unavailable", None))?;
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let body = catalog
+            .render_prompt(&tenant, &request.name, &args)
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let messages = body
+            .messages
+            .into_iter()
+            .map(|message| {
+                let role = if message.role == "assistant" {
+                    rmcp::model::Role::Assistant
+                } else {
+                    rmcp::model::Role::User
+                };
+                PromptMessage::new_text(role, message.text)
+            })
+            .collect();
+        Ok(GetPromptResult::new(messages).into())
     }
 }
 
@@ -157,6 +297,34 @@ mod tests {
             Arc::new(router),
             Arc::new(Fixed(TenantContext::new("t1", Role::Admin))),
         )
+    }
+
+    #[test]
+    fn maps_catalog_resource_and_prompt() {
+        use platform_mcp_server::{
+            PromptArgument as CatalogPromptArgument, PromptSpec, ResourceSpec,
+        };
+
+        let resource = map_resource(ResourceSpec {
+            uri: "db://ds/schemas".into(),
+            name: "ds/schemas".into(),
+            description: "schemas".into(),
+            mime_type: "application/json".into(),
+        });
+        assert_eq!(resource.uri, "db://ds/schemas");
+        assert_eq!(resource.mime_type.as_deref(), Some("application/json"));
+
+        let prompt = map_prompt(PromptSpec {
+            name: "analyze_table".into(),
+            description: "analyze".into(),
+            arguments: vec![CatalogPromptArgument {
+                name: "datasource_id".into(),
+                description: "target".into(),
+                required: true,
+            }],
+        });
+        assert_eq!(prompt.name, "analyze_table");
+        assert_eq!(prompt.arguments.as_ref().map(Vec::len), Some(1));
     }
 
     #[test]
