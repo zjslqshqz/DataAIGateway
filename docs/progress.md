@@ -893,6 +893,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**（`platform-gateway --test rmcp_http`）：去掉 `session_tenant_pin` 时，同会话换 tenant-b 的 token 返回 **200 + tenant-b**（实测失败）；加回后 **403**，原 token 仍 200。
     - **验证**：`rmcp_http` 3 passed；`cargo test --workspace` 530 passed；`fmt`/`clippy -D warnings` 全绿。
 
+73. **rmcp 适配层能力对账（2026-11-04）**：切默认前的**阻塞项**已识别并记录。
+    - **现状**：`RmcpServer` 只实现了 `tools/*`；旧 handler 还提供 `resources/list|templates|read` 与 `prompts/list|get`（5 个方法，`interfaces §12`）。**未补齐前不得切默认**，否则资源与提示词能力回归。
+    - **本轮补充**：`platform-gateway --test rmcp_http` 增加 2026 `tools/call` 用例（只带 `_meta`、无版本头），验证补头链路对调用路径同样生效。
+    - **下一步（独立一期）**：在 `RmcpServer` 实现上述 5 个方法（映射 `McpCatalog`），加 2025/2026 双版本资源用例；之后再参数化 3 个旧传输测试并切默认。
+
 ---
 
 ## 8. 配置与环境变量

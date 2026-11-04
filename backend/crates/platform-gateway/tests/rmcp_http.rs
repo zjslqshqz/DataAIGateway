@@ -132,6 +132,26 @@ async fn shim_adds_protocol_version_header() {
 }
 
 #[tokio::test]
+async fn tools_call_2026_works_without_version_header() {
+    let (url, h) = start().await;
+    let client = reqwest::Client::new();
+    let (status, body, _) = post(
+        &client,
+        &url,
+        Some("token-a"),
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"ds_echo","arguments":{"x":"hi"},
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+        }}),
+    )
+    .await;
+    assert_eq!(status, 200, "body={body}");
+    assert!(body.contains("tenant-a"), "body={body}");
+    h.abort();
+}
+
+#[tokio::test]
 async fn legacy_2025_06_18_flow_and_session_is_pinned_to_the_first_tenant() {
     let (url, h) = start().await;
     let client = reqwest::Client::new();
