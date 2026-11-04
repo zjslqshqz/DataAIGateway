@@ -915,6 +915,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - 旧 `serve_http` 的三个用例（`mcp_http.rs` / `mcp_resources_http.rs` / `mcp_transport.rs`）标注为**回滚实现覆盖**，文件头写明「删除旧 SDK 时一并移除」。
     - **验证**：`rmcp_resources` 2 passed；`cargo test --workspace` 534 passed；`fmt`/`clippy -D warnings` 全绿。
 
+77. **旧 SDK 回滚监听移除（2026-11-05）**：按 §6.1/§7 收口。
+    - **删除**：`mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR` 与 `platform-server` 的回滚装配；三个旧 `serve_http` 用例（`mcp_http.rs` / `mcp_resources_http.rs` / `mcp_transport.rs`）。
+    - **保留（临时）**：`handler.rs` / `transport/{http,stdio}.rs` / `sdk_auth.rs` 已无装配入口，标注 `#[allow(dead_code)]`，随联邦客户端迁移阶段一并删除。
+    - **验证**：`fmt`/`check`/`clippy -D warnings` 全绿；`cargo test --workspace` **529 passed**（减少 5 条回滚用例）；默认 3001 仍为 rmcp，`rmcp_http` 4 条 / `rmcp_resources` 2 条全绿。
+
 ---
 
 ## 8. 配置与环境变量

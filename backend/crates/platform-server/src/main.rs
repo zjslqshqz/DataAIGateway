@@ -467,49 +467,6 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    // --- 可选回滚：旧 SDK 监听（interfaces §6.1/§7，2026-11-05）----------
-    // 仅在 PLATFORM_LEGACY_MCP_HTTP_ADDR 设置时启用；能力仅 2026-07-28。
-    let legacy_addr = cfg
-        .mcp
-        .legacy_http_addr
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
-    let mut legacy_supervised = false;
-    let (mcp_fatal_tx, mut mcp_fatal_rx) = tokio::sync::oneshot::channel::<String>();
-    if let Some(addr) = legacy_addr {
-        let addr = parse_addr(&addr, "mcp.legacy_http_addr")?;
-        warn!(%addr, "legacy SDK MCP listener enabled (rollback; 2026-07-28 only)");
-        match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
-            (false, _) => warn!(
-                role = cfg.runtime.role.as_str(),
-                "legacy MCP listener skipped: role does not serve MCP"
-            ),
-            (true, Some(plane)) => {
-                tokio::spawn(run_mcp_gated(
-                    mcp.clone(),
-                    catalog.clone(),
-                    mcp_auth.clone(),
-                    addr,
-                    plane,
-                    mcp_fatal_tx,
-                ));
-                legacy_supervised = true;
-            }
-            (true, None) => {
-                tokio::spawn(supervise_mcp(
-                    mcp.clone(),
-                    catalog.clone(),
-                    mcp_auth.clone(),
-                    addr,
-                    mcp_fatal_tx,
-                ));
-                legacy_supervised = true;
-            }
-        }
-    }
-
     info!(
         %api_addr,
         %metrics_addr,
@@ -527,16 +484,10 @@ async fn main() -> anyhow::Result<()> {
     .with_graceful_shutdown(shutdown_signal());
     let stats = axum::serve(stats_listener, metrics_app).with_graceful_shutdown(shutdown_signal());
 
-    // MCP 不在这个 select! 里：它由 supervise_mcp 自行重启，只有「连续失败超过
-    // 上限」才通过 mcp_fatal_rx 把致命错误送进来，届时整个进程退出、由编排层
-    // 重启容器（此时留在半死不活状态只会更难恢复）。
+    // MCP 监听由 rmcp 自己的常驻/门禁循环维护，不在这个 select! 里。
     tokio::select! {
         res = api => res.context("admin API server error")?,
         res = stats => res.context("metrics server error")?,
-        msg = &mut mcp_fatal_rx, if legacy_supervised => {
-            let msg = msg.unwrap_or_else(|_| "MCP supervisor exited unexpectedly".to_string());
-            anyhow::bail!("{msg}");
-        }
     }
 
     info!("platform-server stopped cleanly");
@@ -577,6 +528,7 @@ fn restart_decision(consecutive_failures: u32) -> RestartDecision {
 /// 监督 MCP 监听：每次停止后按固定间隔重建，直到连续失败超限。
 ///
 /// 只有走到「超限」这一条路才会通过 fatal 通道通知主循环；其余情况本任务常驻。
+#[allow(dead_code)] // 旧 SDK 服务端：随 handler/transport 一并删除（下一阶段）
 async fn supervise_mcp(
     mcp: Arc<platform_gateway::McpRouter>,
     catalog: McpCatalog,
@@ -611,6 +563,7 @@ async fn supervise_mcp(
 }
 
 /// 起一次 MCP 监听，直到它停止（返回即表示监听已结束）。
+#[allow(dead_code)] // 旧 SDK 服务端：随 handler/transport 一并删除（下一阶段）
 async fn serve_mcp_once(
     mcp: Arc<platform_gateway::McpRouter>,
     catalog: McpCatalog,
@@ -675,6 +628,7 @@ async fn run_rmcp_gated(app: axum::Router, addr: String, leader: Arc<leader::PgL
 ///
 /// 轮询 `is_leader()` 会有最长 30s 的双写者窗口，所以这里用 watch 订阅：领导权一变
 /// 就 `select!` 命中，serve future 被丢弃 → 监听 socket 关闭 → 旧 leader 不再接流量。
+#[allow(dead_code)] // 旧 SDK 服务端：随 handler/transport 一并删除（下一阶段）
 async fn run_mcp_gated(
     mcp: Arc<platform_gateway::McpRouter>,
     catalog: McpCatalog,

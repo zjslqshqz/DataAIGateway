@@ -185,10 +185,6 @@ pub struct OAuth2Config {
 pub struct McpConfig {
     /// MCP Streamable HTTP bind address (independent Hyper server).
     pub http_addr: String,
-    /// Optional **legacy SDK** MCP listener for rollback (interfaces §6.1/§7).
-    /// `None` / empty = disabled; the 3001 listener is served by rmcp by default.
-    #[serde(default)]
-    pub legacy_http_addr: Option<String>,
     pub max_result_rows: usize,
     pub max_result_bytes: usize,
     /// Statement-level timeout applied per query.
@@ -219,7 +215,6 @@ impl Default for McpConfig {
     fn default() -> Self {
         Self {
             http_addr: "0.0.0.0:3001".into(),
-            legacy_http_addr: None,
             max_result_rows: 1000,
             max_result_bytes: 5 * 1024 * 1024,
             query_timeout_secs: 15,
