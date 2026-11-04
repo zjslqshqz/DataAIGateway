@@ -45,6 +45,8 @@ config/   默认配置 default.yaml
 
 进程角色（`runtime.role`，`interfaces.md §35`）：`all`（缺省）= 3000 + 3001 + 15020，行为与旧版一致；`control` = 3000（完整管理 API）+ 15020；`data` = 3000（**仅探针面**，只有 `/api/v1/health` 与 `/api/v1/system/check`）+ 3001 + 15020。`data` 的主备由 PG 咨询锁 `dataaigateway:dataplane` 选主：standby 不监听 3001，`/system/check` 的 `leader` 项失败 ⇒ 503 ⇒ 摘流量；丢锁即刻关闭监听（watch，不等下一个 tick）。
 
+默认部署为**单副本**（`role=all`；`docker-compose.yml`、手写 k8s 清单与 Helm 缺省值一致）。控制面 N 副本与数据面主备的开启方式、验证程度与边界见 README「部署形态」以及 §7 #63–#65。
+
 ---
 
 ## 3. 后端功能
