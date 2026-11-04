@@ -1,6 +1,6 @@
 # DataAIGateway 开发进度
 
-> 更新日期：2026-11-01 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）；**v5 数据面（P2/P2b）已交付**（`runtime.role` + PG 咨询锁选主 + Helm `dataPlane` 拆分）；**2026-11-01 CI 优化批次已并入**（`skipIfModify` / 镜像层缓存 / pnpm store / trivy 库落节点卷 / 发布缓存 `mode=max` 带回退）。逐条证据见 §6 与 §7（#14–#62）。
+> 更新日期：2026-11-04 · 对应 `main`：**M12「可售性与合规」已收口**——A1 变更审计与回滚（v1/v2/v3/v3b）、A2 权限点拆分、A3 令牌吊销、B4 列脱敏（含策略试算）、C1 备份恢复、E1 审计回放（E1a/E1b）、E2 权限试算 + 跨租户只读汇总 + 支持访问、E3 用量可见；**M11 亦已全部收口**（B1/B2/B3/C2/C3/A4/D1/D2/D4）；**v5 数据面（P2/P2b）已交付**（`runtime.role` + PG 咨询锁选主 + Helm `dataPlane` 拆分）；**2026-11-01 CI 优化批次已并入**（`skipIfModify` / 镜像层缓存 / pnpm store / trivy 库落节点卷 / 发布缓存 `mode=max` 带回退）。逐条证据见 §6 与 §7（#14–#62）。
 > 历史基线（按批次倒序）：M10 第二波 P0-3 外部 MCP 联邦（§18.3，§7 #14）· M10 第一波 `20b9071` 租户硬边界 / `e2b0649` API Key / `13b26bf` Agent 密钥页 / `2653cd9` 契约 §18 · PR #64 迁移独立 Job + Helm/HPA · PR #63 供应链门禁转阻断 + SBOM · `ae20950` M9 第二波 · `a748644` M9 第一波 · `cbe31d4` M8 · `ab169eb` M7 · `c115130` M5+M6 · `d9ac06f` 历史基线。
 > 本文档描述**当前实际可用的功能**，与代码/流水线逐条核对过；未完成项集中在文末「已知限制与未完成」。
 > 变更流程：一律走 PR 合并、**禁止直推 `main`**（见 `docs/interfaces.md §14.1 #17`）；等待/轮询用**固定 30s**（见 §14.1 #16）。
@@ -309,7 +309,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ 2026-10-15 全量基线 **288 passed / 0 failed / 5 ignored**；此后未再跑全量，最近单测记录 **`--workspace --lib` 306 passed / 0 failed**（2026-10-29）、`platform-admin` 全量 **143 passed**（真 PG16）。（容器/Vault 类用例默认 `#[ignore]`；另一部分用例**只认显式 `TEST_DATABASE_URL`**（无 `DATABASE_URL` 回退），未设时自动跳过） |
+| `cargo test --workspace` | ✅ **2026-11-04 全量基线：525 passed / 0 failed / 7 ignored**（54 个测试二进制；未设 `TEST_DATABASE_URL`，与 CI `test` stage 同口径）。同批真 PG16（`TEST_DATABASE_URL` + `--test-threads=1`）跑 **22 个 suite / 117 passed / 0 failed**，逐 suite 断言「≥1 passed」防静默跳过；`cargo fmt --all --check`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -D warnings` 全绿（Docker `rust:1.94`，PG `postgres:16-alpine`）。历史记录：2026-10-15 全量 **288 passed / 5 ignored**；2026-10-29 `--lib` **306 passed**。**未覆盖**：`container-tests`（testcontainers PG/MySQL/Vault）仍默认 `#[ignore]`、需 Docker 显式 `--ignored`；只认显式 `TEST_DATABASE_URL` 的用例未设时自动跳过。 |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色 × 全部权限（当前 9）**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
