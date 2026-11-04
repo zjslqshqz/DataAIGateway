@@ -326,7 +326,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | **M8 批次代码级验证（2026-10-27，本地 Docker rust 1.94 + PostgreSQL 16）** | ✅ **本批复跑**：四分支 + 集成分支 `cargo fmt --check` / `clippy -D warnings` / `cargo check --workspace --all-targets` 全绿；单测 storage 20 / admin 44 / datasource 22 / storage 19；真实 PG：BE4 `tenant_cascade` 1 + `tenant_api` 10、BE5 `list_all_enabled` 1；FE5 `pnpm verify` 全绿；CI5 两个 compose `config` + 9 个 YAML 解析通过；PR #47–#50 的 `backend-ci` / `frontend-ci` / `e2e-ci`（按触发）均 success |
 | **M9 第一波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #52–#54 全绿：`db-tests` 109.5s（storage 20 / tenant_api 10 / audit_sink 1 / sql_precheck 3；首次就绪判断失败已修为 TCP+重试）；`/tenants` 级联入口 `pnpm verify` + e2e 通过；单镜像非 root `image-build` 4m44s（首跑 `/var/cache/nginx` 缺失已修），`nginx -t` 以非 root + pid `/tmp` 通过 |
 | **FE1 NULL 排序语义（2026-10-27）** | ✅ `sort::order_clause` 显式加 `NULLS LAST`：**NULL 恒排最后**，与 `order` 无关（PostgreSQL 默认是方向相关的：`ASC` 沉底、`DESC` 顶头）。契约见 `interfaces.md §2.1`。真实 PG 用例用 `audit_logs.result_rows`（唯一可空的可排序列）断言两个方向都是 NULL 沉底；**反向验证**：把 `NULLS LAST` 去掉重跑，`DESC` 用例立刻失败（结果是 `NULL → 50 → 5`），证明用例非恒真。顺带修掉一个既有 flaky 用例：`audit_repo_fetches_oldest_first_and_deletes_by_id` 原来用**全局** `fetch_older_than`，会被其它保留策略用例故意留下的过期行干扰，改为按租户读（`fetch_older_than_for_tenant`），脏库连跑两轮均 24/24 通过 |
-| **k8s 静态校验补齐（2026-10-27）** | ✅ `kubeconform -strict -kubernetes-version 1.31.0`：手写清单 **9/9** + chart 三种渲染形态（28 个资源）全部 Valid；两个反向用例均按预期判红（HPA+RWO 渲染失败、`imagePullPolicyy` 拼写错误被拒）。kubeconform 无带 shell 的官方镜像，CI 里按 **版本 0.6.7 + sha256** 下载并校验（`sha256sum -c`）。**仍未验证**：真集群运行时行为（Pod Ready / NetworkPolicy 与探针 / HPA 扩缩） |
+| **k8s 静态校验补齐（2026-10-27）** | ✅ `kubeconform -strict -kubernetes-version 1.31.0`：手写清单 **9/9** + chart 三种渲染形态（28 个资源）全部 Valid；两个反向用例均按预期判红（HPA+RWO 渲染失败、`imagePullPolicyy` 拼写错误被拒）。kubeconform 无带 shell 的官方镜像，CI 里按 **版本 0.6.7 + sha256** 下载并校验（`sha256sum -c`）。**仍未验证**：真集群运行时行为（Pod Ready / NetworkPolicy 与探针 / HPA 扩缩）——**2026-11-04 决定暂缓**（开发环境无可用集群与 `kubectl`），见 §7 #64 |
 | **Helm/HPA + 迁移 Job 验证（2026-10-27，Docker + PG16）** | ✅ `cargo fmt --check` / `clippy -D warnings` / `cargo test --workspace` 全绿；真 PG16 端到端四步：① 未迁移 + `PLATFORM_SKIP_MIGRATE=1` **拒绝启动**并打印 pending 版本；② `platform-cli db migrate` 成功且**重复执行幂等**；③ 已迁移 + skip ⇒ 正常起服务、`/api/v1/health` 200、日志确认跳过迁移；④ 不带 skip（默认行为）同样正常。`helm lint` + `helm template` 三种形态（默认 / HPA+RWX / 精简）与 1 个反向用例（HPA+RWO 必须渲染失败）通过。**未验证**：真集群 `kubectl --dry-run=server` / Pod Ready / HPA 实际扩缩 |
 | **供应链门禁 + SBOM 代码级验证（2026-10-27，Docker 29.6 + 真镜像）** | ✅ 依赖升级后 `cargo check --workspace --all-targets` 全绿；`pnpm install --frozen-lockfile` + `pnpm build` 通过；`cargo audit` 由 18 条降至 **0 条未登记**（10 条已登记 ignore，2 条 unmaintained 仅告警）；`trivy fs` 有白名单 **exit 0**、去掉白名单 **exit 1**；本地构建 allinone 镜像 `trivy image --ignore-unfixed` **0 个可修 HIGH/CRITICAL**；CycloneDX SBOM 实测 1.6 / 115 components。**未验证**：CNB 实跑、arm64 构建 |
 | **M9 第二波代码级验证（2026-10-27，Docker + PG16）** | ✅ PR #57–#59 全绿：FE1 排序 `cargo fmt/clippy` 通过，真实 PG repos 22 / tenant_api 11，`pnpm verify` 通过；CI5b-2 的 8 个 k8s YAML 解析 + 30 项跨文件断言通过，image-build 5m1s；promtool 本地 config/rules 通过（6 条），CNB security-ci 实跑通过 |
@@ -393,7 +393,7 @@ docker compose up -d          # 界面 http://<host>:8080
       - ~~**SBOM + 安全门禁收紧**~~：✅ 已交付（2026-10-27）。SBOM 随 tag 发布产出（双架构 CycloneDX + 附件留档）；`cargo audit` / `trivy fs` / `trivy image` 全部转为阻断，存量项登记在 `backend/.cargo/audit.toml` 与 `.trivyignore.yaml`（带 `expired_at`）；顺带精确升级 6 个依赖。
       - ~~**Helm/HPA**~~：✅ 已交付（2026-10-27，CI5b-3）。启动迁移拆成 `platform-cli db migrate` + Helm `pre-install/pre-upgrade` Job（`app-migrate`），应用侧新增 `PLATFORM_SKIP_MIGRATE=1`（跳过迁移但仍校验 schema，落后即启动失败）；新增 `deploy/helm/dataaigateway` chart（Deployment/Service/ConfigMap/Secret/PVC/Ingress/NetworkPolicy/迁移 Job/HPA），HPA 与 RWO 卷的冲突用模板 `fail` 守卫挡住；CI 增加 `helm lint/template` 校验（3 种形态 + 1 个反向用例）。
       - ~~**CI 触发优化**~~：✅ 已完成（2026-10-27）。`image-build-ci` 的 `ifModify` 由 `deploy/**` + `**/Dockerfile*` + `docker-compose*.yml` 收窄为 `deploy/Dockerfile.allinone` / `deploy/entrypoint.sh` / `deploy/nginx.allinone.conf` / `config/**` / `.dockerignore`；k8s、prometheus、`deploy/ci/**`、`Dockerfile.dev` 改动不再白跑 ~5min 镜像构建，且补上原先漏掉的 `config/**`（Dockerfile 会 `COPY config/`）。
-      - **真集群冒烟（唯一待办）**：`kubectl --dry-run=server` / Pod Ready / NetworkPolicy 对探针影响 / HPA 实际扩缩。**静态可做的部分已补（2026-10-27）**：`security-ci` 用 kubeconform `-strict` 按 k8s 1.31 schema 校验手写清单 + chart 三种渲染形态（未知字段/类型错误在合并前拦下），并带两个反向用例证明门禁非恒真；剩下的是**运行时**行为，本沙箱无集群。**执行前提与步骤已写成 runbook：`deploy/k8s/SMOKE-TEST.md`**（集群版本 / StorageClass / metrics-server / RWX / 镜像需含 `platform-cli` / Secret 三个必需 key / CNI 探针白名单，逐项带确认命令，附判定标准、已知坑与结果记录表）。
+      - **真集群冒烟（唯一待办，2026-11-04 暂缓）**：`kubectl --dry-run=server` / Pod Ready / NetworkPolicy 对探针影响 / HPA 实际扩缩。**静态可做的部分已补（2026-10-27）**：`security-ci` 用 kubeconform `-strict` 按 k8s 1.31 schema 校验手写清单 + chart 三种渲染形态（未知字段/类型错误在合并前拦下），并带两个反向用例证明门禁非恒真；剩下的是**运行时**行为，本沙箱无集群——**2026-11-04 决定暂缓执行**（环境无 `kubectl` / `helm` / kubeconform 与可用集群），见 §7 #64；拿到集群后按 runbook 执行并回填结果。**执行前提与步骤已写成 runbook：`deploy/k8s/SMOKE-TEST.md`**（集群版本 / StorageClass / metrics-server / RWX / 镜像需含 `platform-cli` / Secret 三个必需 key / CNI 探针白名单，逐项带确认命令，附判定标准、已知坑与结果记录表）。
     - **下一阶段：`docs/dev-plan-v4.md`（2026-10-27 立项）**：五视角（后端/MCP、前端、安全、运维、产品）只读分析 + 逐条复核后的结论。**P0 三条必须先修**（跨租户数据面未隔离 / Agent 无独立身份 / 外部 MCP 联邦未接线），之后才是治理纵深与可售性；每条都标了「已验证 / 待复核」与验收方式。
     - **M7 结论保留**：FE4 入口 1315.92 → 38.78 kB（`antd` 988.78 / `echarts` 507.05 kB 仍 >500 kB）；CI3/CI4 已交付，`coverage-ci` 已在 PR #47/#48 首次实跑通过；`14-tenant-login.spec.ts` 8 例已并入。
 12. **M10 第一波已交付（2026-10-28）：三条 P0 中的前两条（地基）**。
@@ -805,7 +805,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **手写 `deploy/k8s` 保持单容器形态**：拆分只走 Helm。原因：拆开要同时改 Deployment(role) + 新增 Service + Ingress 路径，分散在多个文件，只 `apply` 一半就会造出双写者；已在 `deploy/k8s/deployment.yaml` 头部写明。
     - **验证**：`helm lint` 通过；4 种形态（default / hpa / min / `dataPlane.enabled`）经 `kubeconform -strict -kubernetes-version 1.31.0` 共 **38 resources，Valid 38 / Invalid 0 / Errors 0**；默认形态断言「不得出现 data 资源或 `PLATFORM_RUNTIME_ROLE`」；`docker compose config` 与 `docker-compose.dev.yml config` 通过；`cargo fmt --check` / `clippy --workspace --all-targets -D warnings` 通过；`platform-server` config 单测（env 覆盖 + 非法值）1 passed。
     - **反向用例**：把角色解析改成 `unwrap_or_default()`（非法值静默回退 `all`）⇒ 该单测 FAILED；恢复后转绿。
-    - **未覆盖**：真集群（`kubectl --dry-run=server` / 实际主备切换 / NetworkPolicy 对探针的影响，见 `deploy/k8s/SMOKE-TEST.md`）；数据面专属的 PVC（本形态用 emptyDir 承载 `archive_dir` 自检写入，重启即丢，可接受）。
+    - **未覆盖**：真集群（`kubectl --dry-run=server` / 实际主备切换 / NetworkPolicy 对探针的影响，见 `deploy/k8s/SMOKE-TEST.md`；**2026-11-04 定稿暂缓**，见 §7 #64）；数据面专属的 PVC（本形态用 emptyDir 承载 `archive_dir` 自检写入，重启即丢，可接受）。
 
 60. **发布链路实跑验证：v0.0.3（2026-10-30）**：手动推 tag 验证 `tag_push` 四段链路（`docs/release-runbook.md`）。
     - **结果**：构建 `cnb-ggd-1k6626eq4` **3/3 pipeline success**（amd64 307.7s / arm64 472.4s / manifest 485.1s）；`v0.0.3` 与 `latest` 指向同一 manifest index `app@sha256:205cab0d6b4a3d3af3811ffe51adced44e0bbfe7b962175dc67f4677c796be32`，内含 `linux/amd64`（`sha256:21d71e04…`）与 `linux/arm64`（`sha256:6b6cdb14…`）两个镜像；SBOM 两份（294239 / 294265 bytes）；v0.0.3 之前的 `latest` 基线为 `sha256:39076e74…`（v0.0.2 amd64）。
@@ -831,6 +831,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **限流与配额**：令牌桶在进程内，N 副本 ⇒ 全局实际 QPS ≈ **N × 配置值**，扩缩容重置桶。需要硬全局上限时：保持单副本，或按「目标值 / N」下调 `rate_limit.global_qps`。共享令牌桶（PG / Redis）属 v5 非目标，**未排期**（v6 候选，需另行决策）。
     - **会话事务**：进程内存态，多副本必须保持 `mcp.session_transactions_enabled=false`（§20.5 既有约束，此处一并写明）。
     - **未验证**：控制面 N>1 的实跑（含「限流放大 N 倍」的实测）与真集群扩缩容仍未做；本条是口径定稿，不构成对多副本正确性的承诺。
+
+64. **真集群验证暂缓（2026-11-04，开发环境不支持）**：把「真集群运行时验证」从待办改为**明确暂缓**，避免文档反复暗示「即将执行」。
+    - **环境事实**：当前开发环境 `kubectl` / `helm` / `kubeconform` 均不存在，也没有可用集群与 kubeconfig；CI 只有静态校验，无集群目标。因此这一项**不是「没时间跑」，而是「当前跑不了」**。
+    - **暂缓范围**（`deploy/k8s/SMOKE-TEST.md` 的全部运行时项）：Pod 调度与 Ready、只读根下卷可用性、NetworkPolicy 与 kubelet 探针、HPA 实际扩缩、`kubectl --dry-run=server`、数据面主备切换（含 `kill -9` 故障注入）。
+    - **仍然有效**：静态侧已绿（kubeconform 手写清单 9/9 + chart 四形态 38 个资源、`helm lint`、两种 compose `config`）；主备交接用「断开持锁会话」模拟（咨询锁随会话释放，语义等价）。
+    - **恢复条件**：拿到可用集群后按 runbook 执行，结果回填 `SMOKE-TEST.md` 的结果记录表，并把本节改为「已执行」。在此之前任何文档**不得**宣称集群侧已验证。
+    - **不阻塞**：M11/M12/v5 收口不受影响；生产缺省单副本（见 #63），集群侧风险由「单副本 + `Recreate`」形态兜底。
 
 ---
 

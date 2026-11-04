@@ -3,6 +3,10 @@
 > 目的：把「只能在真集群验证」的部分集中成一份可执行清单，跑之前先对一遍前置条件。
 > 静态能验的已经在 CI 覆盖：`helm lint/template` + `kubeconform -strict`（k8s 1.31 schema，
 > 含未知字段）+ `promtool`，见 `.cnb.yml` 的 `security-ci`。
+>
+> **状态（2026-11-04）：未执行 / 暂缓。** 当前开发环境无可用集群与 `kubectl` / `helm` /
+> `kubeconform`，本清单全部**运行时**项待有集群后执行，结果回填第 5 节记录表。
+> 背景与恢复条件见 `docs/progress.md` §7 #64。
 
 ## 1. 执行前提（缺一不可）
 
