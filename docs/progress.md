@@ -881,6 +881,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **冒烟**（Docker + 真 PG16，role=all）：3002 无 token → 401；2026 只带 `_meta`（无版本头）→ 补头后列出工具；2025-06-18 `initialize`（回 `2025-06-18` + session）→ `initialized` 202 → `tools/list` 正常；**3001 对 2025 仍 400**（旧 SDK 未被改动）。
     - **验证**：`fmt` / `check` / `clippy -D warnings` 全绿；`cargo test --workspace` **530 passed**；`platform-server` config 单测覆盖「未设=关闭、设了=落配置」；`rmcp_http` 3 条集成用例仍全绿。
 
+71. **rmcp 双栈支持 `role=data`（2026-11-04）**：rmcp 监听改为**跟数据面锁走**，与 3001 同一套门禁。
+    - **实现**：`run_rmcp_gated`——`is_leader()` 为真才 bind，`watch` 丢锁即关闭；`role=all` 直连，`control` 跳过（`serves_mcp=false`）。
+    - **冒烟**（Docker + 真 PG16，两个 data 副本 + `PLATFORM_RMCP_HTTP_ADDR=0.0.0.0:3002`）：leader 的 3001/3002 均可连（401），standby 两者均未监听（000）；`docker kill` leader 后 **4s** standby 接管 rmcp 3002。
+    - **验证**：`cargo check/clippy/fmt` 全绿；`cargo test --workspace` 530 passed（无新增用例，门禁逻辑与 3001 同构）。
+    - **下一步**：2025 会话钉租户 → 传输测试参数化 → 切默认并下线旧 SDK。
+
 ---
 
 ## 8. 配置与环境变量

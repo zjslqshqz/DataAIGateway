@@ -445,34 +445,41 @@ async fn main() -> anyhow::Result<()> {
     ));
 
     // --- rmcp 灰度双栈（interfaces §6.1/§7，2026-11-04）-------------------
-    // 仅在 role=all 下启用：data 角色的监听必须跟数据面锁走，留到下一期。
+    // all：直接起；data：跟数据面锁走（standby 不监听，与 3001 门禁一致）；control：跳过。
     if let Some(addr) = cfg
         .mcp
         .rmcp_http_addr
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_owned)
     {
-        if cfg.runtime.role != platform_core::RuntimeRole::All {
-            warn!(
+        let rmcp_server = RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity));
+        let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
+            provider: mcp_auth.clone(),
+        });
+        let app = build_rmcp_router(rmcp_server, resolver);
+        match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
+            (false, _) => warn!(
                 role = cfg.runtime.role.as_str(),
-                addr, "rmcp dual-stack is only supported for role=all in this phase; not starting"
-            );
-        } else {
-            let rmcp_server = RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity));
-            let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
-                provider: mcp_auth.clone(),
-            });
-            let app = build_rmcp_router(rmcp_server, resolver);
-            let listener = tokio::net::TcpListener::bind(addr)
-                .await
-                .with_context(|| format!("failed to bind rmcp MCP listener on {addr}"))?;
-            info!(addr, "rmcp MCP listener ready (dual-stack, experimental)");
-            tokio::spawn(async move {
-                if let Err(e) = axum::serve(listener, app).await {
-                    error!(error = %e, "rmcp MCP listener stopped");
-                }
-            });
+                %addr,
+                "rmcp listener skipped: role does not serve MCP"
+            ),
+            (true, Some(plane)) => {
+                info!(%addr, "rmcp MCP listener follows data-plane leadership");
+                tokio::spawn(run_rmcp_gated(app, addr, plane));
+            }
+            (true, None) => {
+                let listener = tokio::net::TcpListener::bind(&addr)
+                    .await
+                    .with_context(|| format!("failed to bind rmcp MCP listener on {addr}"))?;
+                info!(%addr, "rmcp MCP listener ready (dual-stack, experimental)");
+                tokio::spawn(async move {
+                    if let Err(e) = axum::serve(listener, app).await {
+                        error!(error = %e, "rmcp MCP listener stopped");
+                    }
+                });
+            }
         }
     }
     // --- MCP 监督（S 方案，2026-10-30）-----------------------------------
@@ -622,6 +629,36 @@ async fn serve_mcp_once(
     let options = HttpServeOptions::new(addr).with_auth(auth);
     if let Err(e) = serve_http(handler, details, options).await {
         warn!(error = %e, "MCP HTTP server stopped with an error");
+    }
+}
+
+/// `role=data` 的 rmcp 监听：持锁才监听，丢锁立即关闭（与 3001 的门禁一致）。
+async fn run_rmcp_gated(app: axum::Router, addr: String, leader: Arc<leader::PgLeader>) {
+    let mut loss = leader.subscribe();
+    loop {
+        if !leader.is_leader() {
+            // standby：不监听。等 watch 而不是 sleep，持锁瞬间就绑定。
+            if loss.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let listener = match tokio::net::TcpListener::bind(&addr).await {
+            Ok(listener) => listener,
+            Err(e) => {
+                error!(error = %e, addr, "failed to bind rmcp MCP listener; retrying");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                continue;
+            }
+        };
+        info!(addr, "rmcp MCP listener ready (data leader)");
+        tokio::select! {
+            _ = axum::serve(listener, app.clone()) => {}
+            _ = loss.changed() => {
+                loss.borrow_and_update();
+                info!("data-plane leadership lost; closing the rmcp listener");
+            }
+        }
     }
 }
 
