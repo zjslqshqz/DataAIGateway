@@ -266,6 +266,7 @@
   2. `2025-06-18` 为**有状态会话**（`initialize` → `mcp-session-id` → `notifications/initialized`）。身份在 rmcp 中是**逐请求**读取的，网关必须在会话建立时钉住 `TenantContext`，后续凭据不一致即拒绝，禁止跨租户复用会话 id。
   3. 迁移后不再返回 `-32022 Unsupported protocol version`；未知版本由 rmcp 协商失败处理。
 - **依据**：spike 实测（rmcp 3.8.0，2026-11-04）见 `docs/spike-rmcp.md`——三项验证均通过（认证可挂中间件 + `Parts.extensions`、2025-06-18 全链路、测试改动面）。
+- **灰度期双栈（2026-11-04 新增）**：`3001` 仍由现 SDK 提供（仅 `2026-07-28`）；新增可选 `mcp.rmcp_http_addr`（env `PLATFORM_RMCP_HTTP_ADDR`）**另起**一个 rmcp 监听，支持本节所列全部版本，用于迁移期对拍与旧客户端接入。**未设置时行为完全不变**；两个监听共用同一套鉴权与限流/审计出口，2025 会话按上条钉租户。
 
 ## 7. 环境变量覆盖（BE-17 `main.rs`，2026-10-14 冻结）
 
@@ -278,6 +279,7 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 | `PLATFORM_STATS_ADDR` | `stats.addr` | 容器内设为 `0.0.0.0:15020`，否则只监听容器回环，host 端口映射抓不到 |
 | `PLATFORM_SERVER_ADDR` | `server.addr` | 可选 |
 | `PLATFORM_MCP_HTTP_ADDR` | `mcp.http_addr` | 可选 |
+| `PLATFORM_RMCP_HTTP_ADDR` | `mcp.rmcp_http_addr` | **2026-11-04 新增（rmcp 灰度，§6.1）**：设置后额外启动 rmcp 版 Streamable HTTP 监听（与 `3001` 并存，`3001` 行为不变）；留空 / 未设 = 关闭。地址非法 ⇒ 启动失败，不静默跳过。仅接受与 `3001` 相同的 `Bearer`（JWT / `pk_`）。 |
 | `PLATFORM_RUNTIME_ROLE` | `runtime.role` | **2026-10-30 新增（P2b）**：`all` / `control` / `data`（大小写不敏感）；非法值启动即失败，不静默回退 `all`。用于让同一个镜像按 Deployment 切角色，无需为每个角色维护一份 ConfigMap。 |
 
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
