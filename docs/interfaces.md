@@ -267,7 +267,8 @@
   3. 迁移后不再返回 `-32022 Unsupported protocol version`；未知版本由 rmcp 协商失败处理。
 - **依据**：spike 实测（rmcp 3.8.0，2026-11-04）见 `docs/spike-rmcp.md`——三项验证均通过（认证可挂中间件 + `Parts.extensions`、2025-06-18 全链路、测试改动面）。
 - **灰度期双栈（2026-11-04 新增，2026-11-05 演进）**：迁移期曾在 `3001` 之外用 `mcp.rmcp_http_addr`（env `PLATFORM_RMCP_HTTP_ADDR`）并行起 rmcp 监听。
-- **默认实现切换（2026-11-05 冻结）**：`mcp.http_addr`（`3001`）**改由 rmcp 提供**（支持本节全部版本）；旧实现仅保留为**可选回滚监听** `mcp.legacy_http_addr`（env `PLATFORM_LEGACY_MCP_HTTP_ADDR`，默认关闭，仅 `2026-07-28`），回滚窗口结束后删除。`PLATFORM_RMCP_HTTP_ADDR` 从未发布，直接移除。
+- **默认实现切换（2026-11-05 冻结）**：`mcp.http_addr`（`3001`）**改由 rmcp 提供**（支持本节全部版本）。
+- **旧实现下线（2026-11-05 收口）**：迁移期短暂存在的回滚监听 `mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR` **已移除**；不存在旧协议端口。需要回滚时退回上一镜像标签（其 3001 仍为旧实现）。服务端装配不再使用 `rust-mcp-sdk`；其 auth 类型暂由 `sdk_auth` 适配层保留，随联邦客户端迁移一并替换（后续阶段）。
   - 兼容性：`2026` 客户端仍需 `MCP-Protocol-Version` 头与 `_meta` 同时存在 —— 网关入口自动补头（§6.1 第 1 条），现有客户端零改动；不再返回 `-32022`；`2025-06-18` 走有状态会话且钉租户（第 2 条）。
 
 ## 7. 环境变量覆盖（BE-17 `main.rs`，2026-10-14 冻结）
@@ -281,7 +282,6 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 | `PLATFORM_STATS_ADDR` | `stats.addr` | 容器内设为 `0.0.0.0:15020`，否则只监听容器回环，host 端口映射抓不到 |
 | `PLATFORM_SERVER_ADDR` | `server.addr` | 可选 |
 | `PLATFORM_MCP_HTTP_ADDR` | `mcp.http_addr` | 可选 |
-| `PLATFORM_LEGACY_MCP_HTTP_ADDR` | `mcp.legacy_http_addr` | **2026-11-05 新增（§6.1 默认切换）**：设置后额外启动**旧 SDK** 监听（仅 `2026-07-28`），用于回滚对拍；留空/未设 = 关闭。`mcp.http_addr`（`3001`）已改由 rmcp 提供。地址非法 ⇒ 启动失败。鉴权与 `3001` 相同（JWT / `pk_`）。 |
 | `PLATFORM_RUNTIME_ROLE` | `runtime.role` | **2026-10-30 新增（P2b）**：`all` / `control` / `data`（大小写不敏感）；非法值启动即失败，不静默回退 `all`。用于让同一个镜像按 Deployment 切角色，无需为每个角色维护一份 ConfigMap。 |
 
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
