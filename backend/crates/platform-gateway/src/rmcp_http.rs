@@ -26,7 +26,10 @@ use serde_json::Value;
 use crate::rmcp_server::{IdentitySource, RmcpServer};
 
 /// `Bearer` 令牌 → 调用者身份；生产实现应复用 `CompositeSdkAuthProvider` 的校验结果。
-pub type TenantResolver = Arc<dyn Fn(&str) -> Option<TenantContext> + Send + Sync>;
+#[async_trait::async_trait]
+pub trait TenantResolver: Send + Sync {
+    async fn resolve(&self, token: &str) -> Option<TenantContext>;
+}
 
 /// 中间件注入的调用者身份（handler 侧通过 `Parts.extensions` 读取）。
 #[derive(Clone, Debug)]
@@ -45,13 +48,21 @@ impl IdentitySource for PartsIdentity {
 }
 
 /// 认证中间件：`Authorization: Bearer <token>` → `TenantIdentity`。
-pub async fn auth_layer(resolver: TenantResolver, mut req: Request, next: Next) -> Response {
+pub async fn auth_layer(
+    resolver: Arc<dyn TenantResolver>,
+    mut req: Request,
+    next: Next,
+) -> Response {
     let token = req
         .headers()
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    match token.and_then(|t| resolver(t)) {
+    let resolved = match token {
+        Some(token) => resolver.resolve(token).await,
+        None => None,
+    };
+    match resolved {
         Some(ctx) => {
             req.extensions_mut().insert(TenantIdentity(ctx));
             next.run(req).await
@@ -90,7 +101,7 @@ pub async fn protocol_version_shim(req: Request, next: Next) -> Response {
 }
 
 /// 组装 rmcp Streamable HTTP 路由（`/mcp`）。
-pub fn build_router(server: RmcpServer, resolver: TenantResolver) -> Router {
+pub fn build_router(server: RmcpServer, resolver: Arc<dyn TenantResolver>) -> Router {
     let service: StreamableHttpService<RmcpServer, LocalSessionManager> =
         StreamableHttpService::new(
             move || Ok(server.clone()),

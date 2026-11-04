@@ -37,11 +37,20 @@ impl ToolBackend for EchoBackend {
 async fn start() -> (String, tokio::task::JoinHandle<()>) {
     let router = McpRouter::with_backend(vec!["ds".into()], Arc::new(EchoBackend));
     let server = RmcpServer::new(Arc::new(router), Arc::new(PartsIdentity));
-    let resolver: TenantResolver = Arc::new(|token: &str| match token {
-        "token-a" => Some(TenantContext::new("tenant-a", Role::Admin)),
-        "token-b" => Some(TenantContext::new("tenant-b", Role::Admin)),
-        _ => None,
-    });
+    struct MapResolver;
+
+    #[async_trait]
+    impl TenantResolver for MapResolver {
+        async fn resolve(&self, token: &str) -> Option<TenantContext> {
+            match token {
+                "token-a" => Some(TenantContext::new("tenant-a", Role::Admin)),
+                "token-b" => Some(TenantContext::new("tenant-b", Role::Admin)),
+                _ => None,
+            }
+        }
+    }
+
+    let resolver: Arc<dyn TenantResolver> = Arc::new(MapResolver);
     let app = build_router(server, resolver);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

@@ -35,6 +35,10 @@ use platform_datasource::{
     CompositeResolver, CredentialCipher, CredentialResolver, DataSourceRegistry, EncryptedResolver,
     EnvResolver,
 };
+use platform_gateway::rmcp_http::{
+    build_router as build_rmcp_router, PartsIdentity, TenantResolver,
+};
+use platform_gateway::rmcp_server::RmcpServer;
 use platform_gateway::{
     serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend, DbIdentity,
     DbMaskProvider, FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider,
@@ -48,6 +52,18 @@ use tracing::{error, info, warn};
 
 /// Tenant the login endpoint resolves usernames against (`docs/interfaces.md` §4).
 const DEFAULT_TENANT: &str = "default";
+
+/// rmcp 双栈监听的鉴权适配：与 3001 共用 `CompositeSdkAuthProvider`（JWT + API Key）。
+struct CompositeTenantResolver {
+    provider: Arc<CompositeSdkAuthProvider>,
+}
+
+#[async_trait::async_trait]
+impl TenantResolver for CompositeTenantResolver {
+    async fn resolve(&self, token: &str) -> Option<platform_core::TenantContext> {
+        self.provider.resolve_tenant(token).await
+    }
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -427,6 +443,38 @@ async fn main() -> anyhow::Result<()> {
         JwtSdkAuthProvider::new(auth).with_identity(identity),
         Arc::new(StorageApiKeyVerifier::new(storage.api_keys())),
     ));
+
+    // --- rmcp 灰度双栈（interfaces §6.1/§7，2026-11-04）-------------------
+    // 仅在 role=all 下启用：data 角色的监听必须跟数据面锁走，留到下一期。
+    if let Some(addr) = cfg
+        .mcp
+        .rmcp_http_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if cfg.runtime.role != platform_core::RuntimeRole::All {
+            warn!(
+                role = cfg.runtime.role.as_str(),
+                addr, "rmcp dual-stack is only supported for role=all in this phase; not starting"
+            );
+        } else {
+            let rmcp_server = RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity));
+            let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
+                provider: mcp_auth.clone(),
+            });
+            let app = build_rmcp_router(rmcp_server, resolver);
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .with_context(|| format!("failed to bind rmcp MCP listener on {addr}"))?;
+            info!(addr, "rmcp MCP listener ready (dual-stack, experimental)");
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, app).await {
+                    error!(error = %e, "rmcp MCP listener stopped");
+                }
+            });
+        }
+    }
     // --- MCP 监督（S 方案，2026-10-30）-----------------------------------
     // 历史缺陷：MCP 任务直接进 select!，它一停（传输层出错、accept 循环退出）
     // 整个进程就退出——日志只有一行 warn，随后是 "stopped cleanly"、退出码 0，

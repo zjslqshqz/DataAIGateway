@@ -31,6 +31,14 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     apply("PLATFORM_STATS_ADDR", &mut cfg.stats.addr);
     apply("PLATFORM_MCP_HTTP_ADDR", &mut cfg.mcp.http_addr);
 
+    // §6.1/§7（2026-11-04）：rmcp 灰度双栈监听；未设 = 关闭，3001 行为不变。
+    if let Ok(value) = std::env::var("PLATFORM_RMCP_HTTP_ADDR") {
+        let value = value.trim();
+        if !value.is_empty() {
+            cfg.mcp.rmcp_http_addr = Some(value.to_string());
+        }
+    }
+
     // §35（P2b，2026-10-30）：同一个镜像要能按 Deployment 切成 control / data，
     // 不必为每个角色维护一份 ConfigMap。非法值直接失败（不回退 all）。
     if let Ok(value) = std::env::var("PLATFORM_RUNTIME_ROLE") {
@@ -111,6 +119,16 @@ mod tests {
             "非法角色必须拒绝启动（否则会静默按 all 跑）: {err}"
         );
         std::env::remove_var("PLATFORM_RUNTIME_ROLE");
+
+        // §6.1/§7：rmcp 灰度双栈监听——未设 = 关闭；设置后落到配置。
+        std::env::remove_var("PLATFORM_RMCP_HTTP_ADDR");
+        assert!(load(&path).unwrap().mcp.rmcp_http_addr.is_none());
+        std::env::set_var("PLATFORM_RMCP_HTTP_ADDR", "127.0.0.1:3002");
+        assert_eq!(
+            load(&path).unwrap().mcp.rmcp_http_addr.as_deref(),
+            Some("127.0.0.1:3002")
+        );
+        std::env::remove_var("PLATFORM_RMCP_HTTP_ADDR");
 
         std::env::remove_var(JWT_VAR);
     }

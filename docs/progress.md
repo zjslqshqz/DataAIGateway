@@ -875,6 +875,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **集成测试** `platform-gateway/tests/rmcp_http.rs`（真 axum 服务 + 临时端口）：① 无 token → 401；② 2026 只带 `_meta`+`Mcp-Method` → 补头后 200 并列出工具；③ 2025-06-18 `initialize`→`initialized`(202)→`tools/list`→`tools/call`，且**同会话换 token 返回新租户**（证明身份逐请求）。
     - **未做**：`platform-server` 的双栈监听；该步要新增监听地址配置（`interfaces.md §7` 冻结段），需先改契约。
 
+70. **rmcp 灰度双栈落地（2026-11-04，role=all）**：`PLATFORM_RMCP_HTTP_ADDR` 设置后，3001 之外再起一个 rmcp 监听；未设置时行为与旧版完全一致。
+    - **配置**：`mcp.rmcp_http_addr: Option<String>`（默认 `None`）+ env 覆盖（`interfaces.md §7`）；`role != all` 时 `warn` 并跳过（data 角色需跟数据面锁走，留到下一期）。
+    - **鉴权**：复用 `CompositeSdkAuthProvider::resolve_tenant`（JWT + `pk_` 每请求查库），与 3001 同一套身份映射；2025 会话按 §6.1 逐请求取身份。
+    - **冒烟**（Docker + 真 PG16，role=all）：3002 无 token → 401；2026 只带 `_meta`（无版本头）→ 补头后列出工具；2025-06-18 `initialize`（回 `2025-06-18` + session）→ `initialized` 202 → `tools/list` 正常；**3001 对 2025 仍 400**（旧 SDK 未被改动）。
+    - **验证**：`fmt` / `check` / `clippy -D warnings` 全绿；`cargo test --workspace` **530 passed**；`platform-server` config 单测覆盖「未设=关闭、设了=落配置」；`rmcp_http` 3 条集成用例仍全绿。
+
 ---
 
 ## 8. 配置与环境变量

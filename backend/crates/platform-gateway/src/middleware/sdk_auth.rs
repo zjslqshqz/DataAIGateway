@@ -199,6 +199,15 @@ impl CompositeSdkAuthProvider {
     pub fn new(jwt: JwtSdkAuthProvider, api_keys: Arc<dyn ApiKeyVerifier>) -> Self {
         Self { jwt, api_keys }
     }
+
+    /// Resolve a bearer token (JWT or `pk_` API key) to a tenant context.
+    ///
+    /// Used by the rmcp dual-stack listener (interfaces §6.1/§7) so both
+    /// listeners share the exact same authentication and tenant mapping.
+    pub async fn resolve_tenant(&self, token: &str) -> Option<platform_core::TenantContext> {
+        let info = self.verify_token(token.to_string()).await.ok()?;
+        JwtSdkAuthProvider::tenant_from_auth_info(&info).map(Into::into)
+    }
 }
 
 #[async_trait]

@@ -15,6 +15,7 @@ secrecy = { workspace = true }
 platform-datasource = { path = "../platform-datasource" }
 platform-mcp-server = { path = "../platform-mcp-server" }
 platform-gateway = { path = "../platform-gateway" }
+async-trait = { workspace = true }
 platform-auth = { path = "../platform-auth" }
 platform-admin = { path = "../platform-admin" }
 sqlx = { workspace = true }
