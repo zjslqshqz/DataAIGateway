@@ -209,6 +209,16 @@ pub struct McpConfig {
     /// Open transactions allowed per data source before 409 (§20.5.3 #8).
     /// The write pool capacity clamps this further at runtime.
     pub max_open_transactions_per_datasource: usize,
+    /// Host allowlist for the MCP listener (rmcp DNS-rebinding guard, §6.1/§7).
+    /// Defaults to loopback only; public deployments behind a reverse proxy
+    /// must add their real `Host` (e.g. `PLATFORM_MCP_ALLOWED_HOSTS=ai.example.com`).
+    #[serde(default = "default_mcp_allowed_hosts")]
+    pub allowed_hosts: Vec<String>,
+}
+
+/// rmcp's default loopback allowlist (see §6.1 item 4).
+fn default_mcp_allowed_hosts() -> Vec<String> {
+    vec!["localhost".into(), "127.0.0.1".into(), "::1".into()]
 }
 
 impl Default for McpConfig {
@@ -224,6 +234,7 @@ impl Default for McpConfig {
             transaction_idle_timeout_secs: 60,
             transaction_max_lifetime_secs: 600,
             max_open_transactions_per_datasource: 4,
+            allowed_hosts: default_mcp_allowed_hosts(),
         }
     }
 }

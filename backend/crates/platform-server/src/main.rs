@@ -435,7 +435,7 @@ async fn main() -> anyhow::Result<()> {
     let rmcp_server =
         RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity)).with_catalog(catalog.clone());
     let resolver: Arc<dyn TenantResolver> = mcp_auth.clone();
-    let rmcp_app = build_rmcp_router(rmcp_server, resolver);
+    let rmcp_app = build_rmcp_router(rmcp_server, resolver, cfg.mcp.allowed_hosts.clone());
     match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
         (false, _) => info!(
             role = cfg.runtime.role.as_str(),

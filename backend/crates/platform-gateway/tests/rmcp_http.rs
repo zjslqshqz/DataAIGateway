@@ -35,6 +35,10 @@ impl ToolBackend for EchoBackend {
 }
 
 async fn start() -> (String, tokio::task::JoinHandle<()>) {
+    start_with_hosts(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()]).await
+}
+
+async fn start_with_hosts(hosts: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {
     let router = McpRouter::with_backend(vec!["ds".into()], Arc::new(EchoBackend));
     let server = RmcpServer::new(Arc::new(router), Arc::new(PartsIdentity));
     struct MapResolver;
@@ -51,7 +55,7 @@ async fn start() -> (String, tokio::task::JoinHandle<()>) {
     }
 
     let resolver: Arc<dyn TenantResolver> = Arc::new(MapResolver);
-    let app = build_router(server, resolver);
+    let app = build_router(server, resolver, hosts);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {
@@ -66,6 +70,17 @@ async fn post(
     token: Option<&str>,
     session: Option<&str>,
     body: Value,
+) -> (u16, String, Option<String>) {
+    post_with_host(client, url, token, session, body, None).await
+}
+
+async fn post_with_host(
+    client: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+    session: Option<&str>,
+    body: Value,
+    host: Option<&str>,
 ) -> (u16, String, Option<String>) {
     let mut req = client
         .post(url)
@@ -84,6 +99,10 @@ async fn post(
     }
     if let Some(s) = session {
         req = req.header("Mcp-Session-Id", s);
+    }
+    if let Some(h) = host {
+        // 自定义域名 / 反代场景：Host 与 URL 的 authority 不同（§6.1 第 4 条）。
+        req = req.header("Host", h);
     }
     let resp = req.send().await.unwrap();
     let status = resp.status().as_u16();
@@ -222,5 +241,51 @@ async fn legacy_2025_06_18_flow_and_session_is_pinned_to_the_first_tenant() {
     .await;
     assert_eq!(status, 200, "body={body}");
     assert!(body.contains("tenant-a"), "body={body}");
+    h.abort();
+}
+
+/// §6.1 第 4 条：入口 Host 白名单（DNS-rebinding 防护）。
+/// 反向用例：默认 loopback 白名单下，自定义 Host 即使令牌正确也 **403**；
+/// 把该 Host 加入白名单后同一请求 **200**。
+#[tokio::test]
+async fn host_header_must_be_in_allowlist() {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{
+        "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+    }});
+    let client = reqwest::Client::new();
+
+    let (url, h) =
+        start_with_hosts(vec!["localhost".into(), "127.0.0.1".into(), "::1".into()]).await;
+    let (status, text, _) = post_with_host(
+        &client,
+        &url,
+        Some("token-a"),
+        None,
+        body.clone(),
+        Some("ai.scduan.com"),
+    )
+    .await;
+    assert_eq!(
+        status, 403,
+        "default loopback allowlist must reject a custom Host: {text}"
+    );
+    assert!(text.contains("Host header is not allowed"), "body={text}");
+    h.abort();
+
+    let (url, h) = start_with_hosts(vec!["ai.scduan.com".into()]).await;
+    let (status, text, _) = post_with_host(
+        &client,
+        &url,
+        Some("token-a"),
+        None,
+        body,
+        Some("ai.scduan.com"),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "custom Host must pass once allowlisted: {text}"
+    );
+    assert!(text.contains("ds_echo"), "body={text}");
     h.abort();
 }

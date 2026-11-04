@@ -973,6 +973,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：用 `v0.0.4` 镜像以 `-u 10001:10001` 执行 `nginx -t`：修前出现该 warn；删除 `user` 行后 warn 消失、配置语法 `syntax is ok`（`nginx -t` 单独跑缺 `/tmp/nginx` 目录会报 mkdir，entrypoint 启动时会创建，与本次无关）。
     - **生效条件**：需下一次镜像发布；旧镜像继续打印该 warn，无功能影响。
 
+85. **MCP 入口 Host 白名单（2026-11-04，契约 #218 + 本 PR）**：修复自定义域名 / 反向代理访问 MCP 返回 **403**（令牌正确）。
+    - **根因**：rmcp `StreamableHttpServerConfig.allowed_hosts` 默认仅 `localhost/127.0.0.1/::1`，其它 `Host` 一律 403（DNS-rebinding 防护），**与令牌无关**。
+    - **实现**：`McpConfig.allowed_hosts`（serde 默认 loopback）+ env `PLATFORM_MCP_ALLOWED_HOSTS`（逗号分隔，空白/空值视为未设置）；`rmcp_http::build_router` 传给 `with_allowed_hosts`。
+    - **反向用例**：`rmcp_http --test` 新增 `host_header_must_be_in_allowlist`——默认白名单 + `Host: ai.scduan.com` → **403**；把该 Host 加入白名单后同一请求 → **200**。
+    - **验证**：`fmt` / `check --workspace --all-targets` / `clippy -D warnings` 全绿；`rmcp_http` **5/5**、`rmcp_resources` **2/2**、`platform-server --bins` **4/4**（含 env 解析用例）；`cargo test --workspace` **504 passed / 0 failed / 7 ignored**。
+    - **文档**：README（env 表 + 快速开始）、`.env.example`、`config/default.yaml` 注释、`nginx.allinone.conf` 说明（透传 `$host` 的前提）。
+    - **生效条件**：需下一次镜像发布；当前 `v0.0.4` 可先用上游反代把 `Host` 改写为 `127.0.0.1` 临时绕过。
+
 ---
 
 ## 8. 配置与环境变量

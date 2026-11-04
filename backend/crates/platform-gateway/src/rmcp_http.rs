@@ -167,12 +167,20 @@ pub async fn protocol_version_shim(req: Request, next: Next) -> Response {
 }
 
 /// 组装 rmcp Streamable HTTP 路由（`/mcp`）。
-pub fn build_router(server: RmcpServer, resolver: Arc<dyn TenantResolver>) -> Router {
+///
+/// `allowed_hosts` 是 rmcp 的 DNS-rebinding 白名单（§6.1 第 4 条）：默认只有 loopback，
+/// 反代 / 自定义域名部署必须把真实 `Host` 传进来，否则请求返回 403。
+pub fn build_router(
+    server: RmcpServer,
+    resolver: Arc<dyn TenantResolver>,
+    allowed_hosts: Vec<String>,
+) -> Router {
+    let config = StreamableHttpServerConfig::default().with_allowed_hosts(allowed_hosts);
     let service: StreamableHttpService<RmcpServer, LocalSessionManager> =
         StreamableHttpService::new(
             move || Ok(server.clone()),
             LocalSessionManager::default().into(),
-            StreamableHttpServerConfig::default(),
+            config,
         );
     let sessions: Arc<SessionTenants> = Arc::new(SessionTenants::default());
     Router::new()

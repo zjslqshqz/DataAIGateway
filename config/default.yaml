@@ -29,6 +29,9 @@ mcp:
   transaction_idle_timeout_secs: 60     # 空闲超时；超时自动 ROLLBACK
   transaction_max_lifetime_secs: 600    # 自 BEGIN 起的总时长上限
   max_open_transactions_per_datasource: 4  # 单数据源并发事务上限（再被写池容量夹紧）
+  # Host 白名单（rmcp DNS-rebinding 防护，interfaces §6.1/§7）：默认仅 loopback。
+  # 自定义域名 / 反向代理部署必须加入实际 Host，否则 MCP 入口返回 403（与令牌无关）。
+  # allowed_hosts: ["localhost", "127.0.0.1", "::1", "ai.example.com"]
 
 rate_limit:
   global_qps: 100

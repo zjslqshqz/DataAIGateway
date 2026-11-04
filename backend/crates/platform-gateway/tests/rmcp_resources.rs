@@ -67,7 +67,11 @@ async fn start() -> (String, tokio::task::JoinHandle<()>) {
             (token == "test-token").then(|| TenantContext::new("t1", Role::Admin))
         }
     }
-    let app = build_router(server, Arc::new(Resolver));
+    let app = build_router(
+        server,
+        Arc::new(Resolver),
+        vec!["localhost".into(), "127.0.0.1".into(), "::1".into()],
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let handle = tokio::spawn(async move {

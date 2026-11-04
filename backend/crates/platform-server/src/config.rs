@@ -31,6 +31,21 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     apply("PLATFORM_STATS_ADDR", &mut cfg.stats.addr);
     apply("PLATFORM_MCP_HTTP_ADDR", &mut cfg.mcp.http_addr);
 
+    // §6.1/§7（2026-11-04）：反代 / 自定义域名部署需把真实 Host 加入白名单，
+    // 否则 rmcp 的 DNS-rebinding 防护会返回 403（与令牌无关）。
+    // 逗号分隔；空白项忽略；空值视为未设置（保留默认 loopback 列表）。
+    if let Ok(value) = std::env::var("PLATFORM_MCP_ALLOWED_HOSTS") {
+        let hosts: Vec<String> = value
+            .split(',')
+            .map(str::trim)
+            .filter(|host| !host.is_empty())
+            .map(str::to_string)
+            .collect();
+        if !hosts.is_empty() {
+            cfg.mcp.allowed_hosts = hosts;
+        }
+    }
+
     // §35（P2b，2026-10-30）：同一个镜像要能按 Deployment 切成 control / data，
     // 不必为每个角色维护一份 ConfigMap。非法值直接失败（不回退 all）。
     if let Ok(value) = std::env::var("PLATFORM_RUNTIME_ROLE") {
@@ -111,6 +126,26 @@ mod tests {
             "非法角色必须拒绝启动（否则会静默按 all 跑）: {err}"
         );
         std::env::remove_var("PLATFORM_RUNTIME_ROLE");
+
+        // §6.1/§7：MCP Host 白名单（逗号分隔，空值回到默认 loopback）。
+        std::env::set_var(
+            "PLATFORM_MCP_ALLOWED_HOSTS",
+            "ai.scduan.com, mcp.example.com:8443",
+        );
+        let cfg = load(&path).unwrap();
+        assert_eq!(
+            cfg.mcp.allowed_hosts,
+            vec!["ai.scduan.com", "mcp.example.com:8443"]
+        );
+
+        std::env::set_var("PLATFORM_MCP_ALLOWED_HOSTS", " , ");
+        let cfg = load(&path).unwrap();
+        assert_eq!(
+            cfg.mcp.allowed_hosts,
+            vec!["localhost", "127.0.0.1", "::1"],
+            "empty/blank list must keep the loopback default"
+        );
+        std::env::remove_var("PLATFORM_MCP_ALLOWED_HOSTS");
 
         std::env::remove_var(JWT_VAR);
     }
