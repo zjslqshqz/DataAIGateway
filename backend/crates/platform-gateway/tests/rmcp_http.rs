@@ -132,7 +132,7 @@ async fn shim_adds_protocol_version_header() {
 }
 
 #[tokio::test]
-async fn legacy_2025_06_18_flow_and_per_request_identity() {
+async fn legacy_2025_06_18_flow_and_session_is_pinned_to_the_first_tenant() {
     let (url, h) = start().await;
     let client = reqwest::Client::new();
 
@@ -172,6 +172,8 @@ async fn legacy_2025_06_18_flow_and_per_request_identity() {
     assert_eq!(status, 200, "body={body}");
     assert!(body.contains("ds_echo"), "body={body}");
 
+    // 会话已绑定 tenant-a：换 tenant-b 的 token 必须 403。
+    // 反向用例：去掉 session_tenant_pin 中间件，这里会变成 200 且返回 tenant-b。
     let (status, body, _) = post(
         &client,
         &url,
@@ -182,7 +184,23 @@ async fn legacy_2025_06_18_flow_and_per_request_identity() {
         }}),
     )
     .await;
+    assert_eq!(
+        status, 403,
+        "cross-tenant session reuse must be rejected: {body}"
+    );
+
+    // 原身份继续可用。
+    let (status, body, _) = post(
+        &client,
+        &url,
+        Some("token-a"),
+        Some(&sid),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+            "name":"ds_echo","arguments":{"x":"hi"}
+        }}),
+    )
+    .await;
     assert_eq!(status, 200, "body={body}");
-    assert!(body.contains("tenant-b"), "body={body}");
+    assert!(body.contains("tenant-a"), "body={body}");
     h.abort();
 }

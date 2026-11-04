@@ -887,6 +887,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo check/clippy/fmt` 全绿；`cargo test --workspace` 530 passed（无新增用例，门禁逻辑与 3001 同构）。
     - **下一步**：2025 会话钉租户 → 传输测试参数化 → 切默认并下线旧 SDK。
 
+72. **rmcp 2025 会话钉租户（2026-11-04）**：落实 `interfaces.md §6.1` 第 2 条——同一 `mcp-session-id` 只允许建立时的身份。
+    - **实现**：`SessionTenants`（`mcp-session-id` → `TenantContext + Instant`）。`initialize` 响应头生成会话 id 时写入绑定；后续请求比对 `tenant_id` + `role`，不一致 → **403**；>1024 条时清理 1h 未用的条目。
+    - **中间件顺序**：认证（最外）→ 会话钉租户 → 补头 → rmcp 服务。
+    - **反向用例**（`platform-gateway --test rmcp_http`）：去掉 `session_tenant_pin` 时，同会话换 tenant-b 的 token 返回 **200 + tenant-b**（实测失败）；加回后 **403**，原 token 仍 200。
+    - **验证**：`rmcp_http` 3 passed；`cargo test --workspace` 530 passed；`fmt`/`clippy -D warnings` 全绿。
+
 ---
 
 ## 8. 配置与环境变量

@@ -8,6 +8,9 @@
 //! 本模块只负责「组装一个可跑的 rmcp HTTP 服务」；**尚未接入 `platform-server` 的 3001/3002**。
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
 
 use axum::{
     body::{to_bytes, Body},
@@ -71,6 +74,69 @@ pub async fn auth_layer(
     }
 }
 
+/// 2025 会话 → 首次出现的身份。会话建立后凭据不得改变（interfaces §6.1）。
+#[derive(Default)]
+pub struct SessionTenants {
+    inner: DashMap<String, (TenantContext, Instant)>,
+}
+
+impl SessionTenants {
+    fn bind(&self, session_id: &str, ctx: TenantContext) {
+        self.inner
+            .insert(session_id.to_string(), (ctx, Instant::now()));
+        self.prune();
+    }
+
+    fn bound(&self, session_id: &str) -> Option<TenantContext> {
+        self.inner.get(session_id).map(|entry| entry.0.clone())
+    }
+
+    fn prune(&self) {
+        if self.inner.len() < 1024 {
+            return;
+        }
+        let now = Instant::now();
+        self.inner
+            .retain(|_, (_, at)| now.duration_since(*at) < Duration::from_secs(3600));
+    }
+}
+
+/// 会话钉租户中间件：同一 `mcp-session-id` 只允许首次建立时的身份。
+///
+/// 顺序在认证之后（能读到 `TenantIdentity`），在 rmcp 服务之前；
+/// `initialize` 的响应头里生成 session id 时写入绑定。
+async fn session_tenant_pin(store: Arc<SessionTenants>, req: Request, next: Next) -> Response {
+    let tenant = req
+        .extensions()
+        .get::<TenantIdentity>()
+        .map(|identity| identity.0.clone());
+    let incoming = req
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+
+    if let (Some(session_id), Some(current)) = (&incoming, &tenant) {
+        if let Some(bound) = store.bound(session_id) {
+            if bound.tenant_id != current.tenant_id || bound.role != current.role {
+                return axum::http::StatusCode::FORBIDDEN.into_response();
+            }
+        }
+    }
+
+    let response = next.run(req).await;
+    if let Some(current) = tenant {
+        if let Some(session_id) = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            store.bind(session_id, current);
+        }
+    }
+    response
+}
+
 /// 补头中间件：缺 `MCP-Protocol-Version` 时从 `_meta.protocolVersion` 复制。
 ///
 /// 只读取 JSON body 的 `_meta`，请求体上限 2 MiB；解析失败或没有该字段时原样放行。
@@ -108,10 +174,14 @@ pub fn build_router(server: RmcpServer, resolver: Arc<dyn TenantResolver>) -> Ro
             LocalSessionManager::default().into(),
             StreamableHttpServerConfig::default(),
         );
+    let sessions: Arc<SessionTenants> = Arc::new(SessionTenants::default());
     Router::new()
         .nest_service("/mcp", service)
-        // 由内到外：补头 → 认证（认证在最外层，未授权请求不读 body）。
+        // 由内到外：补头 → 会话钉租户 → 认证（未授权请求不读 body）。
         .layer(axum::middleware::from_fn(protocol_version_shim))
+        .layer(axum::middleware::from_fn(move |req, next| {
+            session_tenant_pin(sessions.clone(), req, next)
+        }))
         .layer(axum::middleware::from_fn(move |req, next| {
             auth_layer(resolver.clone(), req, next)
         }))
