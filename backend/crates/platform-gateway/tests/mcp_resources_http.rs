@@ -6,6 +6,9 @@
 //! JWT bearer auth) and a real SQLite-backed catalog, then drives all five
 //! methods over raw TCP — so a regression that only shows up on the wire (e.g.
 //! the request falling through to the SDK's custom-request path) is caught.
+//!
+//! 2026-11-05：默认 `3001` 已切到 rmcp；本文件覆盖的是**旧 SDK 回滚实现**。
+//! 默认实现的等价覆盖见 `rmcp_http.rs` / `rmcp_resources.rs`；删除旧 SDK 时一并移除。
 
 use std::net::SocketAddr;
 use std::sync::Arc;

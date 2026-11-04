@@ -1,6 +1,9 @@
 //! t17 evidence: the mounted MCP Streamable-HTTP endpoint (BE-05) enforces JWT
 //! auth. Needs no database — it starts `serve_http` on an ephemeral port and
 //! talks over raw TCP.
+//!
+//! 2026-11-05：默认 `3001` 已切到 rmcp；本文件覆盖的是**旧 SDK 回滚实现**。
+//! 默认实现的等价覆盖见 `rmcp_http.rs` / `rmcp_resources.rs`；删除旧 SDK 时一并移除。
 
 use std::net::SocketAddr;
 use std::sync::Arc;

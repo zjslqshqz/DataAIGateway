@@ -3,6 +3,9 @@
 //! Boots the real `serve_http` server on a loopback port with an in-crate mock
 //! [`ToolBackend`], then drives it over HTTP with JSON-RPC to prove the whole
 //! path works: HTTP → SDK handler → `McpRouter` → backend.
+//!
+//! 2026-11-05：默认 `3001` 已切到 rmcp；本文件覆盖的是**旧 SDK 回滚实现**。
+//! 默认实现的等价覆盖见 `rmcp_http.rs` / `rmcp_resources.rs`；删除旧 SDK 时一并移除。
 
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;

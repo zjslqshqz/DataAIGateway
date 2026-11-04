@@ -911,6 +911,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`fmt`/`check`/`clippy -D warnings` 全绿；`cargo test --workspace` **532 passed**。
     - **剩余**：3 个旧传输测试参数化（现在测的是回滚实现）→ 删除旧 SDK 服务端；联邦客户端迁移单独一期。
 
+76. **默认实现回归覆盖补齐（2026-11-05）**：新增 `platform-gateway/tests/rmcp_resources.rs`——对 **rmcp 默认实现**跑 2025 / 2026 双分支的 `resources/list` / `resources/read` / `prompts/list`（真实 SQLite 数据源 + 真实 catalog）。
+    - 旧 `serve_http` 的三个用例（`mcp_http.rs` / `mcp_resources_http.rs` / `mcp_transport.rs`）标注为**回滚实现覆盖**，文件头写明「删除旧 SDK 时一并移除」。
+    - **验证**：`rmcp_resources` 2 passed；`cargo test --workspace` 534 passed；`fmt`/`clippy -D warnings` 全绿。
+
 ---
 
 ## 8. 配置与环境变量
