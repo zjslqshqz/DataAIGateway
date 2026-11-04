@@ -861,6 +861,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **契约**：`interfaces.md §6.1` 已由「保持 2026-07-28」改为「迁移 rmcp、兼容 2025-06-18」，并写入上述兼容性/安全要求。
     - **下一步（未动码）**：按 §6.1 分三步——引入 rmcp + 补头中间件 + 手写 `ServerHandler`；认证/会话钉租户；测试参数化（2025/2026 双分支）+ 联邦客户端迁移。
 
+68. **rmcp 迁移第 1 期：适配层落地（2026-11-04，未接 3001）**：按 `interfaces.md §6.1` 的决策先做最小改动——新增 `platform-gateway/src/rmcp_server.rs`，把 `McpRouter::list_tools` / `dispatch` 映射到 rmcp `ServerHandler`。
+    - **依赖**：workspace 增 `rmcp = 3.8`（`default-features = false`, `features = ["server"]`）；`rust-mcp-sdk` 保持不变。
+    - **身份**：`IdentitySource` 从 `RequestContext.extensions`（HTTP `Parts`）取 `TenantContext`，对应 spike 验证的中间件路径（`docs/spike-rmcp.md`）。
+    - **范围**：**未接入 3001**，现网传输/认证/联邦零改动；本批只交付适配层 + 单测（工具映射、dispatch 转发）。
+    - **验证**：`clippy -p platform-gateway -D warnings` 通过；`platform-gateway --lib` **105 passed**（含新增 2 条）。
+    - **下一步**：补头中间件（`MCP-Protocol-Version`）→ 会话钉租户 → 3001 双栈切换 → 3 个传输测试参数化（2025/2026）。
+
 ---
 
 ## 8. 配置与环境变量

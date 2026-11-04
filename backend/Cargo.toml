@@ -29,6 +29,8 @@ sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "mysql", "sql
 # rust-mcp-sdk 2.0 has no "full" feature; required features must be listed explicitly.
 # `client` is required by BE-16 (federation: forwarding to upstream MCP servers).
 rust-mcp-sdk = { version = "2.0", default-features = false, features = ["server", "client", "macros", "stdio", "streamable-http"] }
+# 迁移目标（interfaces §6.1）：先只作为适配层的类型依赖，3001 仍走上面的 SDK。
+rmcp = { version = "3.8", default-features = false, features = ["server"] }
 # Axum adapter for the SDK's built-in Streamable-HTTP server (mcp_http::mount).
 rust-mcp-axum = "2.0"
 # "visitor" enables the AST Visitor used by the read-only SQL guard (BE-03).
