@@ -545,12 +545,15 @@ export default {
     host: 'MCP address',
     protoTitle: 'Protocol version requirement',
     protoNotice:
-      'Only the current MCP stable spec 2026-07-28 is supported (stateless, no initialize): the handshake is server/discover; every request needs an Mcp-Method: <method> header, and params._meta must carry io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities. Clients pinned to 2025-11-25 or earlier without a switch are rejected as unsupported; clients with a negotiation switch can discover 2026-07-28.',
+      'The server uses official rmcp and auto-negotiates 2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28. 2026-07-28 is stateless: the handshake is server/discover; every request needs an Mcp-Method: <method> header, and params._meta must carry io.modelcontextprotocol/protocolVersion and io.modelcontextprotocol/clientCapabilities. 2025-06-18 and earlier use initialize -> mcp-session-id -> notifications/initialized; a session may only use the credentials it was created with.',
     mcpNameNotice:
       'resources/read and prompts/get must carry the Mcp-Name header (SEP-2243); list methods only need Mcp-Method. The stdio entry serve_stdio is currently library-only — no CLI ships with the release.',
     tplName: 'Name',
     tplTool: 'Tool',
     tplArgs: 'Arguments',
+    skillTitle: 'Agent skill (copy & install)',
+    skillHint:
+      'Copy and paste it into your agent skill manager to install. The address comes from the MCP address above; the token is supplied at runtime.',
   },
   settings: {
     title: 'Settings',

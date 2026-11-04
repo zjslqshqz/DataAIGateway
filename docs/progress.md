@@ -183,7 +183,7 @@ config/   默认配置 default.yaml
 | `/mcp-resources` | 资源浏览 | 列出可见资源与资源模板，点击读取并按 mimeType 展示（JSON 美化 / SQL 原文） |
 | `/mcp-prompts` | 提示词 | 按 `PromptSpec.arguments` 生成表单（必填校验）→ 渲染 → 展示 role + 消息正文 |
 | `/mcp-external` | 外部 MCP 目标 | 列表（名称/传输方式/地址/状态）、新增抽屉（name/url/enabled）、删除（仅 admin）。**M10 P0-3（2026-10-28）起传输固定 `http`**：类型上锁死为 `'http'`，表单不再提供选择；e2e 见 `16-mcp-external.spec.ts` |
-| `/mcp-debug` | 调试与联调 | 调用模板（**存 localStorage**，`dai.toolTemplates.v1`）保存/加载/一键复现；生成 stdio 与 HTTP 的 MCP 客户端配置片段（含协议版本与 `Mcp-Name` 提示） |
+| `/mcp-debug` | 调试与联调 | 调用模板（**存 localStorage**，`dai.toolTemplates.v1`）保存/加载/一键复现；生成 stdio 与 HTTP 的 MCP 客户端配置片段（含协议版本与 `Mcp-Name` 提示）；按当前地址生成可复制的 Agent Skill（SKILL.md，含安装说明） |
 | `/audit` | 审计日志 | 时间范围/工具/状态筛选、分页、CSV 导出（blob 下载） |
 | `/settings` | 系统设置 | 主题设置、限流参数（全局/按数据源 QPS）读写后端 settings；**`per_datasource_qps` 可填 0 = 关闭按数据源限流**（2026-10-28，D4）。该页保存此前因请求体形状错误一直 422（见 §7 #17），已同批修复 |
 | `/roles` | 权限矩阵 | 选角色（operator/viewer，**admin 不可改写**）→ 增删改 `datasource`/`tool`/`operation` 三类授权 → 保存（整体替换）或「恢复默认矩阵」（仅 admin） |
@@ -927,6 +927,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **顺带修正**：`RmcpServer::call_for` 改为 `CallToolResult::structured`（text + `structuredContent`），与旧 handler 同形——否则联邦按 `structured_content` 取不到结果（本次首跑即红，见下）。
     - **验证**（Docker rust 1.94）：`cargo fmt --all --check` / `cargo check --workspace --all-targets` / `cargo clippy --workspace --all-targets -D warnings` 全绿；`cargo test --workspace` **503 passed / 0 failed / 7 ignored / 52 suites**（较 #77 的 529 减少 26：handler 17、transport 4、smoke 3、旧重启策略 2；认证 5 条随模块重写保留并新增 1 条 trait 路径用例）；`platform-gateway --test federation` **9/9**（`refreshes_merges_and_forwards_to_external_target`、`call_timeout_is_not_retried`、跨租户 404、不可达降级、超大结果报错、删除即时生效）。**真 PG16 冒烟**（Docker + `platform-server`）：健康检查 200；登录取 JWT；3001 无 token **401**；2026 `tools/list` 正常返回；2025-06-18 `initialize` 回 `2025-06-18` + `mcp-session-id`，`initialized` **202**，同会话 `tools/list` 正常（首次漏带 `Accept: text/event-stream` 得 406，补头后 202——是 curl 调用缺头，非服务端缺陷）。**首跑失败 → 根因 → 修复**：联邦两例 `expected "ds-a_echo", got Null`，根因是新上游 `call_for` 只回 text；改回 `structured` 后 9/9 转绿。
     - **未验证**：真集群 / 多副本下的联邦刷新（本机无集群，见 #64）；前端无改动。
+
+79. **MCP Agent Skill 生成与复制（2026-11-04，前端）**：`/mcp-debug` 新增「Agent Skill（复制安装）」卡片。
+    - **内容**：`frontend/src/assets/mcp-skill.md`（标准 Skill：YAML frontmatter + 连接 / 协议 / 工具 / 资源提示词 / 使用规则 / 示例 / 安装）；运行时把 `__MCP_URL__` 替换为页面上的 MCP 地址，复制后可直接粘贴到 Agent 的 Skill 管理页。
+    - **边界**：复用页面上方「MCP 地址」输入（默认 `localhost:3001`），纯前端生成，不新增端点、不改契约。
+    - **顺带订正**：同页「协议版本要求」文案仍写「仅支持 2026-07-28」，与 #75–#78 的实现不符；改为「2024-11-05 … 2026-07-28 自动协商 + 2025 会话凭据钉住」。
+    - **验证**：`pnpm --dir frontend verify`（format / lint / stylelint / type-check / build）全绿；构建产物 `dist/assets/mcp-debug-*.js` 含 `name: dataaigateway-mcp` 与 `__MCP_URL__` 占位符（运行时替换）；`e2e/12-debug.spec.ts` 增加 Skill 文本（frontmatter、地址、`Authorization: Bearer`）与复制按钮断言。
+    - **未验证**：本地未起完整栈，Playwright 用例由 `e2e-ci` 实跑（本地按 `hasStack` 跳过）。
 
 ---
 

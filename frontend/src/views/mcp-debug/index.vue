@@ -93,6 +93,22 @@
           </div>
           <pre class="snippet" data-testid="debug-snippet">{{ snippet }}</pre>
         </a-card>
+
+        <a-card :title="$t('mcpDebug.skillTitle')" size="small" class="block">
+          <a-alert
+            type="info"
+            show-icon
+            class="block"
+            :message="$t('mcpDebug.skillHint')"
+            data-testid="debug-skill-hint"
+          />
+          <div class="snippet-bar">
+            <a-button size="small" data-testid="debug-skill-copy" @click="onCopySkill">
+              {{ skillCopied ? $t('mcp.copied') : $t('mcp.copy') }}
+            </a-button>
+          </div>
+          <pre class="snippet" data-testid="debug-skill">{{ skill }}</pre>
+        </a-card>
       </a-col>
     </a-row>
   </PageContainer>
@@ -107,6 +123,7 @@ import PageContainer from '@/layout/PageContainer.vue'
 import AsyncState from '@/components/AsyncState.vue'
 import { useAuditStore } from '@/stores/audit'
 import { listTemplates, removeTemplate, type ToolTemplate } from '@/utils/toolTemplates'
+import skillTemplate from '@/assets/mcp-skill.md?raw'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -116,6 +133,7 @@ const templates = ref<ToolTemplate[]>([])
 const transport = ref<'http' | 'stdio'>('http')
 const host = ref('localhost:3001')
 const snippetCopied = ref(false)
+const skillCopied = ref(false)
 
 const templateColumns = [
   { title: t('mcpDebug.tplName'), dataIndex: 'name', key: 'name' },
@@ -132,12 +150,19 @@ const auditColumns = [
 
 const snippet = computed(() => (transport.value === 'http' ? httpSnippet() : stdioSnippet()))
 
+/** Agent Skill（SKILL.md）：地址跟随上方 MCP 地址，其余内容为静态模板。 */
+const skill = computed(() => skillTemplate.replaceAll('__MCP_URL__', httpUrl()))
+
+function httpUrl(): string {
+  return `http://${host.value}/mcp`
+}
+
 function httpSnippet(): string {
   return JSON.stringify(
     {
       mcpServers: {
         dataaigateway: {
-          url: `http://${host.value}/mcp`,
+          url: httpUrl(),
           headers: {
             Authorization: 'Bearer <JWT>',
             'Mcp-Method': '<method>',
@@ -196,6 +221,16 @@ async function onCopySnippet() {
     await navigator.clipboard.writeText(snippet.value)
     snippetCopied.value = true
     setTimeout(() => (snippetCopied.value = false), 1500)
+  } catch {
+    message.error(t('mcp.copyFailed'))
+  }
+}
+
+async function onCopySkill() {
+  try {
+    await navigator.clipboard.writeText(skill.value)
+    skillCopied.value = true
+    setTimeout(() => (skillCopied.value = false), 1500)
   } catch {
     message.error(t('mcp.copyFailed'))
   }

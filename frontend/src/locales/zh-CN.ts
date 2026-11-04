@@ -514,12 +514,15 @@ export default {
     host: 'MCP 地址',
     protoTitle: '协议版本要求',
     protoNotice:
-      '仅支持 MCP 当前稳定规范 2026-07-28（无状态、无 initialize）：握手用 server/discover；每个请求需带 Mcp-Method: <method> 头，且 params._meta 必须含 io.modelcontextprotocol/protocolVersion 与 io.modelcontextprotocol/clientCapabilities。停留在 2025-11-25 及更早且无法切换的客户端会被判为不支持版本；带协商开关的客户端可探测到 2026-07-28。',
+      '服务端使用官方 rmcp，支持 2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28 自动协商：2026-07-28 走无状态的 server/discover，每个请求需带 Mcp-Method: <method> 头，且 params._meta 含 io.modelcontextprotocol/protocolVersion 与 io.modelcontextprotocol/clientCapabilities；2025-06-18 及更早走 initialize → mcp-session-id → notifications/initialized，同一会话只能使用建立时的凭据。',
     mcpNameNotice:
       'resources/read 与 prompts/get 必须携带 Mcp-Name 头（SEP-2243），list 系仅需 Mcp-Method；stdio 入口 serve_stdio 目前仅以库形式提供，未随发行版提供 CLI。',
     tplName: '名称',
     tplTool: '工具',
     tplArgs: '参数',
+    skillTitle: 'Agent Skill（复制安装）',
+    skillHint:
+      '复制后粘贴到 Agent 的 Skill 管理页即可安装；地址取自上方 MCP 地址，token 由调用方运行时注入。',
   },
   settings: {
     title: '系统设置',
