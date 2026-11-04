@@ -10,8 +10,6 @@ platform-auth = { path = "../platform-auth" }
 platform-storage = { path = "../platform-storage" }
 platform-mcp-server = { path = "../platform-mcp-server" }
 platform-datasource = { path = "../platform-datasource" }
-rust-mcp-sdk = { workspace = true }
-rust-mcp-axum = { workspace = true }
 rmcp = { workspace = true }
 http = "1"
 axum = { workspace = true }

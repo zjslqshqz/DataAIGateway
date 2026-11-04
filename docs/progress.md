@@ -312,11 +312,11 @@ docker compose up -d          # 界面 http://<host>:8080
 | 项 | 状态 |
 |---|---|
 | `cargo fmt --check` / `clippy --workspace --all-targets -D warnings` | ✅ 干净 |
-| `cargo test --workspace` | ✅ **2026-11-04 全量基线：525 passed / 0 failed / 7 ignored**（54 个测试二进制；未设 `TEST_DATABASE_URL`，与 CI `test` stage 同口径）。同批真 PG16（`TEST_DATABASE_URL` + `--test-threads=1`）跑 **22 个 suite / 117 passed / 0 failed**，逐 suite 断言「≥1 passed」防静默跳过；`cargo fmt --all --check`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -D warnings` 全绿（Docker `rust:1.94`，PG `postgres:16-alpine`）。历史记录：2026-10-15 全量 **288 passed / 5 ignored**；2026-10-29 `--lib` **306 passed**。**未覆盖**：`container-tests`（testcontainers PG/MySQL/Vault）仍默认 `#[ignore]`、需 Docker 显式 `--ignored`；只认显式 `TEST_DATABASE_URL` 的用例未设时自动跳过。 |
+| `cargo test --workspace` | ✅ **2026-11-04 全量：503 passed / 0 failed / 7 ignored**（52 个测试二进制；移除旧 SDK 用例后；未设 `TEST_DATABASE_URL`，与 CI `test` stage 同口径）。2026-11-04 基线 525/7 同批真 PG16（`TEST_DATABASE_URL` + `--test-threads=1`）跑 **22 个 suite / 117 passed / 0 failed**，逐 suite 断言「≥1 passed」防静默跳过；`cargo fmt --all --check`、`cargo check --workspace --all-targets`、`cargo clippy --workspace --all-targets -D warnings` 全绿（Docker `rust:1.94`，PG `postgres:16-alpine`）。历史记录：2026-10-15 全量 **288 passed / 5 ignored**；2026-10-29 `--lib` **306 passed**。**未覆盖**：`container-tests`（testcontainers PG/MySQL/Vault）仍默认 `#[ignore]`、需 Docker 显式 `--ignored`；只认显式 `TEST_DATABASE_URL` 的用例未设时自动跳过。 |
 | 限流动态生效 / 审计落库 | ✅ 单测覆盖（qps 热改即时生效、4 类状态映射、审计脱敏写入）；`platform-admin/tests/audit_sink.rs` 在真实 PostgreSQL 上写入并回查通过 |
 | 工具策略（§10） | ✅ 单测覆盖（策略合并/作用域、禁用→404、`confirm`→409、限额与超时覆盖、每工具 QPS 独立桶）；`platform-storage/tests/repos.rs` 在真实 PostgreSQL 上验证 upsert/作用域/`load_table` |
 | 权限矩阵（§11） | ✅ 单测覆盖（**穷举三角色 × 全部权限（当前 9）**证明空表等价旧矩阵、显式 allow/deny、租户/角色作用域、未知 operation fail-closed、tool 层过滤 `tools/list`）；起真实服务端到端验证「授权写入即时生效、清空即回矩阵」 |
-| resources / prompts（§12） | ✅ 单测 + **真实传输集成测试**（`platform-gateway/tests/mcp_resources_http.rs`：真起 `serve_http` + SSE + JWT + 真 SQLite，裸 TCP 打 5 个方法）；另起真实服务验证 REST 4 端点与 MCP 5 方法（含 `read` 返回 `{"schemas":["main"]}`、`get` 渲染真实列清单、被限缩的 viewer 渲染他源数据得 403） |
+| resources / prompts（§12） | ✅ 单测 + **真实传输集成测试**（`platform-gateway/tests/rmcp_resources.rs`：rmcp 默认实现，2025 / 2026 双分支，真实 SQLite 数据源 + 真实 catalog 打 `resources/list|read`、`prompts/list`）；另起真实服务验证 REST 4 端点与 MCP 5 方法（含 `read` 返回 `{"schemas":["main"]}`、`get` 渲染真实列清单、被限缩的 viewer 渲染他源数据得 403） |
 | 前端 `pnpm lint` / `pnpm build` | ✅ |
 | 前端 e2e（Playwright，**22 spec / 47 用例**） | ✅ 2026-10-15 基线 24 passed / 2 skipped / 0 failed（13 spec）；最近一次整批 **42 passed / 0 failed**（PR #127，当时 20 spec）；其后新增 `21-platform-overview` / `22-support-access` 已在 `e2e-ci` 实跑通过（PR #133 / #140）。条件跳过仍存在且为预期：`03-encryption` 的直连 PG 断言需 `E2E_DB_CHECK`、`07-ports` 的 `/metrics` 断言需 `E2E_METRICS`、`10` 需有可用提示词 |
 | `docker compose config`（两种 compose） | ✅ |
@@ -904,21 +904,29 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`fmt`/`clippy -D warnings` 全绿；`cargo test --workspace` **532 passed**（新增 catalog 映射用例）；`rmcp_http` 4 passed。
     - **剩余**：3 个旧传输测试参数化 → 默认切 rmcp → 下线旧 SDK 服务端；联邦客户端迁移单独一期。
 
-75. **rmcp 默认切换（2026-11-05）**：`3001` 改由 rmcp 提供，旧 SDK 降为**可选回滚**。
+75. **rmcp 默认切换（2026-11-04）**：`3001` 改由 rmcp 提供，旧 SDK 降为**可选回滚**。
     - **配置**：移除 `mcp.rmcp_http_addr` / `PLATFORM_RMCP_HTTP_ADDR`（未发布）；新增 `mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR`（默认关闭）。
     - **装配**：`mcp.http_addr` 走 rmcp——`role=all` 常驻（失败 5s 重试），`role=data` 跟数据面锁；旧 SDK 仅在回滚 env 设置时启动，沿用原有监督与门禁。
     - **冒烟**（Docker + 真 PG16）：3001 的 2026 `tools/list`（不带版本头）→ 正常；3001 的 2025 `initialize` → `2025-06-18` + session，`initialized` 202，`tools/list` / `prompts/list` 正常；3002（旧 SDK）2025 → **400**、2026 正常。
     - **验证**：`fmt`/`check`/`clippy -D warnings` 全绿；`cargo test --workspace` **532 passed**。
     - **剩余**：3 个旧传输测试参数化（现在测的是回滚实现）→ 删除旧 SDK 服务端；联邦客户端迁移单独一期。
 
-76. **默认实现回归覆盖补齐（2026-11-05）**：新增 `platform-gateway/tests/rmcp_resources.rs`——对 **rmcp 默认实现**跑 2025 / 2026 双分支的 `resources/list` / `resources/read` / `prompts/list`（真实 SQLite 数据源 + 真实 catalog）。
+76. **默认实现回归覆盖补齐（2026-11-04）**：新增 `platform-gateway/tests/rmcp_resources.rs`——对 **rmcp 默认实现**跑 2025 / 2026 双分支的 `resources/list` / `resources/read` / `prompts/list`（真实 SQLite 数据源 + 真实 catalog）。
     - 旧 `serve_http` 的三个用例（`mcp_http.rs` / `mcp_resources_http.rs` / `mcp_transport.rs`）标注为**回滚实现覆盖**，文件头写明「删除旧 SDK 时一并移除」。
     - **验证**：`rmcp_resources` 2 passed；`cargo test --workspace` 534 passed；`fmt`/`clippy -D warnings` 全绿。
 
-77. **旧 SDK 回滚监听移除（2026-11-05）**：按 §6.1/§7 收口。
+77. **旧 SDK 回滚监听移除（2026-11-04）**：按 §6.1/§7 收口。
     - **删除**：`mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR` 与 `platform-server` 的回滚装配；三个旧 `serve_http` 用例（`mcp_http.rs` / `mcp_resources_http.rs` / `mcp_transport.rs`）。
     - **保留（临时）**：`handler.rs` / `transport/{http,stdio}.rs` / `sdk_auth.rs` 已无装配入口，标注 `#[allow(dead_code)]`，随联邦客户端迁移阶段一并删除。
     - **验证**：`fmt`/`check`/`clippy -D warnings` 全绿；`cargo test --workspace` **529 passed**（减少 5 条回滚用例）；默认 3001 仍为 rmcp，`rmcp_http` 4 条 / `rmcp_resources` 2 条全绿。
+
+78. **移除 `rust-mcp-sdk`：联邦客户端迁到 rmcp（2026-11-04）**：完成 #67–#77 的收尾，旧 SDK 依赖整体消失。同批把 #75–#77 与 `interfaces.md §6.1` 的收口日期由 `2026-11-05` 校正为 `2026-11-04`（与提交时间一致）。
+    - **联邦客户端**（`platform-gateway/src/federation.rs`）：`ClientRuntime` / `StreamableTransportOptions` → rmcp `StreamableHttpClientTransport` + `serve_client_with_lifecycle`。连接用 `ClientLifecycleMode::Auto`（先探测 `2026-07-28` 的 `server/discover`，失败回退 `2025-06-18` 的 `initialize`）；`auth_header` 由 rmcp 加 `Bearer` 前缀；`reinit_on_expired_session=false` + `call_tool_once` 保持「一次 `tools/call` 只发一次远端请求」；5s 连接预算、请求超时、连接复用与失败即丢弃语义不变。
+    - **认证适配**：`sdk_auth.rs` → `middleware/mcp_auth.rs`。`JwtMcpAuth` / `CompositeMcpAuth` 直接产出 `TenantContext` 并实现 `TenantResolver`；JWT 每请求复核身份（§23）、`pk_` 每请求查库（§18.2）与「API key 不代表个人」不变。
+    - **删除**：`handler.rs`、`transport/{http,stdio,mod}.rs`、`tests/mcp_http_smoke.rs`、旧 `supervise_mcp` / `serve_mcp_once` / `run_mcp_gated` 与固定重启策略；workspace 依赖 `rust-mcp-sdk` / `rust-mcp-axum` 移除。
+    - **顺带修正**：`RmcpServer::call_for` 改为 `CallToolResult::structured`（text + `structuredContent`），与旧 handler 同形——否则联邦按 `structured_content` 取不到结果（本次首跑即红，见下）。
+    - **验证**（Docker rust 1.94）：`cargo fmt --all --check` / `cargo check --workspace --all-targets` / `cargo clippy --workspace --all-targets -D warnings` 全绿；`cargo test --workspace` **503 passed / 0 failed / 7 ignored / 52 suites**（较 #77 的 529 减少 26：handler 17、transport 4、smoke 3、旧重启策略 2；认证 5 条随模块重写保留并新增 1 条 trait 路径用例）；`platform-gateway --test federation` **9/9**（`refreshes_merges_and_forwards_to_external_target`、`call_timeout_is_not_retried`、跨租户 404、不可达降级、超大结果报错、删除即时生效）。**真 PG16 冒烟**（Docker + `platform-server`）：健康检查 200；登录取 JWT；3001 无 token **401**；2026 `tools/list` 正常返回；2025-06-18 `initialize` 回 `2025-06-18` + `mcp-session-id`，`initialized` **202**，同会话 `tools/list` 正常（首次漏带 `Accept: text/event-stream` 得 406，补头后 202——是 curl 调用缺头，非服务端缺陷）。**首跑失败 → 根因 → 修复**：联邦两例 `expected "ds-a_echo", got Null`，根因是新上游 `call_for` 只回 text；改回 `structured` 后 9/9 转绿。
+    - **未验证**：真集群 / 多副本下的联邦刷新（本机无集群，见 #64）；前端无改动。
 
 ---
 

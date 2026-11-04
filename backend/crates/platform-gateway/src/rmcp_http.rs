@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use crate::rmcp_server::{IdentitySource, RmcpServer};
 
-/// `Bearer` 令牌 → 调用者身份；生产实现应复用 `CompositeSdkAuthProvider` 的校验结果。
+/// `Bearer` 令牌 → 调用者身份；生产实现见 `middleware::mcp_auth::CompositeMcpAuth`。
 #[async_trait::async_trait]
 pub trait TenantResolver: Send + Sync {
     async fn resolve(&self, token: &str) -> Option<TenantContext>;

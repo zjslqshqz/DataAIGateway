@@ -36,8 +36,8 @@ impl AuthHeaders {
 
 /// One link in the authentication chain.
 ///
-/// Named `AuthMethod` (not `AuthProvider`) to avoid colliding with
-/// `rust_mcp_sdk::auth::AuthProvider`, which the MCP HTTP transport uses.
+/// Named `AuthMethod` (not `AuthProvider`) so the chain link cannot be confused
+/// with an MCP transport credential hook.
 #[async_trait]
 pub trait AuthMethod: Send + Sync {
     /// Stable identifier (`"jwt"`, `"api_key"`, `"oauth2"`).

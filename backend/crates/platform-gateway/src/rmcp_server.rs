@@ -83,8 +83,9 @@ impl RmcpServer {
         args: Value,
     ) -> CallToolResult {
         match self.router.dispatch(name, args, tenant).await {
-            // 与现有 handler 一致：成功时把结构化结果放在 text 里（后续补 structuredContent）。
-            Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+            // 与旧 handler 同形：结构化结果同时放进 structuredContent 与 text
+            // （联邦按 structuredContent 取值，见 §18.3）。
+            Ok(value) => CallToolResult::structured(value),
             Err(err) => CallToolResult::error(vec![ContentBlock::text(err.to_string())]),
         }
     }

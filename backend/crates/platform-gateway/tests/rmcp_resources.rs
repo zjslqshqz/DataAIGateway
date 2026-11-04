@@ -1,7 +1,7 @@
 //! rmcp 默认实现的 resources / prompts 线上用例（2025-06-18 与 2026-07-28 双分支）。
 //!
 //! 与旧 `mcp_resources_http.rs` 等价，但打的是 **默认实现**（rmcp），
-//! 用真实 SQLite 数据源 + 真实 catalog；旧的 `serve_http` 用例保留作回滚实现的覆盖。
+//! 用真实 SQLite 数据源 + 真实 catalog，覆盖 rmcp 默认实现的 2025 / 2026 两条分支。
 
 use std::sync::Arc;
 use std::time::Duration;

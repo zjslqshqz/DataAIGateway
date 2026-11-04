@@ -6,10 +6,10 @@
 //! admin API (3000), Prometheus metrics (`stats.addr`) and the MCP Streamable
 //! HTTP endpoint (`mcp.http_addr`, 3001) concurrently with graceful shutdown.
 //!
-//! Failure domains (S, 2026-10-30): the MCP listener runs under `supervise_mcp`
-//! and is **not** part of the top-level `select!`. A transient MCP failure is
-//! restarted in place after a fixed 30s delay; only when it keeps failing is the
-//! process asked to exit so the orchestrator can restart the whole container.
+//! Failure domains: the MCP listener runs under `run_rmcp_always` (role `all`)
+//! or `run_rmcp_gated` (role `data`, follows the data-plane lock) and is **not**
+//! part of the top-level `select!`. A failed bind is retried after a fixed 5s
+//! delay; `role=data` closes the listener as soon as leadership is lost.
 
 mod cli;
 mod config;
@@ -40,9 +40,8 @@ use platform_gateway::rmcp_http::{
 };
 use platform_gateway::rmcp_server::RmcpServer;
 use platform_gateway::{
-    serve_http, server_details, CompositeSdkAuthProvider, DatasourceToolBackend, DbIdentity,
-    DbMaskProvider, FederationBackend, GatewayServerHandler, HttpServeOptions, JwtSdkAuthProvider,
-    McpRouter, StorageApiKeyVerifier, ToolBackend, ToolGovernor,
+    CompositeMcpAuth, DatasourceToolBackend, DbIdentity, DbMaskProvider, FederationBackend,
+    JwtMcpAuth, McpRouter, StorageApiKeyVerifier, ToolBackend, ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog, TransactionConfig};
 use platform_storage::{run_retention_loop, NewUser, Storage};
@@ -52,18 +51,6 @@ use tracing::{error, info, warn};
 
 /// Tenant the login endpoint resolves usernames against (`docs/interfaces.md` §4).
 const DEFAULT_TENANT: &str = "default";
-
-/// rmcp 双栈监听的鉴权适配：与 3001 共用 `CompositeSdkAuthProvider`（JWT + API Key）。
-struct CompositeTenantResolver {
-    provider: Arc<CompositeSdkAuthProvider>,
-}
-
-#[async_trait::async_trait]
-impl TenantResolver for CompositeTenantResolver {
-    async fn resolve(&self, token: &str) -> Option<platform_core::TenantContext> {
-        self.provider.resolve_tenant(token).await
-    }
-}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -439,17 +426,15 @@ async fn main() -> anyhow::Result<()> {
     // (`Authorization: Bearer pk_...`, interfaces §18.2). The composite provider
     // routes by prefix; the key is re-verified against the database on every
     // request so revocation is immediate.
-    let mcp_auth = Arc::new(CompositeSdkAuthProvider::new(
-        JwtSdkAuthProvider::new(auth).with_identity(identity),
+    let mcp_auth = Arc::new(CompositeMcpAuth::new(
+        JwtMcpAuth::new(auth).with_identity(identity),
         Arc::new(StorageApiKeyVerifier::new(storage.api_keys())),
     ));
 
     // --- MCP 默认实现：rmcp（interfaces §6.1，2026-11-05）-----------------
     let rmcp_server =
         RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity)).with_catalog(catalog.clone());
-    let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
-        provider: mcp_auth.clone(),
-    });
+    let resolver: Arc<dyn TenantResolver> = mcp_auth.clone();
     let rmcp_app = build_rmcp_router(rmcp_server, resolver);
     match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
         (false, _) => info!(
@@ -499,85 +484,6 @@ async fn health() -> Json<ApiResponse<serde_json::Value>> {
     Json(ApiResponse::ok(serde_json::json!({ "status": "ok" })))
 }
 
-/// 固定重启间隔（§14.1 #16：等待一律固定 30s，禁止逐次累加/指数退避）。
-const MCP_RESTART_DELAY: Duration = Duration::from_secs(30);
-
-/// 连续失败次数上限：超过即放弃进程内重启，把故障上报给主循环，
-/// 由编排层重启容器（崩溃即重启，好过留在半死状态）。
-const MCP_MAX_CONSECUTIVE_FAILURES: u32 = 5;
-
-/// 一次 MCP 停止之后该做什么。
-#[derive(Debug, PartialEq, Eq)]
-enum RestartDecision {
-    /// 固定延迟后重建监听。
-    Restart,
-    /// 连续失败已达上限，放弃并让进程退出。
-    GiveUp,
-}
-
-/// 纯策略函数，单独可测（见 tests 模块）：把「是否还值得重启」的判断从
-/// 网络/任务代码里剥离，避免以后有人把上限删掉、或把延迟改成累加。
-fn restart_decision(consecutive_failures: u32) -> RestartDecision {
-    if consecutive_failures > MCP_MAX_CONSECUTIVE_FAILURES {
-        RestartDecision::GiveUp
-    } else {
-        RestartDecision::Restart
-    }
-}
-
-/// 监督 MCP 监听：每次停止后按固定间隔重建，直到连续失败超限。
-///
-/// 只有走到「超限」这一条路才会通过 fatal 通道通知主循环；其余情况本任务常驻。
-#[allow(dead_code)] // 旧 SDK 服务端：随 handler/transport 一并删除（下一阶段）
-async fn supervise_mcp(
-    mcp: Arc<platform_gateway::McpRouter>,
-    catalog: McpCatalog,
-    auth: Arc<CompositeSdkAuthProvider>,
-    addr: SocketAddr,
-    fatal: tokio::sync::oneshot::Sender<String>,
-) {
-    let mut consecutive_failures: u32 = 0;
-    loop {
-        serve_mcp_once(mcp.clone(), catalog.clone(), auth.clone(), addr).await;
-        consecutive_failures += 1;
-        match restart_decision(consecutive_failures) {
-            RestartDecision::GiveUp => {
-                let message = format!(
-                    "MCP HTTP server stopped {consecutive_failures} times in a row \
-                     (limit {MCP_MAX_CONSECUTIVE_FAILURES}); exiting so the orchestrator restarts the container"
-                );
-                error!("{message}");
-                let _ = fatal.send(message);
-                return;
-            }
-            RestartDecision::Restart => {
-                warn!(
-                    consecutive_failures,
-                    delay_secs = MCP_RESTART_DELAY.as_secs(),
-                    "MCP HTTP server stopped; restarting after a fixed delay"
-                );
-                tokio::time::sleep(MCP_RESTART_DELAY).await;
-            }
-        }
-    }
-}
-
-/// 起一次 MCP 监听，直到它停止（返回即表示监听已结束）。
-#[allow(dead_code)] // 旧 SDK 服务端：随 handler/transport 一并删除（下一阶段）
-async fn serve_mcp_once(
-    mcp: Arc<platform_gateway::McpRouter>,
-    catalog: McpCatalog,
-    auth: Arc<CompositeSdkAuthProvider>,
-    addr: SocketAddr,
-) {
-    let handler = GatewayServerHandler::new(mcp).with_catalog(catalog);
-    let details = server_details("dataaigateway-mcp", env!("CARGO_PKG_VERSION"));
-    let options = HttpServeOptions::new(addr).with_auth(auth);
-    if let Err(e) = serve_http(handler, details, options).await {
-        warn!(error = %e, "MCP HTTP server stopped with an error");
-    }
-}
-
 /// 常驻 rmcp 监听（`role=all`）：失败后 5s 重试，不让瞬时错误打死进程。
 async fn run_rmcp_always(app: axum::Router, addr: std::net::SocketAddr) {
     loop {
@@ -619,67 +525,6 @@ async fn run_rmcp_gated(app: axum::Router, addr: String, leader: Arc<leader::PgL
             _ = loss.changed() => {
                 loss.borrow_and_update();
                 info!("data-plane leadership lost; closing the rmcp listener");
-            }
-        }
-    }
-}
-
-/// `role=data` 的 MCP 监听：**持锁才监听**，丢锁立刻关闭（interfaces §35.2）。
-///
-/// 轮询 `is_leader()` 会有最长 30s 的双写者窗口，所以这里用 watch 订阅：领导权一变
-/// 就 `select!` 命中，serve future 被丢弃 → 监听 socket 关闭 → 旧 leader 不再接流量。
-#[allow(dead_code)] // 旧 SDK 服务端：随 handler/transport 一并删除（下一阶段）
-async fn run_mcp_gated(
-    mcp: Arc<platform_gateway::McpRouter>,
-    catalog: McpCatalog,
-    auth: Arc<CompositeSdkAuthProvider>,
-    addr: SocketAddr,
-    leader: Arc<leader::PgLeader>,
-    fatal: tokio::sync::oneshot::Sender<String>,
-) {
-    let mut loss = leader.subscribe();
-    let mut consecutive_failures: u32 = 0;
-
-    loop {
-        if !leader.is_leader() {
-            // standby：不监听 3001。等 watch 而不是 sleep——持锁瞬间就 bind，
-            // 故障转移窗口只取决于锁的竞争间隔（DATA_PLANE_TICK），不是 30s。
-            consecutive_failures = 0;
-            if loss.changed().await.is_err() {
-                // 选主任务已消失（进程收尾）：退出本循环。
-                return;
-            }
-            continue;
-        }
-
-        tokio::select! {
-            _ = serve_mcp_once(mcp.clone(), catalog.clone(), auth.clone(), addr) => {
-                consecutive_failures += 1;
-                match restart_decision(consecutive_failures) {
-                    RestartDecision::GiveUp => {
-                        let message = format!(
-                            "MCP HTTP server stopped {consecutive_failures} times in a row \
-                             (limit {MCP_MAX_CONSECUTIVE_FAILURES}); exiting so the orchestrator restarts the container"
-                        );
-                        error!("{message}");
-                        let _ = fatal.send(message);
-                        return;
-                    }
-                    RestartDecision::Restart => {
-                        warn!(
-                            consecutive_failures,
-                            delay_secs = MCP_RESTART_DELAY.as_secs(),
-                            "MCP HTTP server stopped; restarting after a fixed delay"
-                        );
-                        tokio::time::sleep(MCP_RESTART_DELAY).await;
-                    }
-                }
-            }
-            _ = loss.changed() => {
-                // 丢锁：立即关闭监听，宁可短暂不可用，也不要两个 leader 同时对外服务。
-                info!("data-plane leadership lost; closing the MCP listener");
-                loss.borrow_and_update();
-                consecutive_failures = 0;
             }
         }
     }
@@ -782,30 +627,5 @@ async fn ensure_bootstrap_admin(storage: &Storage) {
             "created bootstrap admin user"
         ),
         Err(e) => warn!(error = %e, "could not create bootstrap admin user"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn supervisor_restarts_up_to_the_limit_then_gives_up() {
-        assert_eq!(restart_decision(1), RestartDecision::Restart);
-        assert_eq!(
-            restart_decision(MCP_MAX_CONSECUTIVE_FAILURES),
-            RestartDecision::Restart
-        );
-        assert_eq!(
-            restart_decision(MCP_MAX_CONSECUTIVE_FAILURES + 1),
-            RestartDecision::GiveUp
-        );
-    }
-
-    #[test]
-    fn supervisor_delay_is_fixed_30s() {
-        // §14.1 #16：等待一律固定 30s，禁止逐次累加。这条断言就是防止有人
-        // 改成指数退避或按次数放大。
-        assert_eq!(MCP_RESTART_DELAY, Duration::from_secs(30));
     }
 }

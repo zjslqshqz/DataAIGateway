@@ -1,6 +1,6 @@
 //! End-to-end federation tests (BE-16 / P0-3, interfaces.md section 18.3).
 //!
-//! Boots a mock upstream MCP server (our own serve_http + a stub backend),
+//! Boots a mock upstream MCP server (an rmcp server over the same router),
 //! registers it as an external target, then proves the gateway merges its tools
 //! with a <target>_ prefix and forwards a call to it — plus the isolation,
 //! removal, budget and no-retry rules frozen in section 18.3.
@@ -15,11 +15,12 @@ use serde_json::{json, Value};
 
 use platform_core::{Role, TenantContext};
 use platform_datasource::EnvResolver;
-use platform_gateway::{
-    serve_http, server_details, FederationBackend, GatewayServerHandler, HttpServeOptions,
-    McpRouter, ToolBackend, ToolDescriptor,
-};
+use platform_gateway::rmcp_server::{IdentitySource, RmcpServer};
+use platform_gateway::{FederationBackend, McpRouter, ToolBackend, ToolDescriptor};
 use platform_storage::{ExternalTarget, ExternalTargetRepo, ExternalTransport};
+use rmcp::transport::streamable_http_server::{
+    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+};
 
 /// Upstream mock exposing <ds-a>_echo, counting the tool calls it received so a
 /// retry would be observable (section 18.3: exactly one remote request).
@@ -120,21 +121,34 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// The mock upstream has no authentication: every request resolves to the same
+/// tenant, whichever protocol version the client negotiates.
+struct FixedIdentity;
+
+impl IdentitySource for FixedIdentity {
+    fn tenant(&self, _extensions: &rmcp::model::Extensions) -> Option<TenantContext> {
+        Some(TenantContext::new("upstream", Role::Admin))
+    }
+}
+
 /// Start a mock upstream MCP server; returns its /mcp URL.
 async fn start_upstream_with(backend: Arc<dyn ToolBackend>, target: &str) -> String {
     let port = free_port();
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     let router = Arc::new(McpRouter::with_backend(vec![target.to_string()], backend));
-    let handler =
-        GatewayServerHandler::with_fallback(router, TenantContext::new("upstream", Role::Admin));
-    let details = server_details("upstream", "0.0.0-test");
+    let server = RmcpServer::new(router, Arc::new(FixedIdentity));
+    let service: StreamableHttpService<RmcpServer, LocalSessionManager> =
+        StreamableHttpService::new(
+            move || Ok(server.clone()),
+            LocalSessionManager::default().into(),
+            StreamableHttpServerConfig::default(),
+        );
+    let app = axum::Router::new().nest_service("/mcp", service);
     tokio::spawn(async move {
-        let _ = serve_http(
-            handler,
-            details,
-            HttpServeOptions::new(addr).with_json_response(true),
-        )
-        .await;
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .expect("bind upstream");
+        let _ = axum::serve(listener, app).await;
     });
     // Give the listener a moment to bind.
     tokio::time::sleep(Duration::from_millis(200)).await;

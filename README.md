@@ -435,4 +435,4 @@ cd frontend && pnpm install --frozen-lockfile && pnpm lint && pnpm build
 
 ## 已知限制
 
-`rust-mcp-sdk` 2.0 仅支持草稿协议 `2026-07-28`（握手为 `server/discover`，无 `initialize`），不兼容使用 `2025-06-18` 的旧版 MCP 客户端。详见 `docs/interfaces.md` §6.1。
+服务端使用官方 `rmcp` 3.x，`2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28` 均可连接（自动协商）；`2025-06-18` 会话按建立时的身份钉租户。联邦客户端同样走 `rmcp`，出站优先探测 `2026-07-28`、不可用时回退 `2025-06-18`。详见 `docs/interfaces.md` §6.1 / §18.3。

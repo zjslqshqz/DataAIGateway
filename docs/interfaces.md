@@ -243,7 +243,7 @@
 ## 6. 运行端口
 
 - `3000` 管理 API（`/api/v1/*`，platform-admin 挂载）
-- `3001` MCP Streamable HTTP（rust-mcp-sdk 内置服务器）
+- `3001` MCP Streamable HTTP（rmcp，协议版本见 §6.1）
 - `127.0.0.1:15020` Prometheus `/metrics`，指标前缀 `platform_`
 - `8080` 容器内 nginx（单镜像部署）：SPA + `/api`、`/mcp` 反向代理。**2026-10-27（CI5b-1a）起**镜像以非 root（UID/GID 10001）运行，故由 `80` 改为非特权端口 `8080`；宿主/compose 仍映射 `8080`，k8s Service 仍为 `app:80` → `targetPort: 8080`。进程自身的监听端口（3000 / 3001 / 15020）不变。
 
@@ -266,9 +266,9 @@
   2. `2025-06-18` 为**有状态会话**（`initialize` → `mcp-session-id` → `notifications/initialized`）。身份在 rmcp 中是**逐请求**读取的，网关必须在会话建立时钉住 `TenantContext`，后续凭据不一致即拒绝，禁止跨租户复用会话 id。
   3. 迁移后不再返回 `-32022 Unsupported protocol version`；未知版本由 rmcp 协商失败处理。
 - **依据**：spike 实测（rmcp 3.8.0，2026-11-04）见 `docs/spike-rmcp.md`——三项验证均通过（认证可挂中间件 + `Parts.extensions`、2025-06-18 全链路、测试改动面）。
-- **灰度期双栈（2026-11-04 新增，2026-11-05 演进）**：迁移期曾在 `3001` 之外用 `mcp.rmcp_http_addr`（env `PLATFORM_RMCP_HTTP_ADDR`）并行起 rmcp 监听。
-- **默认实现切换（2026-11-05 冻结）**：`mcp.http_addr`（`3001`）**改由 rmcp 提供**（支持本节全部版本）。
-- **旧实现下线（2026-11-05 收口）**：迁移期短暂存在的回滚监听 `mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR` **已移除**；不存在旧协议端口。需要回滚时退回上一镜像标签（其 3001 仍为旧实现）。服务端装配不再使用 `rust-mcp-sdk`；其 auth 类型暂由 `sdk_auth` 适配层保留，随联邦客户端迁移一并替换（后续阶段）。
+- **灰度期双栈（2026-11-04 新增，2026-11-04 演进）**：迁移期曾在 `3001` 之外用 `mcp.rmcp_http_addr`（env `PLATFORM_RMCP_HTTP_ADDR`）并行起 rmcp 监听。
+- **默认实现切换（2026-11-04 冻结）**：`mcp.http_addr`（`3001`）**改由 rmcp 提供**（支持本节全部版本）。
+- **旧实现下线（2026-11-04 收口）**：迁移期短暂存在的回滚监听 `mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR` **已移除**；不存在旧协议端口。需要回滚时退回上一镜像标签（其 3001 仍为旧实现）。服务端与联邦客户端**均已使用 `rmcp`**：`rust-mcp-sdk` 与 `rust-mcp-axum` 依赖已整体移除，旧 `handler.rs` / `transport/{http,stdio}.rs` / `sdk_auth.rs` 随之删除；MCP 面认证改为 `middleware::mcp_auth::CompositeMcpAuth`（JWT + `pk_`，每请求复核）。
   - 兼容性：`2026` 客户端仍需 `MCP-Protocol-Version` 头与 `_meta` 同时存在 —— 网关入口自动补头（§6.1 第 1 条），现有客户端零改动；不再返回 `-32022`；`2025-06-18` 走有状态会话且钉租户（第 2 条）。
 
 ## 7. 环境变量覆盖（BE-17 `main.rs`，2026-10-14 冻结）
@@ -1170,7 +1170,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 **验收（DoD）**
 
-- 单目标闭环（本地 echo MCP，复用 `platform-gateway/tests/federation.rs` 的 `serve_http` harness）：`POST /api/v1/mcp/external` 后 `tools/list` 出现 `<target>_echo` 且 `tools/call` 成功；`DELETE` 后**在响应返回时**同一查询即消失。
+- 单目标闭环（本地 echo MCP，复用 `platform-gateway/tests/federation.rs` 的 rmcp 上游 harness）：`POST /api/v1/mcp/external` 后 `tools/list` 出现 `<target>_echo` 且 `tools/call` 成功；`DELETE` 后**在响应返回时**同一查询即消失。
 - 双租户真 PG：A 的 target 不出现在 B 的 `tools/list`；B 直呼 `<A_target>_echo` → **404**，且用一个**不可达** URL 断言返回仍是 404（不是 5xx），证明未建连。
 - **反向用例 1（隔离）**：把 `list_tools` 的租户判定改回 `|| ctx.role == Role::Admin`、把 `call` 的 404 改回 `Forbidden` 后，上述用例**必须变红**。
 - **反向用例 2（唯一性）**：去掉 `name` 唯一索引（仅保留应用层预检）后，两个租户**并发**创建同名 target 的用例**必须变红**（期望恰好一条 201/200、一条 409）。

@@ -25,11 +25,11 @@ use async_trait::async_trait;
 use secrecy::ExposeSecret;
 use serde_json::Value;
 
-use rust_mcp_sdk::mcp_client::{client_runtime, ClientHandler, ClientRuntime};
-use rust_mcp_sdk::schema::{
-    CallToolRequestParams, ClientCapabilities, Implementation, RequestMetaObject,
-};
-use rust_mcp_sdk::{ClientDetails, McpClient, RequestOptions, StreamableTransportOptions};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, ProtocolVersion};
+use rmcp::service::RunningService;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::{serve_client_with_lifecycle, ClientLifecycleMode, RoleClient};
 
 use platform_core::{PlatformError, TenantContext};
 use platform_datasource::{parse_credential_ref, CredentialRef, CredentialResolver};
@@ -38,8 +38,11 @@ use platform_storage::{ExternalTarget, ExternalTargetRepo, ExternalTransport};
 use crate::error::GatewayError;
 use crate::router::{qualify_tool_name, resolve_tool_name, ToolBackend, ToolDescriptor};
 
-/// Protocol version stamped on outgoing requests.
-const PROTOCOL_VERSION: &str = "2026-07-28";
+/// Versions offered on connect: probe the stateless 2026 lifecycle first,
+/// then fall back to the newest stateful version the gateway must keep
+/// working with (interfaces §6.1). rmcp picks whichever the target accepts.
+const PREFERRED_PROTOCOL: ProtocolVersion = ProtocolVersion::V_2026_07_28;
+const LEGACY_PROTOCOL: ProtocolVersion = ProtocolVersion::V_2025_06_18;
 
 /// Connect budget (including the TLS handshake), fixed by contract: not read
 /// from configuration (interfaces.md section 18.3).
@@ -146,12 +149,9 @@ fn not_found(tool_name: &str) -> GatewayError {
     GatewayError::Platform(PlatformError::ToolNotFound(tool_name.to_string()))
 }
 
-/// A no-op MCP client handler (the gateway does not serve client-side requests).
-#[derive(Default)]
-struct GatewayClientHandler;
-
-#[async_trait]
-impl ClientHandler for GatewayClientHandler {}
+/// A live rmcp client session to one external target (the gateway does not
+/// serve client-side requests, so the handler is the unit type).
+type Client = Arc<RunningService<RoleClient, ()>>;
 
 /// A cached external target and the tools it exposes (already prefix-qualified).
 #[derive(Clone)]
@@ -181,12 +181,11 @@ type Snapshot = HashMap<String, CachedTarget>;
 #[derive(Clone)]
 pub struct FederationBackend {
     repo: ExternalTargetRepo,
-    client_details: ClientDetails,
     /// Immutable-per-refresh snapshot; replaced wholesale, never mutated.
     snapshot: Arc<RwLock<Arc<Snapshot>>>,
     /// Live client per target (section 18.3: connections are reused; a failed
     /// call drops its client so the next call reconnects).
-    connections: Arc<tokio::sync::Mutex<HashMap<String, Arc<ClientRuntime>>>>,
+    connections: Arc<tokio::sync::Mutex<HashMap<String, Client>>>,
     resolver: Option<Arc<dyn CredentialResolver>>,
     request_timeout: Duration,
     max_result_bytes: usize,
@@ -199,17 +198,6 @@ impl FederationBackend {
     pub fn new(repo: ExternalTargetRepo) -> Self {
         Self {
             repo,
-            client_details: ClientDetails {
-                client_info: Implementation {
-                    name: "dataaigateway-gateway".into(),
-                    version: env!("CARGO_PKG_VERSION").into(),
-                    title: Some("DataAIGateway MCP Gateway".into()),
-                    description: None,
-                    icons: Vec::new(),
-                    website_url: None,
-                },
-                capabilities: ClientCapabilities::default(),
-            },
             snapshot: Arc::new(RwLock::new(Arc::new(Snapshot::default()))),
             connections: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             resolver: None,
@@ -301,34 +289,29 @@ impl FederationBackend {
     }
 
     /// Connect to an external MCP target over Streamable HTTP.
-    async fn connect(
-        &self,
-        url: &str,
-        auth_token: Option<&str>,
-    ) -> Result<Arc<ClientRuntime>, TargetError> {
-        let mut request_options = RequestOptions {
-            request_timeout: self.request_timeout,
-            // section 18.3: a remote tool may be non-idempotent, so one call is
-            // exactly one remote request.
-            max_retries: Some(0),
-            ..RequestOptions::default()
-        };
+    async fn connect(&self, url: &str, auth_token: Option<&str>) -> Result<Client, TargetError> {
+        let mut config = StreamableHttpClientTransportConfig::with_uri(url.to_string());
+        // section 18.3: a remote tool may be non-idempotent, so one call is
+        // exactly one remote request. The transport must not silently replay a
+        // request after a session expires.
+        config.reinit_on_expired_session = false;
         if let Some(token) = auth_token {
-            let mut headers = HashMap::new();
-            headers.insert("Authorization".to_string(), format!("Bearer {token}"));
-            request_options.custom_headers = Some(headers);
+            // rmcp adds the "Bearer " prefix itself.
+            config = config.auth_header(token);
         }
-        let transport_options = StreamableTransportOptions {
-            mcp_url: url.to_string(),
-            request_options,
+        let transport = StreamableHttpClientTransport::from_config(config);
+        // Probe the stateless 2026 lifecycle first and fall back to the
+        // newest stateful version the gateway must serve (interfaces 6.1).
+        let lifecycle = ClientLifecycleMode::Auto {
+            preferred_versions: vec![PREFERRED_PROTOCOL],
+            legacy_version: Some(LEGACY_PROTOCOL),
         };
-        let client = client_runtime::with_transport_options(
-            self.client_details.clone(),
-            transport_options,
-            GatewayClientHandler,
-            None,
-        );
-        match tokio::time::timeout(CONNECT_TIMEOUT, client.clone().start()).await {
+        match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            serve_client_with_lifecycle((), transport, lifecycle),
+        )
+        .await
+        {
             Err(_) => Err(TargetError::Timeout(format!(
                 "connect timed out after {}s",
                 CONNECT_TIMEOUT.as_secs()
@@ -336,7 +319,7 @@ impl FederationBackend {
             Ok(Err(e)) => Err(TargetError::Unreachable(format!(
                 "failed to start MCP client: {e}"
             ))),
-            Ok(Ok(_)) => Ok(client),
+            Ok(Ok(client)) => Ok(Arc::new(client)),
         }
     }
 
@@ -347,7 +330,7 @@ impl FederationBackend {
         name: &str,
         url: &str,
         auth_token: Option<&str>,
-    ) -> Result<Arc<ClientRuntime>, TargetError> {
+    ) -> Result<Client, TargetError> {
         if let Some(client) = self.connections.lock().await.get(name).cloned() {
             return Ok(client);
         }
@@ -396,33 +379,29 @@ impl FederationBackend {
         let token = self.auth_token(&entry).await?;
 
         let client = self.connect(&target.url, token.as_deref()).await?;
-        let listed = match tokio::time::timeout(
-            self.request_timeout,
-            client.request_tool_list(None),
-        )
-        .await
+        let listed = match tokio::time::timeout(self.request_timeout, client.list_tools(None)).await
         {
             Err(_) => {
-                let _ = client.shut_down().await;
                 return Err(TargetError::Timeout(format!(
                     "tools/list timed out after {}s",
                     self.request_timeout.as_secs()
                 )));
             }
             Ok(Err(e)) => {
-                let _ = client.shut_down().await;
                 return Err(TargetError::Unreachable(format!("tools/list failed: {e}")));
             }
             Ok(Ok(listed)) => listed,
         };
-        let _ = client.shut_down().await;
+        // Drop the listing session instead of closing it gracefully: the
+        // snapshot is rebuilt on every refresh, so this connection is not kept.
+        drop(client);
 
         let tools = listed
             .tools
             .into_iter()
             .map(|tool| ToolDescriptor {
                 name: qualify_tool_name(&target.name, &tool.name),
-                description: tool.description.unwrap_or_default(),
+                description: tool.description.map(|d| d.into_owned()).unwrap_or_default(),
                 input_schema: serde_json::to_value(&tool.input_schema)
                     .unwrap_or(Value::Object(Default::default())),
                 // External tools' result shape is unknown here.
@@ -621,19 +600,13 @@ impl ToolBackend for FederationBackend {
             }
         };
 
-        let params = CallToolRequestParams {
-            arguments: args.as_object().cloned(),
-            input_responses: None,
-            meta: RequestMetaObject::new(PROTOCOL_VERSION, ClientCapabilities::default()),
-            name: qualified.tool,
-            request_state: None,
-        };
-        // Exactly one attempt: no retry (section 18.3).
-        let result = match tokio::time::timeout(
-            self.request_timeout,
-            client.request_tool_call(params),
-        )
-        .await
+        let mut params = CallToolRequestParams::new(qualified.tool);
+        params.arguments = args.as_object().cloned();
+        // Exactly one attempt: no retry (section 18.3). `call_tool_once` sends
+        // one request only; an MRTR / task result is surfaced as an error
+        // instead of driving follow-up rounds.
+        let result = match tokio::time::timeout(self.request_timeout, client.call_tool_once(params))
+            .await
         {
             Err(_) => {
                 self.drop_connection(&target_name).await;
@@ -648,7 +621,14 @@ impl ToolBackend for FederationBackend {
                     "external tool call failed: {e}"
                 ))));
             }
-            Ok(Ok(result)) => result,
+            Ok(Ok(CallToolResponse::Complete(result))) => result,
+            Ok(Ok(_)) => {
+                self.drop_connection(&target_name).await;
+                return Err(GatewayError::Platform(PlatformError::Internal(
+                    "external tool call requested additional client input or a task; federation does not support that"
+                        .into(),
+                )));
+            }
         };
 
         let value = match result.structured_content {

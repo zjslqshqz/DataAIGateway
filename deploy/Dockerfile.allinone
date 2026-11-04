@@ -15,7 +15,7 @@ FROM rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c14
 WORKDIR /app
 # 原生构建依赖：
 #   pkg-config + libssl-dev : openssl-sys（hashicorp_vault → reqwest/native-tls）
-#   cmake + perl            : aws-lc-sys（rust-mcp-sdk → jsonwebtoken/aws_lc_rs）
+#   cmake + perl            : aws-lc-sys（rustls / reqwest → aws_lc_rs）
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         build-essential pkg-config libssl-dev cmake perl \
