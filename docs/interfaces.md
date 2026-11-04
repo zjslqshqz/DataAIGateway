@@ -265,6 +265,7 @@
   1. `2026-07-28` 在 rmcp 下要求 **`MCP-Protocol-Version` 头与 `_meta.protocolVersion` 同时存在**，比现状（只要求 `Mcp-Method` + `_meta`）严格 —— 网关入口须按 `_meta` **自动补头**，保证既有客户端零改动；否则现网 2026 客户端会 400。
   2. `2025-06-18` 为**有状态会话**（`initialize` → `mcp-session-id` → `notifications/initialized`）。身份在 rmcp 中是**逐请求**读取的，网关必须在会话建立时钉住 `TenantContext`，后续凭据不一致即拒绝，禁止跨租户复用会话 id。
   3. 迁移后不再返回 `-32022 Unsupported protocol version`；未知版本由 rmcp 协商失败处理。
+  4. **入口 `Host` 白名单（2026-11-04 冻结）**：rmcp 默认只接受 loopback `Host`（`localhost` / `127.0.0.1` / `::1`），其它 `Host` 一律返回 **403**（`Forbidden: Host header is not allowed`，防 DNS rebinding）——**与令牌无关**。经反向代理 / 自定义域名（如 `ai.scduan.com`）部署时，必须用 `PLATFORM_MCP_ALLOWED_HOSTS`（§7）把实际 `Host` 加入白名单；**不支持关闭校验**。`Origin` 白名单默认空（不做 Origin 校验）。
 - **依据**：spike 实测（rmcp 3.8.0，2026-11-04）见 `docs/spike-rmcp.md`——三项验证均通过（认证可挂中间件 + `Parts.extensions`、2025-06-18 全链路、测试改动面）。
 - **灰度期双栈（2026-11-04 新增，2026-11-04 演进）**：迁移期曾在 `3001` 之外用 `mcp.rmcp_http_addr`（env `PLATFORM_RMCP_HTTP_ADDR`）并行起 rmcp 监听。
 - **默认实现切换（2026-11-04 冻结）**：`mcp.http_addr`（`3001`）**改由 rmcp 提供**（支持本节全部版本）。
@@ -282,6 +283,7 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 | `PLATFORM_STATS_ADDR` | `stats.addr` | 容器内设为 `0.0.0.0:15020`，否则只监听容器回环，host 端口映射抓不到 |
 | `PLATFORM_SERVER_ADDR` | `server.addr` | 可选 |
 | `PLATFORM_MCP_HTTP_ADDR` | `mcp.http_addr` | 可选 |
+| `PLATFORM_MCP_ALLOWED_HOSTS` | `mcp.allowed_hosts` | **2026-11-04 新增**：逗号分隔的 `Host` 白名单（缺省 `localhost,127.0.0.1,::1`；可写 `host:port`）。反代 / 自定义域名部署必须加入实际 `Host`，否则 MCP 返回 **403**（与令牌无关）；空值视为未设置。 |
 | `PLATFORM_RUNTIME_ROLE` | `runtime.role` | **2026-10-30 新增（P2b）**：`all` / `control` / `data`（大小写不敏感）；非法值启动即失败，不静默回退 `all`。用于让同一个镜像按 Deployment 切角色，无需为每个角色维护一份 ConfigMap。 |
 
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
