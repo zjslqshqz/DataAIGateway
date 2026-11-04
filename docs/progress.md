@@ -960,6 +960,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：当前 `.cnb.yml` → `cnb.yml OK: 37 stage scripts parsed`，exit **0**；反例（坏 YAML / 坏 shell）均 exit **1**（同一 `debian:trixie-slim` 容器实跑）。
     - **实测（本 PR，#215）**：PR 流水线只跑 `docs-ci`（39s，改文档）与 `cnb-config-ci`（46.8s）；`backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 全部 **skipped**——确认 CNB 使用 PR 自身配置。**未验证**：tag 发布链路（下次打 tag）。
 
+83. **部署：数据库密码改为可配置（2026-11-04）**：修复「按 `.env` 改数据库密码后仍 `password authentication failed for user "postgres"`」。
+    - **根因**：`docker-compose.yml` / `docker-compose.dev.yml` 把 `DATABASE_URL=postgres://postgres:postgres@db…` 与 `POSTGRES_PASSWORD=postgres` **写死**；`env_file: .env` 注入的变量会被同一服务的 `environment` 覆盖，用户改 `.env` 不生效。
+    - **修复**：`DATABASE_URL=${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/platform}`，db 服务 `POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}`——一个变量驱动两侧；外部 PostgreSQL 直接设 `DATABASE_URL` 覆盖。
+    - **文档**：`.env.example` 增加数据库段（已有数据卷需 `ALTER USER` 或删卷、URL 编码、`$` 写成 `$$`）；README 快速开始补充说明。
+    - **验证（本机 compose + v0.0.4 镜像）**：`POSTGRES_PASSWORD=DataAI-db-test` 起栈 → app **healthy / `/api/v1/health` 200**；TCP 用旧密码 `postgres` **失败**（复现用户报错）、新密码 `select 1` 成功；`docker compose config` 三种情况（默认 / 自定义密码 / `DATABASE_URL` 覆盖）输出符合预期；测试栈已 `down -v` 清理。
+    - **未验证**：外部 PostgreSQL 实连（走同一 `DATABASE_URL` 覆盖路径，未单独起外部库）；已有数据卷升级后的改密流程按 PostgreSQL 官方镜像语义（env 仅首次初始化生效）。
+
 ---
 
 ## 8. 配置与环境变量

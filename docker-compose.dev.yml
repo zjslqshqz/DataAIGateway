@@ -28,7 +28,9 @@ services:
       - path: .env
         required: false
     environment:
-      - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
+      # 与 docker-compose.yml 同口径：默认指向内置 db，密码与 db 服务共用；
+      # 外部库用 .env 的 DATABASE_URL 覆盖。
+      - DATABASE_URL=${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/platform}
       - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
       # 数据源凭证加密主密钥（base64 32B）：由 .env 的 MASTER_KEY 注入，缺失/非法即 fail-fast
       - PLATFORM_MASTER_KEY=${MASTER_KEY:?请在 .env 中设置 MASTER_KEY（base64 32 字节，openssl rand -base64 32）}
@@ -83,7 +85,7 @@ services:
           cpus: "2.0"
           memory: 1G
     environment:
-      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
       - POSTGRES_DB=platform
     volumes:
       - pgdata:/var/lib/postgresql/data

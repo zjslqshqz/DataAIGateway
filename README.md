@@ -54,6 +54,8 @@ docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL
 - MCP 鉴权：`Authorization: Bearer <API Key>`（`pk_` 前缀，在「Agent 密钥」页或 `platform-cli api-key issue` 签发；明文仅创建时显示一次），也接受平台 JWT
 - 指标：`http://127.0.0.1:15020/metrics`（仅本机）
 
+> **数据库密码**：默认用内置 `db`（`postgres/postgres`）。要换密码，在 `.env` 设 `POSTGRES_PASSWORD`，应用的 `DATABASE_URL` 会自动跟随；**已有数据卷不会因改环境变量而改角色密码**（需 `docker compose exec db psql -U postgres -c "ALTER USER postgres PASSWORD '<新密码>';"`，或删卷重建）。用外部 PostgreSQL 时在 `.env` 设 `DATABASE_URL` 覆盖。详见 `.env.example`。
+
 镜像启动时会自动执行数据库迁移并创建默认租户。首次部署后创建一个用户即可登录：
 
 ```bash

@@ -31,7 +31,9 @@ services:
       - path: .env
         required: false
     environment:
-      - DATABASE_URL=postgres://postgres:postgres@db:5432/platform
+      # 数据库连接：默认指向内置 db，密码与 db 服务共用 POSTGRES_PASSWORD；
+      # 使用外部 PostgreSQL 时，在 .env 里直接设置 DATABASE_URL 覆盖。
+      - DATABASE_URL=${DATABASE_URL:-postgres://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/platform}
       - PLATFORM_JWT_SECRET=${JWT_SECRET:?请在 .env 中设置 JWT_SECRET}
       # 数据源凭证加密主密钥（base64 32B）：由 .env 的 MASTER_KEY 注入。
       # 缺失/非法时后端 fail-fast 拒绝启动，因此这里也做一次必填校验。
@@ -71,7 +73,7 @@ services:
           cpus: "2.0"
           memory: 1G
     environment:
-      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-postgres}
       - POSTGRES_DB=platform
     volumes:
       - pgdata:/var/lib/postgresql/data
