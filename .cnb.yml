@@ -17,7 +17,6 @@ main:
         - config/**
         # E1a（§28）：只改 fixture 的 PR 也必须重跑回放。
         - fixtures/**
-        - .cnb.yml
       # testcontainers 需要 Docker-in-Docker
       services:
         - docker
@@ -327,7 +326,6 @@ main:
       # 资源优化（2026-10-27）：纯文档 PR 不跑前端。
       ifModify:
         - frontend/**
-        - .cnb.yml
       docker:
         image: node:20-alpine
         volumes:
@@ -400,6 +398,54 @@ main:
             done
             echo "docs sanity OK"
 
+    # 只改 `.cnb.yml` 的 PR：不跑后端 / 前端 / 镜像 / e2e 重作业，只做配置静态门禁。
+    # 覆盖 YAML 结构与全部 stage 的 shell 语法（`bash -n`），避免语法错误带到 tag 发布。
+    - name: cnb-config-ci
+      skipIfModify: true
+      ifModify:
+        - .cnb.yml
+      docker:
+        image: debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+      stages:
+        - name: config-sanity
+          timeout: 5m
+          script: |
+            set -eu
+            apt-get update
+            apt-get install -y --no-install-recommends python3-yaml
+            python3 - <<'PY'
+            import subprocess
+            import sys
+            import yaml
+
+            with open(".cnb.yml", encoding="utf-8") as fh:
+                docs = [d for d in yaml.safe_load_all(fh) if isinstance(d, dict)]
+            root = next((d for d in docs if "main" in d), None)
+            if root is None:
+                sys.exit("cnb.yml: missing `main` section")
+            if not isinstance(root["main"].get("pull_request"), list):
+                sys.exit("cnb.yml: main.pull_request must be a list")
+            if not isinstance(root.get("$", {}).get("tag_push"), list):
+                sys.exit("cnb.yml: `$.tag_push` must be a list")
+
+            count = 0
+            def walk(node):
+                global count
+                if isinstance(node, list):
+                    for item in node:
+                        walk(item)
+                elif isinstance(node, dict):
+                    script = node.get("script")
+                    if isinstance(script, str):
+                        count += 1
+                        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+                    for value in node.values():
+                        walk(value)
+
+            walk(root)
+            print(f"cnb.yml OK: {count} stage scripts parsed")
+            PY
+
     # ── CI3：供应链门禁（2026-10-27 起**阻断合并**；此前为「仅报告」）。
     #    策略：
     #    · `cargo audit`：新 advisory 直接判红；无法在本仓修复的存量项逐条登记在
@@ -429,7 +475,6 @@ main:
         - frontend/pnpm-lock.yaml
         - deploy/**
         - .trivyignore.yaml
-        - .cnb.yml
       docker:
         image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
         volumes:
@@ -673,8 +718,6 @@ main:
         - deploy/nginx.allinone.conf
         - config/**
         - .dockerignore
-        # 本 stage 自身的改动也应有门禁：否则改坏镜像构建要等到发版 tag 才暴露
-        - .cnb.yml
       services:
         - docker
       docker:
@@ -723,7 +766,6 @@ main:
         - backend/**
         - frontend/**
         - config/**
-        - .cnb.yml
       services:
         - docker
       docker:

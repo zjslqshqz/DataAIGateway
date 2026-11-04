@@ -953,6 +953,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm --dir frontend verify` 全绿；本地真栈 e2e **41 passed / 8 skipped / 0 failed**（含更新后的 `12-debug` 弹窗断言）。
     - **未验证**：Safari / Firefox（chromium 实测）；超长表在 1080p 以下小屏的观感。
 
+82. **CI：仅改 `.cnb.yml` 时跳过重作业（2026-11-04）**：
+    - **触发面**：从 `backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `image-build-ci` 的 `ifModify` 移除 `.cnb.yml`；`.cnb.yml` 与代码同时改动时，对应重作业仍照常运行。
+    - **新增轻量门禁** `cnb-config-ci`（仅 `.cnb.yml` 触发，debian trixie + `python3-yaml`，约 30s）：校验 `main.pull_request` / `$.tag_push` 结构，并对**全部 stage 的 `script`** 执行 `bash -n`。
+    - **效果**：配置-only PR 从「backend 6–10m + e2e 3m + 镜像 30s + security」降为单个 ~30s 作业（同时改文档时再加 docs-ci）；代价是配置改动不再跑镜像构建，由语法门禁 + 下次 tag 发布兜底。
+    - **验证**：当前 `.cnb.yml` → `cnb.yml OK: 37 stage scripts parsed`，exit **0**；反例（坏 YAML / 坏 shell）均 exit **1**（同一 `debian:trixie-slim` 容器实跑）。
+    - **实测（本 PR，#215）**：PR 流水线只跑 `docs-ci`（39s，改文档）与 `cnb-config-ci`（46.8s）；`backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 全部 **skipped**——确认 CNB 使用 PR 自身配置。**未验证**：tag 发布链路（下次打 tag）。
+
 ---
 
 ## 8. 配置与环境变量

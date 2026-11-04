@@ -135,7 +135,8 @@
 - **纯文档 PR**（仅 `docs/**`、`README.md`、`**/*.md`，且不改 `.cnb.yml` / 代码 / `deploy/**` / `config/**`）：
   - `backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 由 `ifModify` 跳过；
   - `docs-ci` 运行轻量检查（合并冲突标记 + 关键文档存在）。
-- **混合 PR**：只要触及 `backend/**`、`frontend/**`、`config/**`、`deploy/**`、`docker-compose*.yml`、`.cnb.yml` 任一，对应重作业恢复运行；不允许以「主要是文档」为由跳过。
+- **纯配置 PR**（仅 `.cnb.yml`，2026-11-04 新增）：重作业的 `ifModify` 已移除 `.cnb.yml`，只跑轻量 `cnb-config-ci`（约 30s）：校验 `main.pull_request` / `$.tag_push` 结构，并对**全部 stage 的 script** 执行 `bash -n`。
+- **混合 PR**：只要触及 `backend/**`、`frontend/**`、`config/**`、`deploy/**`、`docker-compose*.yml` 任一，对应重作业恢复运行；`.cnb.yml` 与上述任一同时改动时同样恢复。不允许以「主要是文档 / 配置」为由跳过。
 - **代价**：`docs/interfaces.md` 的契约变更不会触发代码测试，必须由 reviewer 检查消费者；若分支保护要求固定 check，保留 `docs-ci` 作为 required check。
 - **本地最低自查**：`git diff --check`、冲突标记、关键文档存在、相对链接指向仓库内文件。
 - **观察口径**：纯文档 PR 从「backend 4m + e2e 3m + frontend 1m」降为只跑 docs-ci（约秒级），节省的额度用于并行开发。
