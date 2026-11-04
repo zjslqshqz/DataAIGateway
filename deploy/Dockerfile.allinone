@@ -99,7 +99,9 @@ RUN groupadd --system --gid 10001 platform \
 # 发行版 nginx.conf 自带 `pid /run/nginx.pid;`（/run 仅 root 可写）。
 # 这里删掉它，改由 entrypoint 的 `-g 'pid /tmp/nginx.pid'` 指定：
 # 两处同时存在会触发 "[emerg] duplicate pid directive" 直接起不来。
-RUN sed -i '/^[[:space:]]*pid[[:space:]]/d' /etc/nginx/nginx.conf
+# 同时删掉 `user www-data;`：镜像以 UID 10001 运行，master 无权限切换用户，
+# nginx 会打 `[warn] the "user" directive makes sense only if ... super-user` 并忽略。
+RUN sed -i -e '/^[[:space:]]*pid[[:space:]]/d' -e '/^[[:space:]]*user[[:space:]]/d' /etc/nginx/nginx.conf
 
 ENV RUST_LOG=info
 # 8080: SPA + /api、/mcp 反向代理（非 root，非特权端口）

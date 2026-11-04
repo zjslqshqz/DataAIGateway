@@ -967,6 +967,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证（本机 compose + v0.0.4 镜像）**：`POSTGRES_PASSWORD=DataAI-db-test` 起栈 → app **healthy / `/api/v1/health` 200**；TCP 用旧密码 `postgres` **失败**（复现用户报错）、新密码 `select 1` 成功；`docker compose config` 三种情况（默认 / 自定义密码 / `DATABASE_URL` 覆盖）输出符合预期；测试栈已 `down -v` 清理。
     - **未验证**：外部 PostgreSQL 实连（走同一 `DATABASE_URL` 覆盖路径，未单独起外部库）；已有数据卷升级后的改密流程按 PostgreSQL 官方镜像语义（env 仅首次初始化生效）。
 
+84. **nginx 非 root 启动告警清理（2026-11-04）**：部署日志出现 `the "user" directive makes sense only if the master process runs with super-user privileges, ignored in /etc/nginx/nginx.conf:1`。
+    - **原因**：Debian 的 `nginx.conf` 首行是 `user www-data;`；镜像以 UID 10001 运行，master 无权限切换 worker 用户，nginx 打 warn 后忽略，**不影响功能**。
+    - **修复**：`deploy/Dockerfile.allinone` 构建时同时删除 `pid` 与 `user` 指令（`pid` 原本就删，`user` 为本次新增），worker 仍以 10001 运行。
+    - **验证**：用 `v0.0.4` 镜像以 `-u 10001:10001` 执行 `nginx -t`：修前出现该 warn；删除 `user` 行后 warn 消失、配置语法 `syntax is ok`（`nginx -t` 单独跑缺 `/tmp/nginx` 目录会报 mkdir，entrypoint 启动时会创建，与本次无关）。
+    - **生效条件**：需下一次镜像发布；旧镜像继续打印该 warn，无功能影响。
+
 ---
 
 ## 8. 配置与环境变量
