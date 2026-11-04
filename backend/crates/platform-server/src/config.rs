@@ -31,11 +31,11 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     apply("PLATFORM_STATS_ADDR", &mut cfg.stats.addr);
     apply("PLATFORM_MCP_HTTP_ADDR", &mut cfg.mcp.http_addr);
 
-    // §6.1/§7（2026-11-04）：rmcp 灰度双栈监听；未设 = 关闭，3001 行为不变。
-    if let Ok(value) = std::env::var("PLATFORM_RMCP_HTTP_ADDR") {
+    // §6.1/§7（2026-11-05）：旧 SDK 回滚监听；未设 = 关闭（3001 由 rmcp 提供）。
+    if let Ok(value) = std::env::var("PLATFORM_LEGACY_MCP_HTTP_ADDR") {
         let value = value.trim();
         if !value.is_empty() {
-            cfg.mcp.rmcp_http_addr = Some(value.to_string());
+            cfg.mcp.legacy_http_addr = Some(value.to_string());
         }
     }
 
@@ -120,15 +120,15 @@ mod tests {
         );
         std::env::remove_var("PLATFORM_RUNTIME_ROLE");
 
-        // §6.1/§7：rmcp 灰度双栈监听——未设 = 关闭；设置后落到配置。
-        std::env::remove_var("PLATFORM_RMCP_HTTP_ADDR");
-        assert!(load(&path).unwrap().mcp.rmcp_http_addr.is_none());
-        std::env::set_var("PLATFORM_RMCP_HTTP_ADDR", "127.0.0.1:3002");
+        // §6.1/§7：旧 SDK 回滚监听——未设 = 关闭；设置后落到配置。
+        std::env::remove_var("PLATFORM_LEGACY_MCP_HTTP_ADDR");
+        assert!(load(&path).unwrap().mcp.legacy_http_addr.is_none());
+        std::env::set_var("PLATFORM_LEGACY_MCP_HTTP_ADDR", "127.0.0.1:3002");
         assert_eq!(
-            load(&path).unwrap().mcp.rmcp_http_addr.as_deref(),
+            load(&path).unwrap().mcp.legacy_http_addr.as_deref(),
             Some("127.0.0.1:3002")
         );
-        std::env::remove_var("PLATFORM_RMCP_HTTP_ADDR");
+        std::env::remove_var("PLATFORM_LEGACY_MCP_HTTP_ADDR");
 
         std::env::remove_var(JWT_VAR);
     }

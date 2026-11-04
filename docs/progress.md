@@ -904,6 +904,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`fmt`/`clippy -D warnings` 全绿；`cargo test --workspace` **532 passed**（新增 catalog 映射用例）；`rmcp_http` 4 passed。
     - **剩余**：3 个旧传输测试参数化 → 默认切 rmcp → 下线旧 SDK 服务端；联邦客户端迁移单独一期。
 
+75. **rmcp 默认切换（2026-11-05）**：`3001` 改由 rmcp 提供，旧 SDK 降为**可选回滚**。
+    - **配置**：移除 `mcp.rmcp_http_addr` / `PLATFORM_RMCP_HTTP_ADDR`（未发布）；新增 `mcp.legacy_http_addr` / `PLATFORM_LEGACY_MCP_HTTP_ADDR`（默认关闭）。
+    - **装配**：`mcp.http_addr` 走 rmcp——`role=all` 常驻（失败 5s 重试），`role=data` 跟数据面锁；旧 SDK 仅在回滚 env 设置时启动，沿用原有监督与门禁。
+    - **冒烟**（Docker + 真 PG16）：3001 的 2026 `tools/list`（不带版本头）→ 正常；3001 的 2025 `initialize` → `2025-06-18` + session，`initialized` 202，`tools/list` / `prompts/list` 正常；3002（旧 SDK）2025 → **400**、2026 正常。
+    - **验证**：`fmt`/`check`/`clippy -D warnings` 全绿；`cargo test --workspace` **532 passed**。
+    - **剩余**：3 个旧传输测试参数化（现在测的是回滚实现）→ 删除旧 SDK 服务端；联邦客户端迁移单独一期。
+
 ---
 
 ## 8. 配置与环境变量

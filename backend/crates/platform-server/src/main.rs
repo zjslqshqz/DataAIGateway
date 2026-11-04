@@ -444,77 +444,69 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(StorageApiKeyVerifier::new(storage.api_keys())),
     ));
 
-    // --- rmcp 灰度双栈（interfaces §6.1/§7，2026-11-04）-------------------
-    // all：直接起；data：跟数据面锁走（standby 不监听，与 3001 门禁一致）；control：跳过。
-    if let Some(addr) = cfg
-        .mcp
-        .rmcp_http_addr
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-    {
-        let rmcp_server =
-            RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity)).with_catalog(catalog.clone());
-        let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
-            provider: mcp_auth.clone(),
-        });
-        let app = build_rmcp_router(rmcp_server, resolver);
-        match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
-            (false, _) => warn!(
-                role = cfg.runtime.role.as_str(),
-                %addr,
-                "rmcp listener skipped: role does not serve MCP"
-            ),
-            (true, Some(plane)) => {
-                info!(%addr, "rmcp MCP listener follows data-plane leadership");
-                tokio::spawn(run_rmcp_gated(app, addr, plane));
-            }
-            (true, None) => {
-                let listener = tokio::net::TcpListener::bind(&addr)
-                    .await
-                    .with_context(|| format!("failed to bind rmcp MCP listener on {addr}"))?;
-                info!(%addr, "rmcp MCP listener ready (dual-stack, experimental)");
-                tokio::spawn(async move {
-                    if let Err(e) = axum::serve(listener, app).await {
-                        error!(error = %e, "rmcp MCP listener stopped");
-                    }
-                });
-            }
-        }
-    }
-    // --- MCP 监督（S 方案，2026-10-30）-----------------------------------
-    // 历史缺陷：MCP 任务直接进 select!，它一停（传输层出错、accept 循环退出）
-    // 整个进程就退出——日志只有一行 warn，随后是 "stopped cleanly"、退出码 0，
-    // 最难排查的那一类故障。现在改成受监督的子任务：异常退出 → 固定 30s 后重建；
-    // 连续失败超过上限才把故障上报给主循环（届时才退出，交给编排层重启整容器）。
-    // 这样 MCP 的瞬时故障不再波及管理 API 与指标。
-    let (mcp_fatal_tx, mut mcp_fatal_rx) = tokio::sync::oneshot::channel::<String>();
+    // --- MCP 默认实现：rmcp（interfaces §6.1，2026-11-05）-----------------
+    let rmcp_server =
+        RmcpServer::new(mcp.clone(), Arc::new(PartsIdentity)).with_catalog(catalog.clone());
+    let resolver: Arc<dyn TenantResolver> = Arc::new(CompositeTenantResolver {
+        provider: mcp_auth.clone(),
+    });
+    let rmcp_app = build_rmcp_router(rmcp_server, resolver);
     match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
         (false, _) => info!(
             role = cfg.runtime.role.as_str(),
             "MCP listener disabled for this role"
         ),
-        // data 角色：只有持有数据面锁才 bind 3001，丢锁立即关闭（避免双写者）。
+        // data：持锁才监听，丢锁立即关闭（与旧实现同一门禁）。
         (true, Some(plane)) => {
-            tokio::spawn(run_mcp_gated(
-                mcp.clone(),
-                catalog.clone(),
-                mcp_auth.clone(),
-                mcp_addr,
-                plane,
-                mcp_fatal_tx,
-            ));
+            info!(%mcp_addr, "rmcp MCP listener follows data-plane leadership");
+            tokio::spawn(run_rmcp_gated(rmcp_app, mcp_addr.to_string(), plane));
         }
-        // all：单进程语义，与旧版一致（不拿数据面锁）。
+        // all：单进程语义，直接监听。
         (true, None) => {
-            tokio::spawn(supervise_mcp(
-                mcp.clone(),
-                catalog.clone(),
-                mcp_auth.clone(),
-                mcp_addr,
-                mcp_fatal_tx,
-            ));
+            tokio::spawn(run_rmcp_always(rmcp_app, mcp_addr));
+        }
+    }
+
+    // --- 可选回滚：旧 SDK 监听（interfaces §6.1/§7，2026-11-05）----------
+    // 仅在 PLATFORM_LEGACY_MCP_HTTP_ADDR 设置时启用；能力仅 2026-07-28。
+    let legacy_addr = cfg
+        .mcp
+        .legacy_http_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut legacy_supervised = false;
+    let (mcp_fatal_tx, mut mcp_fatal_rx) = tokio::sync::oneshot::channel::<String>();
+    if let Some(addr) = legacy_addr {
+        let addr = parse_addr(&addr, "mcp.legacy_http_addr")?;
+        warn!(%addr, "legacy SDK MCP listener enabled (rollback; 2026-07-28 only)");
+        match (cfg.runtime.role.serves_mcp(), data_leader.clone()) {
+            (false, _) => warn!(
+                role = cfg.runtime.role.as_str(),
+                "legacy MCP listener skipped: role does not serve MCP"
+            ),
+            (true, Some(plane)) => {
+                tokio::spawn(run_mcp_gated(
+                    mcp.clone(),
+                    catalog.clone(),
+                    mcp_auth.clone(),
+                    addr,
+                    plane,
+                    mcp_fatal_tx,
+                ));
+                legacy_supervised = true;
+            }
+            (true, None) => {
+                tokio::spawn(supervise_mcp(
+                    mcp.clone(),
+                    catalog.clone(),
+                    mcp_auth.clone(),
+                    addr,
+                    mcp_fatal_tx,
+                ));
+                legacy_supervised = true;
+            }
         }
     }
 
@@ -541,7 +533,7 @@ async fn main() -> anyhow::Result<()> {
     tokio::select! {
         res = api => res.context("admin API server error")?,
         res = stats => res.context("metrics server error")?,
-        msg = &mut mcp_fatal_rx => {
+        msg = &mut mcp_fatal_rx, if legacy_supervised => {
             let msg = msg.unwrap_or_else(|_| "MCP supervisor exited unexpectedly".to_string());
             anyhow::bail!("{msg}");
         }
@@ -630,6 +622,22 @@ async fn serve_mcp_once(
     let options = HttpServeOptions::new(addr).with_auth(auth);
     if let Err(e) = serve_http(handler, details, options).await {
         warn!(error = %e, "MCP HTTP server stopped with an error");
+    }
+}
+
+/// 常驻 rmcp 监听（`role=all`）：失败后 5s 重试，不让瞬时错误打死进程。
+async fn run_rmcp_always(app: axum::Router, addr: std::net::SocketAddr) {
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Ok(listener) => {
+                info!(%addr, "rmcp MCP listener ready");
+                if let Err(e) = axum::serve(listener, app.clone()).await {
+                    error!(error = %e, "rmcp MCP listener stopped; restarting");
+                }
+            }
+            Err(e) => error!(error = %e, %addr, "failed to bind rmcp MCP listener; retrying"),
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
 
