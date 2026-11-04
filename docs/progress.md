@@ -868,6 +868,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`clippy -p platform-gateway -D warnings` 通过；`platform-gateway --lib` **105 passed**（含新增 2 条）。
     - **下一步**：补头中间件（`MCP-Protocol-Version`）→ 会话钉租户 → 3001 双栈切换 → 3 个传输测试参数化（2025/2026）。
 
+69. **rmcp 第 1 期（续）：补头中间件 + 双版本集成用例（2026-11-04）**：在 #196 的适配层上补齐 HTTP 装配，仍**未接入 3001/3002**。
+    - **新增** `platform-gateway/src/rmcp_http.rs`：
+      - 认证中间件：`Bearer` → `TenantContext`，写入 request extensions（最外层，未授权不读 body）；
+      - 补头中间件：缺 `MCP-Protocol-Version` 时按 `_meta.protocolVersion` 自动补（body 上限 2 MiB）；这是 2026 客户端零回归的关键（rmcp 要求头与 `_meta` 同时存在）。
+    - **集成测试** `platform-gateway/tests/rmcp_http.rs`（真 axum 服务 + 临时端口）：① 无 token → 401；② 2026 只带 `_meta`+`Mcp-Method` → 补头后 200 并列出工具；③ 2025-06-18 `initialize`→`initialized`(202)→`tools/list`→`tools/call`，且**同会话换 token 返回新租户**（证明身份逐请求）。
+    - **未做**：`platform-server` 的双栈监听；该步要新增监听地址配置（`interfaces.md §7` 冻结段），需先改契约。
+
 ---
 
 ## 8. 配置与环境变量

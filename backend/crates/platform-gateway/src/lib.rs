@@ -23,6 +23,7 @@ pub mod handler;
 pub mod identity;
 pub mod masking;
 pub mod middleware;
+pub mod rmcp_http;
 pub mod rmcp_server;
 pub mod router;
 pub mod transport;

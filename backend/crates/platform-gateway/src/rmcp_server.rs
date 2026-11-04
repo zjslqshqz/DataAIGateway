@@ -28,6 +28,7 @@ pub trait IdentitySource: Send + Sync {
 }
 
 /// `McpRouter` 的 rmcp `ServerHandler` 适配器。
+#[derive(Clone)]
 pub struct RmcpServer {
     router: Arc<McpRouter>,
     identity: Arc<dyn IdentitySource>,
