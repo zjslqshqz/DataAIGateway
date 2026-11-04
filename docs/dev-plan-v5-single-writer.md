@@ -81,6 +81,7 @@
 - readiness 判据从「依赖健康」升级为「依赖健康 **且** 我是 leader」（`/api/v1/system/check` 增加 `leader` 项，§31 语义扩展，非破坏）；
 - standby 只连 DB、预热快照与注册表，不监听 3001；
 - 故障转移窗口 ≈ 锁释放（连接断开即释放）+ 探针周期，建议数据面 `periodSeconds: 5`。
+- **假死检测（2026-11-04 补，部署层）**：data 的 liveness 改为 leader 感知的 exec 探针（standby 视为健康，leader 须 3001 应答）——进程假死会被重启，锁随之释放。不改变锁语义；节点级失联仍不在覆盖内（`progress.md` §7 #65）。
 
 ### 4.4 保留「内存态」的理由
 

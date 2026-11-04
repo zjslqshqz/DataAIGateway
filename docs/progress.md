@@ -839,6 +839,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **恢复条件**：拿到可用集群后按 runbook 执行，结果回填 `SMOKE-TEST.md` 的结果记录表，并把本节改为「已执行」。在此之前任何文档**不得**宣称集群侧已验证。
     - **不阻塞**：M11/M12/v5 收口不受影响；生产缺省单副本（见 #63），集群侧风险由「单副本 + `Recreate`」形态兜底。
 
+65. **数据面假死自动切换（2026-11-04）**：只改部署探针，不改产品代码；目标是「MCP 不响应」也能释放咨询锁、让 standby 接管。
+    - **实测差距（改动前）**：`docker kill` leader → standby **4s** 接管；`SIGSTOP`（进程活着但冻结）→ **45s 后仍是 standby**，旧 leader 的 3001 能建连但永不响应（黑洞）。根因是咨询锁绑定 DB 会话，进程不退出 → 会话不断 → 锁不释放。
+    - **改动**（`deploy/helm/dataaigateway`，chart 0.1.0 → 0.1.1）：data Deployment 的 liveness 由 `httpGet 3000/health` 改为 **leader 感知的 exec 探针**——先取 `/api/v1/system/check`：`503`（standby）直接判健康，`200`（leader）再要求 `3001/mcp` 在 3s 内给出任何 HTTP 应答（401/400 均可）；超时/拒连即失败。`periodSeconds 5` / `failureThreshold 3` / `terminationGracePeriodSeconds 30 → 10`。
+    - **验证**：① 探针四分支逻辑用例——standby(503) PASS、leader+mcp(401) PASS、mcp 拒连 FAIL、mcp 接受但不响应 FAIL；② Docker 端到端（两副本 + 每 5s 执行同一探针的看门狗）：SIGSTOP leader → **t+24s 连续 3 次失败 → 重启 → t+29s standby 接管 3001**；③ `helm lint` 通过，`helm template`（默认 + `dataPlane.enabled=true`）经 kubeconform `-strict`（k8s 1.31）**17 resources Valid / 0 Invalid**。
+    - **边界**：只覆盖「进程还在但不应答」；节点失联 / PG 侧会话被长期保留（TCP keepalive 默认数小时）仍可能锁死，需要租约 + `pg_terminate_backend`（未排期）。单副本形态（`dataPlane.enabled=false`）行为不变；真集群未执行（#64）。
+
 ---
 
 ## 8. 配置与环境变量

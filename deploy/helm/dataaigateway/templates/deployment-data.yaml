@@ -39,7 +39,8 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      terminationGracePeriodSeconds: 30
+      # 假死检测到重启要快：10s 足够关闭 SSE 连接，且把切换上界压到 ~30s。
+      terminationGracePeriodSeconds: 10
       containers:
         - name: app
           image: {{ include "dataaigateway.image" . }}
@@ -100,13 +101,23 @@ spec:
             timeoutSeconds: 3
             failureThreshold: 2
           livenessProbe:
-            # 只探 3000：standby 本来就不监听 3001，探它会误杀。
-            httpGet:
-              path: /api/v1/health
-              port: 3000
+            # 2026-11-04：只探 3000 会把「MCP 假死（3000 活、3001 不应答）」判为健康，
+            # 于是咨询锁永不释放、standby 永不接管（实测 SIGSTOP 后 45s 仍 standby）。
+            # 按角色分支：standby(503) 判健康；leader(200) 还要求 3001 在 3s 内应答。
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -u
+                  code=$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:3000/api/v1/system/check || true)
+                  [ "$code" = "503" ] && exit 0
+                  [ "$code" = "200" ] || exit 1
+                  mcp=$(curl -s -o /dev/null -m 3 -w '%{http_code}' http://127.0.0.1:3001/mcp || true)
+                  [ "$mcp" != "000" ] || exit 1
             initialDelaySeconds: 30
-            periodSeconds: 20
-            timeoutSeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 8
             failureThreshold: 3
           resources:
             {{- toYaml .Values.dataPlane.resources | nindent 12 }}

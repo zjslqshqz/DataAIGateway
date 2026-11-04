@@ -307,6 +307,8 @@ helm upgrade --install dataaigateway deploy/helm/dataaigateway \
 3. **限流与配额是进程内计数**：N 个副本时全局实际上限 ≈ **N × `rate_limit.global_qps`**，且扩缩容会重置令牌桶。需要严格全局 QPS 时只能保持单副本，或按「目标值 / N」下调该配置；共享令牌桶（PG / Redis）属 v5 非目标、**尚未排期**。会话事务（`mcp.session_transactions_enabled`）同理是进程内存态，多副本必须保持关闭。
 
 > 数据面（`role=data`）恒为 **1 active + 1 standby**（PG 咨询锁 `dataaigateway:dataplane`），不随本 Deployment 的 HPA 扩缩。完整口径见 `docs/progress.md` §7 #63。
+>
+> 数据面 liveness 是**leader 感知**的：standby（`/system/check` 503）直接判健康，leader 还要求 3001 在 3s 内应答。因此「MCP 假死但进程还在」会在约 30s 内被重启、锁释放、standby 接管（实测 SIGSTOP → 24s 判死、29s 接管，见 §7 #65）。
 
 `autoscaling.enabled=false`（默认）时 chart 与手写清单行为一致：`replicas: 1` + `strategy: Recreate`。
 
