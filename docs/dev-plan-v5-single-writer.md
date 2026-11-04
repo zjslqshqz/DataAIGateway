@@ -3,6 +3,9 @@
 > 制定日期：2026-10-30 · 基线：`main@fd0923d`（含 S 方案 #158）
 > 定位：**推翻「按端口拆进程」的旧稿**，改为从**状态所有权**入手：先把「进程内可变状态」变得可替换，再谈部署形态。
 > 证据标注：**已验证** = 本批读码核对过（附 `路径:行号`）；**待复核** = 实施前须再核。
+>
+> **实施状态（2026-11-04 核对）**：P0 / P1 / P2 均已交付并合入 `main`（#160–#164、#185、#187）；**P3 多活未做**（本文即列为非目标，另立 v6）；DoD 第 3 条真集群 `kill -9` **暂缓**（开发环境无可用集群，见 `docs/progress.md` §7 #64）。
+> 正文已按实施期的两次修订同步：**§4.1 通知通道未实现**（纯 30s 对账）、**§4.2 作用域按 `interfaces.md §34.2` 拆分**。对外契约以 `interfaces.md §34 / §35` 为准。
 
 ---
 
@@ -27,8 +30,8 @@
 
 **目标**
 
-1. 任何可变状态的**写者唯一**，读侧通过「版本号 + 失效通知」在 **≤30s**（典型 <1s）内收敛。
-2. 后台任务**全局单实例**执行，扩副本不重复。
+1. 任何可变状态的**写者唯一**，读侧通过「版本号 + 30s 固定对账」在 **≤30s** 内收敛（原计划的 `LISTEN/NOTIFY` 加速**未实现**，见 §4.1 注）。
+2. 后台任务的**全局副作用**全局单实例执行；进程本地循环按 `interfaces.md §34.2` 每副本执行。
 3. 数据面（MCP + SQL 执行）可**主备切换**，重启/升级不再必然全断。
 4. 对外 REST / MCP 契约**零变更**。
 5. 每一步都能单独回滚，且不要求一次性改完部署。
@@ -50,25 +53,27 @@
 ## 4. 架构设计（形态 A）
 
 ~~~
-控制面 control    N 副本（无状态）      3000  纯 CRUD + 校验；写 DB 后 bump 版本 + NOTIFY
+控制面 control    N 副本（无状态）      3000  纯 CRUD + 校验；写 DB 后 bump 版本
 数据面 data       1 active + 1 standby  3001  MCP + SQL 执行 + 会话事务
-后台 worker       与 data 共用 leader    —     reconcile / retention / reaper / 联邦刷新
+后台循环           跟随各副本             —    审计清理=选主单写者；reconcile / reaper / 联邦刷新=每副本
 ~~~
 
 ### 4.1 状态版本化（P0，最优先）
 
-- 新表 `platform_state_version(key text primary key, version bigint not null, updated_at timestamptz)`，迁移 `009_state_version.sql`；
-- 写者：与业务写入**同事务** `UPDATE ... SET version = version + 1`，提交后 `SELECT pg_notify('platform_config', key)`；
-- 读者：`VersionedSnapshot<T>` —— 常驻 `PgListener` 订阅 `platform_config`（变更即重载）+ **每 30s 对账一次**（通知丢了也不会永久陈旧）；
-- 覆盖对象：`tool_policies`、`role_grants`、`settings`、`external_targets`、`column_masks`。
+- 新表 `platform_state_version(key text primary key, version bigint not null, updated_at timestamptz)`，迁移 **`016_state_version.sql`**（初稿写 `009`，实施时编号顺延；009 是外部目标唯一名）；
+- 写者：与业务写入**同事务** `UPDATE ... SET version = version + 1`；
+- 读者：`platform-server/src/state_sync.rs` **每 30s 读一次全表**，仅当版本**严格变大**时 `load_table` + `replace`；写请求所在副本仍即时刷新；
+- 覆盖对象（**实施收窄，以 `interfaces.md §34.1` 为准**）：`tool_policies`、`role_grants` 两行；
+- **未实现**：`pg_notify` / `PgListener`（`grep -rnE 'pg_notify|LISTEN|PgListener' backend/crates` = 0）。因此没有「典型 <1s」的加速通道，收敛上界仍是 30s；其余状态各自有更直接的机制：`settings` 走 `HotReloadConfig` 的 `arc-swap` 热替换、`column_masks` 每次调用直读（`platform-gateway/src/masking.rs`）、`external_targets` 由联邦 30s 刷新循环覆盖——三者不需要版本行。
 
-> 为什么通知之外还要轮询：`pg_notify` 在连接抖动时会丢；只有「通知加速 + 轮询兜底」才能给「≤30s 收敛」这个可断言的上界。
+> 为什么只有轮询也够：契约 `interfaces.md §34.1` 只承诺「30s 内收敛」，并未要求通知通道。若将来补 `LISTEN/NOTIFY`，上界不变，只影响典型时延。
 
 ### 4.2 单一写者（P1）
 
-- 每个后台循环执行前先查 `is_leader()`（内存原子量），非 leader 直接跳过本轮；
-- leader 由 `pg_try_advisory_lock(hashtext('dataaigateway:worker'))` 持有，绑定一条长期连接，每 30s 心跳一次；
-- 丢锁 → 立即停止所有循环（不再等 tick），并降级为纯服务角色。
+- 选主：`pg_try_advisory_lock(hashtext('dataaigateway:worker'))`，绑定**专用连接**（非业务池）；连接断开即释放，其它副本下一周期竞争；
+- **作用域（2026-11-01 修订，#185；契约 `§34.2`）**：只有**审计保留清理**是全局单写者（重复执行会重复删除/重复导出）；`reconcile` / 会话事务 `reaper` / 联邦刷新维护的是**进程本地状态**，必须每副本执行——挂到锁上会让 standby 永久陈旧；
+- 丢锁 → 单写者循环立即停（不再等 tick）；进程本地循环不受影响；
+- 关闭开关：`runtime.leadership_enabled=false` ⇒ 全局副作用由所有副本执行（单实例 / 排障用，多副本不安全），**不影响**进程本地循环。
 
 ### 4.3 数据面主备（P2）
 
@@ -95,7 +100,8 @@
 
 ~~~yaml
 runtime:
-  role: all                 # all | control | data | worker（P2 起；缺省 all = 今天形态）
+  role: all                 # all | control | data（缺省 all = 单实例形态）
+                            # worker 不是独立角色：后台单写者由咨询锁选主；role=worker 被 validate() 拒绝
   leadership:
     enabled: true           # 单副本部署可关，关掉后本进程恒为 leader
 runtime.version_sync:
@@ -118,12 +124,12 @@ runtime.version_sync:
 ## 8. 分波实施
 
 ### P0 状态版本化（不改部署，当天可合）
-- 迁移 009 + `VersionedSnapshot` + NOTIFY 订阅 + 5 个快照接入；
-- 验收：真 PG16 下「A 进程改策略 → B 进程 30s 内生效」；反向用例 —— 去掉版本比对，该用例必须变红。
+- 迁移 **016** + `state_sync` 版本比对 + **2 个**跨进程快照接入（`tool_policies` / `role_grants`）；~~NOTIFY 订阅~~ 未实现（见 §4.1）；
+- 验收：真 PG16 下「A 进程改策略 → B 进程 30s 内生效」；反向用例 —— 去掉版本比对，该用例必须变红。实际套件：`platform-storage --test state_version`、`platform-server --test state_convergence`。
 
 ### P1 后台任务选主
-- `LeaderGuard` + 四个循环接入 + 丢锁即停；
-- 验收：起两个进程，断言只有一处执行 reconcile（在 `audit_log` / 日志计数上验证）；反向用例 —— 去掉 `is_leader` 判断，用例变红。
+- `LeaderGuard` + **审计保留清理**接入 + 丢锁即停（原计划「四个循环全部接入」已由 §34.2 修订为按作用域拆分）；
+- 验收：起两个进程，断言只有一处执行审计清理；同时断言 follower 仍在跑 reconcile；反向用例 —— 把 `try_acquire` 改成恒真 / 把 reconcile 重新挂回锁，`per_replica_loops` 必须变红。
 
 ### P2 数据面主备
 > **实施状态（2026-10-30）**：代码层已交付（`role` 三值 + 5s 数据面锁 + 条件 bind + `leader` 检查项 + 真 PG 用例与反向用例，见 `progress.md §7 #58`）；部署拆分已交付（Helm `dataPlane.enabled`：data Deployment/Service/NetworkPolicy + 控制面 `role=control` + Ingress `/mcp`，见 §7 #59），手写 `deploy/k8s` 仍保持单容器形态。
@@ -147,7 +153,7 @@ runtime.version_sync:
 
 | 风险 | 对策 |
 |---|---|
-| NOTIFY 丢消息 | 30s 轮询兜底；通知只用于加速 |
+| 无通知通道（NOTIFY 未实现） | 收敛完全依赖 30s 对账；上界仍满足契约 §34.1，代价是典型时延退化到 ≤30s |
 | 咨询锁被连接池回收误释放 | 锁绑定**专用连接**（非业务池），`max_lifetime` 设无限或远大于心跳 |
 | 主备切换窗口（秒级） | 数据面探针 `periodSeconds: 5`；窗口写入已知限制 |
 | 会话事务在切换时丢失 | 语义写明「会话事务不跨进程生命周期」；客户端收到明确错误码 |
@@ -156,8 +162,8 @@ runtime.version_sync:
 
 ## 11. 验收定义（DoD）
 
-1. P0 的跨进程收敛用例 + 反向用例双绿（真 PG16，进 `db-tests`）；
-2. P1 的双进程单写者用例 + 反向用例；
+1. P0 的跨进程收敛用例 + 反向用例双绿（真 PG16，进 `db-tests`：`state_version` / `state_convergence`）；
+2. P1 的双进程单写者用例 + 反向用例（`leader::tests` / `per_replica_loops`）；
 3. P2 的 `kill -9` 故障注入用例（切换 ≤2 个探针周期，控制面不受影响）——**2026-11-04 暂缓**：开发环境无可用集群，见 `progress.md` §7 #64；已用「断开持锁会话」模拟（语义等价），恢复条件=拿到集群后补测；
 4. `helm template` / `kubeconform` / `compose config` 全过；
 5. `docs/progress.md` §2/§5.3/§7 同批回改（文档 owner 落笔）。
