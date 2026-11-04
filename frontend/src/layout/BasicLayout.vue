@@ -17,7 +17,7 @@
       </div>
       <SideMenu />
     </a-layout-sider>
-    <a-layout>
+    <a-layout class="main">
       <HeaderBar />
       <a-layout-content class="content">
         <SupportBanner />
@@ -40,9 +40,16 @@ const appStore = useAppStore()
 </script>
 
 <style scoped>
+/* 应用外壳固定一屏：只有内容区滚动，侧栏与顶栏不跟随页面滚走。 */
 .basic-layout {
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
   background: var(--app-bg-layout);
+}
+
+.main {
+  height: 100vh;
+  min-width: 0;
 }
 
 .app-sider {
@@ -79,6 +86,9 @@ const appStore = useAppStore()
 }
 
 .content {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden auto;
   padding: var(--app-content-padding);
 }
 </style>

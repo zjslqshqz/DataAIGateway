@@ -18,44 +18,55 @@
       </a-col>
     </a-row>
 
-    <a-card :title="$t('dashboard.callsTrend')" class="mt-16">
-      <template #extra>
-        <a-radio-group v-model:value="rangeDays" size="small" button-style="solid" @change="load">
-          <a-radio-button :value="7">{{ $t('dashboard.days7') }}</a-radio-button>
-          <a-radio-button :value="30">{{ $t('dashboard.days30') }}</a-radio-button>
-        </a-radio-group>
-      </template>
-      <AsyncState :loading="loading" skeleton>
-        <a-empty v-if="!error && !hasTrendData" :description="$t('dashboard.emptyHint')">
-          <a-space>
-            <a-button type="primary" @click="router.push('/datasource')">
-              {{ $t('dashboard.gotoDatasource') }}
-            </a-button>
-            <a-button @click="router.push('/mcp-tools')">{{ $t('dashboard.gotoInvoke') }}</a-button>
-          </a-space>
-        </a-empty>
-        <v-chart v-else-if="!error" class="chart" :option="chartOption" autoresize @click="onChartClick" />
-      </AsyncState>
-    </a-card>
-
-    <a-card :title="$t('dashboard.usageTopTools')" class="mt-16">
-      <a-table
-        :data-source="topTools"
-        row-key="name"
-        :pagination="false"
-        size="small"
-        :locale="{ emptyText: $t('dashboard.usageEmpty') }"
-      >
-        <a-table-column key="name" :title="$t('dashboard.usageTool')" data-index="name" />
-        <a-table-column key="calls" :title="$t('dashboard.usageCalls')" data-index="calls" />
-      </a-table>
-    </a-card>
+    <a-row :gutter="[16, 16]" class="mt-16">
+      <a-col :xs="24" :lg="16">
+        <a-card :title="$t('dashboard.callsTrend')">
+          <template #extra>
+            <a-radio-group v-model:value="rangeDays" size="small" button-style="solid" @change="load">
+              <a-radio-button :value="7">{{ $t('dashboard.days7') }}</a-radio-button>
+              <a-radio-button :value="30">{{ $t('dashboard.days30') }}</a-radio-button>
+            </a-radio-group>
+          </template>
+          <AsyncState :loading="loading" skeleton>
+            <a-empty v-if="!error && !hasTrendData" :description="$t('dashboard.emptyHint')">
+              <a-space>
+                <a-button type="primary" @click="router.push('/datasource')">
+                  {{ $t('dashboard.gotoDatasource') }}
+                </a-button>
+                <a-button @click="router.push('/mcp-tools')">{{ $t('dashboard.gotoInvoke') }}</a-button>
+              </a-space>
+            </a-empty>
+            <v-chart
+              v-else-if="!error"
+              class="chart"
+              :option="chartOption"
+              autoresize
+              @click="onChartClick"
+            />
+          </AsyncState>
+        </a-card>
+      </a-col>
+      <a-col :xs="24" :lg="8">
+        <a-card :title="$t('dashboard.usageTopTools')">
+          <a-table
+            :data-source="topTools.slice(0, 5)"
+            row-key="name"
+            :pagination="false"
+            size="small"
+            :locale="{ emptyText: $t('dashboard.usageEmpty') }"
+          >
+            <a-table-column key="name" :title="$t('dashboard.usageTool')" data-index="name" />
+            <a-table-column key="calls" :title="$t('dashboard.usageCalls')" data-index="calls" />
+          </a-table>
+        </a-card>
+      </a-col>
+    </a-row>
 
     <a-row :gutter="[16, 16]" class="mt-16">
       <a-col :xs="24" :md="10">
         <a-card :title="$t('dashboard.healthList')">
           <a-empty v-if="!dsStore.list.length" :description="$t('dashboard.noDatasources')" />
-          <a-list v-else :data-source="dsStore.list" size="small">
+          <a-list v-else :data-source="dsStore.list" size="small" class="health-list">
             <template #renderItem="{ item }">
               <a-list-item>
                 <span>{{ item.name }}</span>
@@ -71,7 +82,7 @@
       <a-col :xs="24" :md="14">
         <a-card :title="$t('dashboard.recentEvents')">
           <a-table
-            :data-source="recent"
+            :data-source="recent.slice(0, 5)"
             row-key="id"
             :pagination="false"
             size="small"
@@ -263,6 +274,11 @@ onMounted(load)
 }
 
 .chart {
-  height: 320px;
+  height: 260px;
+}
+
+.health-list {
+  max-height: 200px;
+  overflow-y: auto;
 }
 </style>

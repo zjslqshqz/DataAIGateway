@@ -9,7 +9,7 @@
             :empty-text="$t('mcp.noTools')"
             skeleton
           >
-            <a-collapse v-model:active-key="activeGroups">
+            <a-collapse v-model:active-key="activeGroups" class="tool-groups">
               <a-collapse-panel v-for="g in groups" :key="g.key" :header="`${g.key} (${g.tools.length})`">
                 <div
                   v-for="tool in g.tools"
@@ -162,6 +162,11 @@ function parseArgs(raw: unknown): Record<string, unknown> | null {
 .schema-browser,
 .history-card {
   margin-top: 16px;
+}
+
+.tool-groups {
+  max-height: min(50vh, 500px);
+  overflow: auto;
 }
 
 .time {

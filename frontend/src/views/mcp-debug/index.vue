@@ -46,7 +46,7 @@
               class="block"
               row-key="id"
               :columns="auditColumns"
-              :data-source="auditStore.list"
+              :data-source="auditStore.list.slice(0, 8)"
               :pagination="false"
               data-testid="debug-audit"
             >
@@ -82,7 +82,6 @@
           >
             <template #description>
               <div>{{ $t('mcpDebug.protoNotice') }}</div>
-              <div>{{ $t('mcpDebug.mcpNameNotice') }}</div>
             </template>
           </a-alert>
 
@@ -103,14 +102,27 @@
             data-testid="debug-skill-hint"
           />
           <div class="snippet-bar">
-            <a-button size="small" data-testid="debug-skill-copy" @click="onCopySkill">
-              {{ skillCopied ? $t('mcp.copied') : $t('mcp.copy') }}
-            </a-button>
+            <a-space>
+              <a-button size="small" data-testid="debug-skill-copy" @click="onCopySkill">
+                {{ skillCopied ? $t('mcp.copied') : $t('mcp.copy') }}
+              </a-button>
+              <a-button size="small" type="link" @click="skillOpen = true">
+                {{ $t('mcpDebug.skillOpen') }}
+              </a-button>
+            </a-space>
           </div>
-          <pre class="snippet" data-testid="debug-skill">{{ skill }}</pre>
         </a-card>
       </a-col>
     </a-row>
+
+    <a-modal v-model:open="skillOpen" :title="$t('mcpDebug.skillTitle')" :footer="null" width="760px">
+      <div class="snippet-bar">
+        <a-button size="small" @click="onCopySkill">
+          {{ skillCopied ? $t('mcp.copied') : $t('mcp.copy') }}
+        </a-button>
+      </div>
+      <pre class="result" data-testid="debug-skill-full">{{ skill }}</pre>
+    </a-modal>
   </PageContainer>
 </template>
 
@@ -134,6 +146,7 @@ const transport = ref<'http' | 'stdio'>('http')
 const host = ref('localhost:3001')
 const snippetCopied = ref(false)
 const skillCopied = ref(false)
+const skillOpen = ref(false)
 
 const templateColumns = [
   { title: t('mcpDebug.tplName'), dataIndex: 'name', key: 'name' },

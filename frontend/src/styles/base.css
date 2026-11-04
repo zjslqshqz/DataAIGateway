@@ -59,6 +59,30 @@ samp {
   padding: 28px;
 }
 
+/* 侧栏独立滚动：菜单区不随内容区滚走，内容区自己滚。 */
+.app-sider {
+  height: 100vh;
+}
+
+.app-sider .ant-layout-sider-children {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.app-sider .ant-menu {
+  flex: 1 1 auto;
+  overflow: hidden auto;
+}
+
+/* 长文本（客户端片段 / JSON / SQL 结果）块内滚动，避免整页被单块内容撑长。 */
+.snippet,
+.result,
+.params {
+  max-height: min(42vh, 420px);
+  overflow: auto;
+}
+
 /* 列表筛选栏：窄屏换行，日期区间不撑破卡片（各页 inline 表单共用）。 */
 .list-filters .ant-form-inline {
   display: flex;

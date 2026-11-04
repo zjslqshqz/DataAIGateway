@@ -31,7 +31,7 @@
         :pagination="pagination"
         :size="size"
         :row-selection="rowSelection"
-        :scroll="scrollX ? { x: scrollX } : undefined"
+        :scroll="tableScroll"
         @change="onChange"
       >
         <slot />
@@ -49,6 +49,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import PageContainer from '@/layout/PageContainer.vue'
 import type { TableProps } from 'ant-design-vue/es/table'
 
@@ -59,7 +60,7 @@ import type { TableProps } from 'ant-design-vue/es/table'
  * 右上角操作、`#prepend`/`#append` 放表格前后的补充内容、`#empty` 覆盖空态文案。
  * **新列表页不得再各写一套**。
  */
-withDefaults(
+const props = withDefaults(
   defineProps<{
     title?: string
     dataSource: TableProps['dataSource']
@@ -95,6 +96,15 @@ const emit = defineEmits<{
   (e: 'change', pagination: unknown, filters: unknown, sorter: unknown): void
   (e: 'retry'): void
 }>()
+
+/**
+ * 表格在一个屏幕内滚动：表体高度按视口计算，表头固定；
+ * 这样分页器始终可见，不需要整页滚到底才能翻页。
+ */
+const tableScroll = computed(() => {
+  const y = 'max(240px, calc(100vh - 356px))'
+  return props.scrollX ? { x: props.scrollX, y } : { y }
+})
 
 /**
  * 透传 antd 表格的 `change(pagination, filters, sorter)` 三件套。

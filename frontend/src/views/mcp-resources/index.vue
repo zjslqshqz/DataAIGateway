@@ -30,17 +30,19 @@
             :title="$t('mcpResources.templates')"
             size="small"
           >
-            <div
-              v-for="t in store.resourceTemplates"
-              :key="t.uri"
-              class="uri-item"
-              data-testid="mcp-resource-template"
-              :class="{ active: uri === t.uri }"
-              @click="pick(t)"
-            >
-              <div class="uri-name">{{ t.name }}</div>
-              <div class="uri-path">{{ t.uri }}</div>
-              <div v-if="t.description" class="uri-desc">{{ t.description }}</div>
+            <div class="template-list">
+              <div
+                v-for="t in store.resourceTemplates"
+                :key="t.uri"
+                class="uri-item"
+                data-testid="mcp-resource-template"
+                :class="{ active: uri === t.uri }"
+                @click="pick(t)"
+              >
+                <div class="uri-name">{{ t.name }}</div>
+                <div class="uri-path">{{ t.uri }}</div>
+                <div v-if="t.description" class="uri-desc">{{ t.description }}</div>
+              </div>
             </div>
           </a-card>
         </AsyncState>
@@ -122,10 +124,20 @@ onMounted(() => {
   margin-top: 16px;
 }
 
-.uri-list {
+.uri-list,
+.template-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  overflow: auto;
+}
+
+.uri-list {
+  max-height: min(45vh, 450px);
+}
+
+.template-list {
+  max-height: min(32vh, 320px);
 }
 
 .uri-item {

@@ -944,6 +944,15 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm --dir frontend verify` 全绿；本地真栈全量 e2e **41 passed / 8 skipped / 0 failed**；Playwright 实测：390px 全页面无横向溢出、暗色 `body #0b0b0c` / 顶栏 `rgba(20,20,20,.86)`、KPI 标题对比度 4.74:1。
     - **未验证**：真集群 / 多副本下的视觉与响应式（本机单实例）；Safari / Firefox 实机未跑（chromium 实测）。
 
+81. **单屏布局与长内容收纳（2026-11-04，前端；skills `ui-ux-pro-max` / `design-critique` / `design-system`）**：先固定外壳，再收数据面，最后处理长文本。
+    - **外壳**：`BasicLayout` 改 `height:100vh; overflow:hidden`，内容区独立滚动；侧栏 `height:100vh`、菜单区 `overflow:auto`。实测内容区滚到 400px 时，侧栏与顶栏 `top` 仍为 0、`window.scrollY=0`。
+    - **表格**：`AppListPage` 的 `a-table` 增加 `scroll.y = max(240px, calc(100vh - 356px))`，表头固定、分页器始终可见，列表页不再整页滚到底。
+    - **长内容**：`.snippet/.result/.params` 限制 `min(42vh, 420px)` 块内滚动；资源 / 模板列表、工具分组、健康列表各自封顶；Agent Skill 全文移入弹窗（卡片只留「复制 / 查看」），协议说明压成两行。
+    - **仪表盘**：趋势图与 Top 工具并排（`lg=16/8`），图表 260px，Top 工具 / 最近事件各 5 行。
+    - **实测**（1440×900）：文档高度恒 900；12 个页面中 8 个内容区正好一屏，其余 4 个仅溢出 23–99px（内容区滚动，侧栏不动）。390×844：文档恒 844、无横向溢出。
+    - **验证**：`pnpm --dir frontend verify` 全绿；本地真栈 e2e **41 passed / 8 skipped / 0 failed**（含更新后的 `12-debug` 弹窗断言）。
+    - **未验证**：Safari / Firefox（chromium 实测）；超长表在 1080p 以下小屏的观感。
+
 ---
 
 ## 8. 配置与环境变量

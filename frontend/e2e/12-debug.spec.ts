@@ -35,10 +35,13 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   // f1：stdio 入口并未随发行版提供，片段不能暗示它存在
   await expect(snippet).toContainText('serve_stdio')
 
-  // Agent Skill：生成的 SKILL.md 可复制安装，地址跟随上方 MCP 地址
-  const skill = page.getByTestId('debug-skill')
+  // Agent Skill：卡片只放摘要，完整内容进弹窗（避免整页被长文本撑高）
+  await expect(page.getByTestId('debug-skill-copy')).toBeVisible()
+  await page.getByText(/查看完整 Skill|View full skill/).click()
+  const skill = page.getByTestId('debug-skill-full')
+  await expect(skill).toBeVisible()
   await expect(skill).toContainText('name: dataaigateway-mcp')
   await expect(skill).toContainText('http://localhost:3001/mcp')
   await expect(skill).toContainText('Authorization: Bearer')
-  await expect(page.getByTestId('debug-skill-copy')).toBeVisible()
+  await page.keyboard.press('Escape')
 })
