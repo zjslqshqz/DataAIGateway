@@ -1,41 +1,43 @@
 <template>
   <PageContainer :title="$t('settings.title')">
-    <a-tabs v-model:active-key="active">
-      <a-tab-pane key="theme" :tab="$t('settings.theme')">
-        <ThemeSettings :model-value="settings['ui.theme'] as string" @change="onThemeChange" />
-      </a-tab-pane>
-      <a-tab-pane key="rate-limit" :tab="$t('settings.rateLimit')">
-        <AsyncState :loading="loading">
-          <a-form layout="vertical" class="rate-form">
-            <a-form-item :label="$t('settings.globalQps')">
-              <a-input-number v-model:value="globalQps" :min="1" />
-            </a-form-item>
-            <a-form-item
-              :label="$t('settings.perDatasourceQps')"
-              :extra="$t('settings.perDatasourceQpsHint')"
-            >
-              <a-input-number
-                v-model:value="perDsQps"
-                :min="0"
-                :precision="0"
-                data-testid="settings-per-ds-qps"
-              />
-            </a-form-item>
-            <a-form-item :label="$t('settings.auditEnabled')">
-              <a-switch v-model:checked="auditEnabled" />
-            </a-form-item>
-            <a-button
-              type="primary"
-              :loading="saving"
-              data-testid="settings-save-rate-limit"
-              @click="onSaveRateLimit"
-            >
-              {{ $t('common.save') }}
-            </a-button>
-          </a-form>
-        </AsyncState>
-      </a-tab-pane>
-    </a-tabs>
+    <a-card :bordered="false" class="surface-card">
+      <a-tabs v-model:active-key="active">
+        <a-tab-pane key="theme" :tab="$t('settings.theme')">
+          <ThemeSettings :model-value="settings['ui.theme'] as string" @change="onThemeChange" />
+        </a-tab-pane>
+        <a-tab-pane key="rate-limit" :tab="$t('settings.rateLimit')">
+          <AsyncState :loading="loading">
+            <a-form layout="vertical" class="rate-form">
+              <a-form-item :label="$t('settings.globalQps')">
+                <a-input-number v-model:value="globalQps" :min="1" />
+              </a-form-item>
+              <a-form-item
+                :label="$t('settings.perDatasourceQps')"
+                :extra="$t('settings.perDatasourceQpsHint')"
+              >
+                <a-input-number
+                  v-model:value="perDsQps"
+                  :min="0"
+                  :precision="0"
+                  data-testid="settings-per-ds-qps"
+                />
+              </a-form-item>
+              <a-form-item :label="$t('settings.auditEnabled')">
+                <a-switch v-model:checked="auditEnabled" />
+              </a-form-item>
+              <a-button
+                type="primary"
+                :loading="saving"
+                data-testid="settings-save-rate-limit"
+                @click="onSaveRateLimit"
+              >
+                {{ $t('common.save') }}
+              </a-button>
+            </a-form>
+          </AsyncState>
+        </a-tab-pane>
+      </a-tabs>
+    </a-card>
   </PageContainer>
 </template>
 

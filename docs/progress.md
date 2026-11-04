@@ -935,6 +935,15 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm --dir frontend verify`（format / lint / stylelint / type-check / build）全绿；构建产物 `dist/assets/mcp-debug-*.js` 含 `name: dataaigateway-mcp` 与 `__MCP_URL__` 占位符（运行时替换）；`e2e/12-debug.spec.ts` 增加 Skill 文本（frontmatter、地址、`Authorization: Bearer`）与复制按钮断言。
     - **未验证**：本地未起完整栈，Playwright 用例由 `e2e-ci` 实跑（本地按 `hasStack` 跳过）。
 
+80. **Web 端 UI 设计打磨（2026-11-04，前端；skill `ui-ux-pro-max`）**：按「可访问性 > 交互 > 响应式 > 排版」顺序做设计系统级修正，不加依赖、不换框架（§16.3）。
+    - **响应式**：`a-layout-sider` 增加 `breakpoint="lg"` 与 64px 收起宽度；16 个页面在 **390px** 视口全部 `scrollWidth == 390`（修复前：仪表盘 491、审计 600、资源 414、API Key 395）；筛选栏换行、`RangePicker` `max-width`、资源 / 提示词两栏改 `xs=24`、窄屏顶栏隐藏用户名。
+    - **层次与密度**：`PageContainer` 改为透明画布；列表页、设置、数据源详情、MCP 工具页补 `surface-card`，消除「卡中卡」；标题 20px + 副标题槽位；内容留白 24 / 16 / 12 随断点收敛；顶栏吸顶（56px、半透明模糊）；侧栏加品牌 mark。
+    - **排版与数据**：显式中文字体栈（原 `body` 计算值为 generic `sans-serif`）；表格 / 统计值 `tabular-nums`；说明文字 45% → 55%，实测 **4.74:1**（WCAG AA）。
+    - **可访问性 / 动效**：`prefers-reduced-motion` 关闭动画；链接与自定义可聚焦元素补焦点环；登录页 `autofocus` + 品牌区三条能力（纯 CSS，无图片）。
+    - **顺带修复**：外部 MCP 目标删除改为「先本地移除再回源」（`16-mcp-external` 在本机重复跑曾 1/3 假红；改后 **12/12** 通过）。
+    - **验证**：`pnpm --dir frontend verify` 全绿；本地真栈全量 e2e **41 passed / 8 skipped / 0 failed**；Playwright 实测：390px 全页面无横向溢出、暗色 `body #0b0b0c` / 顶栏 `rgba(20,20,20,.86)`、KPI 标题对比度 4.74:1。
+    - **未验证**：真集群 / 多副本下的视觉与响应式（本机单实例）；Safari / Firefox 实机未跑（chromium 实测）。
+
 ---
 
 ## 8. 配置与环境变量

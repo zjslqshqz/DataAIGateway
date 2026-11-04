@@ -59,6 +59,13 @@ export default {
     usernameRequired: '请输入用户名',
     passwordRequired: '请输入密码',
     success: '登录成功',
+    heroTitle: '把数据库安全地交给 Agent',
+    heroCopy: '统一接入、只读守卫、租户隔离与全量审计——一个 MCP 端点管理所有数据源。',
+    heroPoint1: '只读 SQL 守卫与行数 / 字节上限',
+    heroPoint2: '租户隔离、工具级配额与全量审计',
+    heroPoint3: '兼容 2025-06-18 起全部 MCP 协议版本',
+    cardTitle: '账号登录',
+    foot: 'DataAIGateway · 内部管理控制台',
   },
   dashboard: {
     title: '仪表盘',

@@ -160,6 +160,8 @@ async function onSave() {
 
 async function onDelete(record: ExternalTarget) {
   await mcpApi.removeExternal(record.id)
+  // 先本地移除再回源：删除已成功，界面不该等第二次 GET 才消失（也避免慢响应期间误以为没删掉）。
+  targets.value = targets.value.filter((target) => target.id !== record.id)
   message.success(t('common.delete'))
   await load()
 }

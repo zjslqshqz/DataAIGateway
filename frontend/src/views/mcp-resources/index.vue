@@ -1,7 +1,7 @@
 <template>
   <PageContainer :title="$t('mcpResources.title')">
     <a-row :gutter="16">
-      <a-col :span="10">
+      <a-col :xs="24" :md="10">
         <AsyncState
           :loading="store.loadingResources"
           :empty="!store.resources.length"
@@ -46,7 +46,7 @@
         </AsyncState>
       </a-col>
 
-      <a-col :span="14">
+      <a-col :xs="24" :md="14">
         <a-card :title="$t('mcpResources.read')" size="small">
           <a-input-group compact class="uri-form">
             <a-input

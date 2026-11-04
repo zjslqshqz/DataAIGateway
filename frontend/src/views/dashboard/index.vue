@@ -6,18 +6,14 @@
       </template>
     </a-alert>
     <a-row :gutter="[16, 16]">
-      <a-col :xs="24" :sm="12" :md="6">
-        <a-card><a-statistic :title="$t('dashboard.totalDatasources')" :value="dsStore.total" /></a-card>
-      </a-col>
-      <a-col :xs="24" :sm="12" :md="6">
-        <a-card><a-statistic :title="$t('dashboard.activeConnections')" :value="activeCount" /></a-card>
-      </a-col>
-      <a-col :xs="24" :sm="12" :md="6">
-        <a-card><a-statistic :title="$t('dashboard.todayCalls')" :value="todayCalls" /></a-card>
-      </a-col>
-      <a-col :xs="24" :sm="12" :md="6">
-        <a-card>
-          <a-statistic :title="$t('dashboard.avgLatency')" :value="avgLatency" :suffix="$t('common.ms')" />
+      <a-col v-for="kpi in kpis" :key="kpi.key" :xs="24" :sm="12" :md="6">
+        <a-card :bordered="false" class="stat-card">
+          <div class="stat-row">
+            <span class="stat-icon" aria-hidden="true">
+              <component :is="kpi.icon" />
+            </span>
+            <a-statistic :title="kpi.title" :value="kpi.value" :suffix="kpi.suffix" />
+          </div>
         </a-card>
       </a-col>
     </a-row>
@@ -104,6 +100,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
+import { ApiOutlined, BarChartOutlined, ClockCircleOutlined, DatabaseOutlined } from '@ant-design/icons-vue'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { LineChart } from 'echarts/charts'
@@ -125,6 +123,7 @@ use([CanvasRenderer, LineChart, GridComponent, TooltipComponent])
 
 const dsStore = useDataSourceStore()
 const router = useRouter()
+const { t } = useI18n()
 const loading = ref(false)
 const error = ref('')
 const todayCalls = ref(0)
@@ -137,6 +136,35 @@ const topTools = ref<UsageBucket[]>([])
 const rangeDays = ref(7)
 
 const activeCount = computed(() => dsStore.list.filter((d) => d.status === 'enabled').length)
+
+/** KPI 卡片：图标 + 统计值，保持四张卡等高、数字等宽（base.css 的 tabular-nums）。 */
+const kpis = computed(() => [
+  {
+    key: 'datasources',
+    icon: DatabaseOutlined,
+    title: t('dashboard.totalDatasources'),
+    value: dsStore.total,
+  },
+  {
+    key: 'connections',
+    icon: ApiOutlined,
+    title: t('dashboard.activeConnections'),
+    value: activeCount.value,
+  },
+  {
+    key: 'calls',
+    icon: BarChartOutlined,
+    title: t('dashboard.todayCalls'),
+    value: todayCalls.value,
+  },
+  {
+    key: 'latency',
+    icon: ClockCircleOutlined,
+    title: t('dashboard.avgLatency'),
+    value: avgLatency.value,
+    suffix: t('common.ms'),
+  },
+])
 /** 趋势范围内是否有点击数据；无则展示空态引导。 */
 const hasTrendData = computed(() => trend.value.some((t) => t.count > 0))
 
@@ -202,6 +230,30 @@ onMounted(load)
 </script>
 
 <style scoped>
+.stat-card {
+  height: 100%;
+  border-radius: var(--app-radius-lg);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.stat-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.stat-icon {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--app-accent-bg);
+  color: var(--app-accent);
+  font-size: 18px;
+}
+
 .mt-16 {
   margin-top: 16px;
 }

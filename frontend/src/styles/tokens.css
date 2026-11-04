@@ -35,7 +35,37 @@
   /* 装饰（登录页品牌渐变 / 阴影） */
   --app-brand-from: rgb(22 119 255 / 12%);
   --app-brand-to: rgb(114 46 209 / 12%);
+  --app-brand-solid-from: #1677ff;
+  --app-brand-solid-to: #722ed1;
   --app-shadow: 0 8px 24px rgb(0 0 0 / 8%);
+
+  /* 字体（与 theme/tokens.ts 的 FONT_SANS / FONT_MONO 对应） */
+  --app-font-sans:
+    -apple-system, 'BlinkMacSystemFont', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    'Noto Sans CJK SC', sans-serif;
+  --app-font-mono: ui-monospace, 'SFMono-Regular', 'Menlo', 'Consolas', 'Liberation Mono', monospace;
+
+  /* 布局节奏：页面底色 / 顶栏 / 内容留白（响应式见文件末尾） */
+  --app-bg-layout: #f5f7fa;
+  --app-header-bg: rgb(255 255 255 / 86%);
+  --app-header-height: 56px;
+  --app-content-padding: 24px;
+  --app-radius-lg: 12px;
+  --app-shadow-sm: 0 1px 2px rgb(0 0 0 / 4%), 0 6px 16px rgb(0 0 0 / 5%);
+  --app-transition: 160ms cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* 强调色（仅用于图标底 / 高亮条，不用于正文文字，保证对比度） */
+  --app-accent: #d97706;
+  --app-accent-bg: rgb(245 158 11 / 14%);
+
+  /* 登录页品牌区（深色，与主题亮暗无关） */
+  --app-hero-bg:
+    radial-gradient(120% 80% at 8% 12%, rgb(22 119 255 / 38%), transparent 62%),
+    radial-gradient(90% 70% at 92% 88%, rgb(114 46 209 / 34%), transparent 58%),
+    linear-gradient(135deg, #0b1220, #101a2e 55%, #0b1220);
+  --app-hero-fg: #fff;
+  --app-hero-muted: rgb(255 255 255 / 72%);
+  --app-hero-grid: rgb(255 255 255 / 6%);
 }
 
 html[data-theme='dark'] {
@@ -51,4 +81,22 @@ html[data-theme='dark'] {
   --app-error: #ff7875;
   --app-focus-ring: #4096ff;
   --app-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+  --app-bg-layout: #0b0b0c;
+  --app-header-bg: rgb(20 20 20 / 86%);
+  --app-shadow-sm: 0 1px 2px rgb(0 0 0 / 40%), 0 6px 16px rgb(0 0 0 / 32%);
+  --app-accent: #fbbf24;
+  --app-accent-bg: rgb(251 191 36 / 18%);
+}
+
+/* 内容留白随视口收敛；平板 / 手机不再沿用桌面 24px。 */
+@media (width <= 1199px) {
+  :root {
+    --app-content-padding: 16px;
+  }
+}
+
+@media (width <= 767px) {
+  :root {
+    --app-content-padding: 12px;
+  }
 }

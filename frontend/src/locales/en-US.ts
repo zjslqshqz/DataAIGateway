@@ -59,6 +59,14 @@ export default {
     usernameRequired: 'Please enter username',
     passwordRequired: 'Please enter password',
     success: 'Signed in successfully',
+    heroTitle: 'Give agents safe access to your databases',
+    heroCopy:
+      'One MCP endpoint for every data source — with read-only guards, tenant isolation and full audit.',
+    heroPoint1: 'Read-only SQL guard with row and byte limits',
+    heroPoint2: 'Tenant isolation, per-tool quotas and full audit',
+    heroPoint3: 'Works with every MCP protocol version from 2025-06-18',
+    cardTitle: 'Sign in to your account',
+    foot: 'DataAIGateway · Internal admin console',
   },
   dashboard: {
     title: 'Dashboard',

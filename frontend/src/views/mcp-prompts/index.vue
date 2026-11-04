@@ -1,7 +1,7 @@
 <template>
   <PageContainer :title="$t('mcpPrompts.title')">
     <a-row :gutter="16">
-      <a-col :span="10">
+      <a-col :xs="24" :md="10">
         <AsyncState
           :loading="store.loadingPrompts"
           :empty="!store.prompts.length"
@@ -25,7 +25,7 @@
         </AsyncState>
       </a-col>
 
-      <a-col :span="14">
+      <a-col :xs="24" :md="14">
         <a-card :title="selected ? selected.name : $t('mcpPrompts.render')" size="small">
           <template v-if="selected">
             <p v-if="selected.description" class="desc">{{ selected.description }}</p>

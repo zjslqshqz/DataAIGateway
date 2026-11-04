@@ -1,65 +1,67 @@
 <template>
   <PageContainer :title="$t('datasource.basicInfo')">
-    <AsyncState :loading="loading" :error="error" :retry="load">
-      <a-descriptions bordered :column="2" size="middle">
-        <a-descriptions-item :label="$t('datasource.id')">{{ data?.id }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.name')">{{ data?.name }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.type')">{{ data?.db_type }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.host')"
-          >{{ data?.host }}:{{ data?.port }}</a-descriptions-item
-        >
-        <a-descriptions-item :label="$t('datasource.database')">{{ data?.database }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.username')">{{ data?.username }}</a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.credential')">
-          <StatusTag v-if="data?.has_password" color="green">{{
-            $t('datasource.credentialPassword')
-          }}</StatusTag>
-          <StatusTag v-else>{{ data?.credential_ref?.type || '-' }}</StatusTag>
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.readonly')">
-          <StatusTag :color="data?.readonly ? 'green' : 'red'">
-            {{ data?.readonly ? $t('common.yes') : $t('common.no') }}
-          </StatusTag>
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.writeEnabled')">
-          <StatusTag :color="data?.write_enabled ? 'red' : 'default'">
-            {{ data?.write_enabled ? $t('datasource.writeEnabledBadge') : $t('common.no') }}
-          </StatusTag>
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.status')">
-          <a-badge
-            :status="data?.status === 'enabled' ? 'success' : 'default'"
-            :text="data?.status === 'enabled' ? $t('common.enabled') : $t('common.disabled')"
-          />
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.allowedSchemas')" :span="2">
-          <a-tag v-for="s in data?.allowed_schemas || []" :key="s">{{ s }}</a-tag>
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.poolStatus')" :span="2">
-          max={{ data?.pool_config?.max_connections }} / acquire_timeout={{
-            data?.pool_config?.acquire_timeout_secs
-          }}s
-        </a-descriptions-item>
-        <a-descriptions-item :label="$t('datasource.lastHealth')" :span="2">
-          <template v-if="health">
+    <a-card :bordered="false" class="surface-card">
+      <AsyncState :loading="loading" :error="error" :retry="load">
+        <a-descriptions bordered :column="2" size="middle">
+          <a-descriptions-item :label="$t('datasource.id')">{{ data?.id }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.name')">{{ data?.name }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.type')">{{ data?.db_type }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.host')"
+            >{{ data?.host }}:{{ data?.port }}</a-descriptions-item
+          >
+          <a-descriptions-item :label="$t('datasource.database')">{{ data?.database }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.username')">{{ data?.username }}</a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.credential')">
+            <StatusTag v-if="data?.has_password" color="green">{{
+              $t('datasource.credentialPassword')
+            }}</StatusTag>
+            <StatusTag v-else>{{ data?.credential_ref?.type || '-' }}</StatusTag>
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.readonly')">
+            <StatusTag :color="data?.readonly ? 'green' : 'red'">
+              {{ data?.readonly ? $t('common.yes') : $t('common.no') }}
+            </StatusTag>
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.writeEnabled')">
+            <StatusTag :color="data?.write_enabled ? 'red' : 'default'">
+              {{ data?.write_enabled ? $t('datasource.writeEnabledBadge') : $t('common.no') }}
+            </StatusTag>
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.status')">
             <a-badge
-              :status="health.healthy ? 'success' : 'error'"
-              :text="health.healthy ? $t('dashboard.healthy') : $t('dashboard.unhealthy')"
+              :status="data?.status === 'enabled' ? 'success' : 'default'"
+              :text="data?.status === 'enabled' ? $t('common.enabled') : $t('common.disabled')"
             />
-            <span v-if="health.latency_ms != null" class="latency">
-              {{ health.latency_ms }} {{ $t('common.ms') }}
-            </span>
-          </template>
-          <span v-else>-</span>
-        </a-descriptions-item>
-      </a-descriptions>
-      <div class="actions">
-        <a-button @click="$router.back()">{{ $t('common.backHome') }}</a-button>
-        <a-button type="primary" :loading="testing" @click="onTest">
-          {{ $t('datasource.testConnection') }}
-        </a-button>
-      </div>
-    </AsyncState>
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.allowedSchemas')" :span="2">
+            <a-tag v-for="s in data?.allowed_schemas || []" :key="s">{{ s }}</a-tag>
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.poolStatus')" :span="2">
+            max={{ data?.pool_config?.max_connections }} / acquire_timeout={{
+              data?.pool_config?.acquire_timeout_secs
+            }}s
+          </a-descriptions-item>
+          <a-descriptions-item :label="$t('datasource.lastHealth')" :span="2">
+            <template v-if="health">
+              <a-badge
+                :status="health.healthy ? 'success' : 'error'"
+                :text="health.healthy ? $t('dashboard.healthy') : $t('dashboard.unhealthy')"
+              />
+              <span v-if="health.latency_ms != null" class="latency">
+                {{ health.latency_ms }} {{ $t('common.ms') }}
+              </span>
+            </template>
+            <span v-else>-</span>
+          </a-descriptions-item>
+        </a-descriptions>
+        <div class="actions">
+          <a-button @click="$router.back()">{{ $t('common.backHome') }}</a-button>
+          <a-button type="primary" :loading="testing" @click="onTest">
+            {{ $t('datasource.testConnection') }}
+          </a-button>
+        </div>
+      </AsyncState>
+    </a-card>
   </PageContainer>
 </template>
 

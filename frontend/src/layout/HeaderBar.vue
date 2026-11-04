@@ -32,8 +32,8 @@
       </a-select>
       <a-dropdown>
         <span class="user">
-          <UserOutlined />
-          {{ userStore.userInfo?.username || '-' }}
+          <span class="avatar" aria-hidden="true">{{ userInitial }}</span>
+          <span class="user-name">{{ userStore.userInfo?.username || '-' }}</span>
         </span>
         <template #overlay>
           <a-menu @click="onUserMenu">
@@ -49,13 +49,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import {
-  MenuFoldOutlined,
-  MenuUnfoldOutlined,
-  BulbFilled,
-  BulbOutlined,
-  UserOutlined,
-} from '@ant-design/icons-vue'
+import { MenuFoldOutlined, MenuUnfoldOutlined, BulbFilled, BulbOutlined } from '@ant-design/icons-vue'
 import { useAppStore, type Locale } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
 
@@ -68,6 +62,8 @@ const { t } = useI18n()
 const breadcrumbs = computed(() =>
   route.matched.filter((r) => r.meta.title).map((r) => t(r.meta.title as string)),
 )
+
+const userInitial = computed(() => (userStore.userInfo?.username || '?').slice(0, 1).toUpperCase())
 
 function onLocaleChange(value: unknown) {
   appStore.setLocale(value as Locale)
@@ -83,10 +79,18 @@ function onUserMenu({ key }: { key: string | number }) {
 
 <style scoped>
 .header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  height: var(--app-header-height);
+  line-height: normal;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: 0 var(--app-content-padding);
+  background: var(--app-header-bg);
+  backdrop-filter: saturate(180%) blur(12px);
+  border-bottom: 1px solid var(--app-border);
 }
 
 .left,
@@ -100,6 +104,53 @@ function onUserMenu({ key }: { key: string | number }) {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  transition: background var(--app-transition);
+}
+
+.user:hover {
+  background: var(--app-fill);
+}
+
+.avatar {
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--app-hover-bg);
+  color: var(--app-focus-ring);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.user-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 窄屏：收敛头部间距，隐藏用户名只留头像，避免顶栏横向溢出。 */
+@media (width <= 767px) {
+  .header {
+    padding: 0 8px;
+  }
+
+  .left,
+  .right {
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .user {
+    padding: 4px;
+  }
+
+  .user-name {
+    display: none;
+  }
 }
 </style>

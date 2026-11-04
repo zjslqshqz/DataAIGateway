@@ -1,7 +1,20 @@
 <template>
   <a-layout class="basic-layout">
-    <a-layout-sider v-model:collapsed="appStore.sidebarCollapsed" :trigger="null" collapsible>
-      <div class="logo">{{ $t('common.appName') }}</div>
+    <a-layout-sider
+      v-model:collapsed="appStore.sidebarCollapsed"
+      class="app-sider"
+      :trigger="null"
+      collapsible
+      :width="224"
+      :collapsed-width="64"
+      breakpoint="lg"
+    >
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">D</span>
+        <span v-if="!appStore.sidebarCollapsed" class="brand-name">
+          {{ $t('common.appName') }}
+        </span>
+      </div>
       <SideMenu />
     </a-layout-sider>
     <a-layout>
@@ -29,20 +42,43 @@ const appStore = useAppStore()
 <style scoped>
 .basic-layout {
   min-height: 100vh;
+  background: var(--app-bg-layout);
 }
 
-.logo {
-  height: 48px;
+.app-sider {
+  box-shadow: 1px 0 0 var(--app-border);
+}
+
+.brand {
+  height: var(--app-header-height);
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 10px;
+  padding: 0 18px;
   color: var(--app-on-dark);
-  font-weight: 600;
   overflow: hidden;
   white-space: nowrap;
 }
 
+.brand-mark {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  background: linear-gradient(135deg, var(--app-brand-solid-from), var(--app-brand-solid-to));
+  color: var(--app-on-dark);
+}
+
+.brand-name {
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
 .content {
-  margin: 16px;
+  padding: var(--app-content-padding);
 }
 </style>

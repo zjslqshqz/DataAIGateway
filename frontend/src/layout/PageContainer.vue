@@ -1,7 +1,12 @@
 <template>
   <div class="page-container">
     <div class="page-header">
-      <h2 class="page-title">{{ title }}</h2>
+      <div class="page-heading">
+        <h2 class="page-title">{{ title }}</h2>
+        <p v-if="$slots.subtitle" class="page-subtitle">
+          <slot name="subtitle" />
+        </p>
+      </div>
       <div class="page-extra">
         <slot name="extra" />
       </div>
@@ -17,23 +22,38 @@ defineProps<{ title?: string }>()
 </script>
 
 <style scoped>
+/* 页面本身不再是白卡：内容区铺浅灰底，页面内的 a-card 负责承载内容（避免卡中卡）。 */
 .page-container {
-  background: var(--app-bg-container);
-  border-radius: 8px;
-  padding: 16px;
+  background: transparent;
+  padding: 0;
 }
 
 .page-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 16px;
   margin-bottom: 16px;
 }
 
 .page-title {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+.page-subtitle {
+  margin: 4px 0 0;
+  color: var(--app-text-tertiary);
+  font-size: 13px;
+}
+
+.page-extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

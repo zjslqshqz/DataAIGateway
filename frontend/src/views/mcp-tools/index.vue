@@ -2,51 +2,55 @@
   <PageContainer :title="$t('mcp.tools')">
     <a-row :gutter="16">
       <a-col :xs="24" :md="8">
-        <AsyncState
-          :loading="store.loading"
-          :empty="!store.tools.length"
-          :empty-text="$t('mcp.noTools')"
-          skeleton
-        >
-          <a-collapse v-model:active-key="activeGroups">
-            <a-collapse-panel v-for="g in groups" :key="g.key" :header="`${g.key} (${g.tools.length})`">
-              <div
-                v-for="tool in g.tools"
-                :key="tool.name"
-                class="tool-item"
-                data-testid="mcp-tool"
-                role="button"
-                tabindex="0"
-                :aria-pressed="selected?.name === tool.name"
-                :class="{ active: selected?.name === tool.name }"
-                @click="selected = tool"
-                @keydown.enter.prevent="selected = tool"
-                @keydown.space.prevent="selected = tool"
-              >
-                <span>{{ tool.name }}</span>
-                <!-- §20.7 #3：写工具危险标记，避免误当作只读工具调用 -->
-                <a-tag v-if="isWriteTool(tool.name)" color="red" class="danger-tag">
-                  {{ $t('mcp.writeToolBadge') }}
-                </a-tag>
-              </div>
-            </a-collapse-panel>
-          </a-collapse>
-        </AsyncState>
+        <a-card :bordered="false" class="surface-card">
+          <AsyncState
+            :loading="store.loading"
+            :empty="!store.tools.length"
+            :empty-text="$t('mcp.noTools')"
+            skeleton
+          >
+            <a-collapse v-model:active-key="activeGroups">
+              <a-collapse-panel v-for="g in groups" :key="g.key" :header="`${g.key} (${g.tools.length})`">
+                <div
+                  v-for="tool in g.tools"
+                  :key="tool.name"
+                  class="tool-item"
+                  data-testid="mcp-tool"
+                  role="button"
+                  tabindex="0"
+                  :aria-pressed="selected?.name === tool.name"
+                  :class="{ active: selected?.name === tool.name }"
+                  @click="selected = tool"
+                  @keydown.enter.prevent="selected = tool"
+                  @keydown.space.prevent="selected = tool"
+                >
+                  <span>{{ tool.name }}</span>
+                  <!-- §20.7 #3：写工具危险标记，避免误当作只读工具调用 -->
+                  <a-tag v-if="isWriteTool(tool.name)" color="red" class="danger-tag">
+                    {{ $t('mcp.writeToolBadge') }}
+                  </a-tag>
+                </div>
+              </a-collapse-panel>
+            </a-collapse>
+          </AsyncState>
+        </a-card>
 
         <SchemaBrowser class="schema-browser" :datasource-id="selectedGroup" />
       </a-col>
 
       <a-col :xs="24" :md="16">
         <ToolInvoker :tool="selected" :prefill="prefill" @called="onCalled" />
-        <a-divider>{{ $t('mcp.history') }}</a-divider>
-        <AsyncState :empty="!store.callHistory.length" :empty-text="$t('mcp.historyEmpty')">
-          <a-timeline>
-            <a-timeline-item v-for="h in store.callHistory" :key="h.id" :color="h.error ? 'red' : 'green'">
-              <b>{{ h.tool }}</b>
-              <div class="time">{{ formatTime(h.at) }}</div>
-            </a-timeline-item>
-          </a-timeline>
-        </AsyncState>
+        <a-card :bordered="false" class="surface-card history-card">
+          <a-divider>{{ $t('mcp.history') }}</a-divider>
+          <AsyncState :empty="!store.callHistory.length" :empty-text="$t('mcp.historyEmpty')">
+            <a-timeline>
+              <a-timeline-item v-for="h in store.callHistory" :key="h.id" :color="h.error ? 'red' : 'green'">
+                <b>{{ h.tool }}</b>
+                <div class="time">{{ formatTime(h.at) }}</div>
+              </a-timeline-item>
+            </a-timeline>
+          </AsyncState>
+        </a-card>
       </a-col>
     </a-row>
   </PageContainer>
@@ -155,7 +159,8 @@ function parseArgs(raw: unknown): Record<string, unknown> | null {
   font-weight: 600;
 }
 
-.schema-browser {
+.schema-browser,
+.history-card {
   margin-top: 16px;
 }
 

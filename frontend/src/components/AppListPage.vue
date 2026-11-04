@@ -4,45 +4,47 @@
       <slot name="extra" />
     </template>
 
-    <div v-if="$slots.filters" class="list-filters">
-      <slot name="filters" />
-    </div>
+    <a-card :bordered="false" class="list-card">
+      <div v-if="$slots.filters" class="list-filters">
+        <slot name="filters" />
+      </div>
 
-    <slot name="prepend" />
+      <slot name="prepend" />
 
-    <a-result
-      v-if="error"
-      class="list-error"
-      status="error"
-      :title="$t('error.loadFailed')"
-      :sub-title="error"
-    >
-      <template #extra>
-        <a-button type="primary" @click="onRetry">{{ $t('common.retry') }}</a-button>
-      </template>
-    </a-result>
+      <a-result
+        v-if="error"
+        class="list-error"
+        status="error"
+        :title="$t('error.loadFailed')"
+        :sub-title="error"
+      >
+        <template #extra>
+          <a-button type="primary" @click="onRetry">{{ $t('common.retry') }}</a-button>
+        </template>
+      </a-result>
 
-    <a-table
-      v-else
-      :data-source="dataSource"
-      :loading="loading"
-      :row-key="rowKey"
-      :pagination="pagination"
-      :size="size"
-      :row-selection="rowSelection"
-      :scroll="scrollX ? { x: scrollX } : undefined"
-      @change="onChange"
-    >
-      <slot />
-      <template v-if="$slots.expandedRowRender" #expandedRowRender="{ record }">
-        <slot name="expandedRowRender" :record="record" />
-      </template>
-      <template #emptyText>
-        <slot name="empty">{{ emptyText || $t('common.empty') }}</slot>
-      </template>
-    </a-table>
+      <a-table
+        v-else
+        :data-source="dataSource"
+        :loading="loading"
+        :row-key="rowKey"
+        :pagination="pagination"
+        :size="size"
+        :row-selection="rowSelection"
+        :scroll="scrollX ? { x: scrollX } : undefined"
+        @change="onChange"
+      >
+        <slot />
+        <template v-if="$slots.expandedRowRender" #expandedRowRender="{ record }">
+          <slot name="expandedRowRender" :record="record" />
+        </template>
+        <template #emptyText>
+          <slot name="empty">{{ emptyText || $t('common.empty') }}</slot>
+        </template>
+      </a-table>
 
-    <slot name="append" />
+      <slot name="append" />
+    </a-card>
   </PageContainer>
 </template>
 
@@ -110,6 +112,11 @@ function onRetry() {
 </script>
 
 <style scoped>
+.list-card {
+  border-radius: var(--app-radius-lg);
+  box-shadow: var(--app-shadow-sm);
+}
+
 .list-error {
   padding: 24px 0;
 }

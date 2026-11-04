@@ -21,10 +21,22 @@ export const DEFAULT_PRIMARY_COLOR = '#1677ff'
 /** 可选主题色（设置页色板）。 */
 export const PRIMARY_COLORS = ['#1677ff', '#722ed1', '#13c2c2', '#52c41a', '#fa8c16', '#eb2f96'] as const
 
-/** 基线 token（圆角 / 字号 / 控件高度 + 语义色）。 */
+/**
+ * 字体栈：系统字体优先（不引入外部字体依赖，§16.3），显式补中文字体，
+ * 避免落到 generic `sans-serif` 导致 Windows / macOS / Linux 三端字形不一致。
+ */
+export const FONT_SANS =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
+
+/** 等宽字体：代码块 / JSON 片段 / 资源 URI。 */
+export const FONT_MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace'
+
+/** 基线 token（圆角 / 字号 / 控件高度 + 语义色 + 字体）。 */
 export const BASE_TOKEN = {
   borderRadius: 8,
+  borderRadiusLG: 12,
   fontSize: 14,
+  fontFamily: FONT_SANS,
   controlHeight: 32,
   colorSuccess: SEMANTIC_COLORS.success,
   colorWarning: SEMANTIC_COLORS.warning,

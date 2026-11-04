@@ -1,0 +1,96 @@
+/*
+ * 全局基础样式（补充 antd reset）。
+ *
+ * 只做「所有页面共享」的事：字体 / 页面底色 / 数字对齐 / 键盘焦点 / 减弱动效。
+ * 色值与尺寸一律引用 tokens.css，页面里不得重复定义。
+ */
+
+html,
+body,
+#app {
+  min-height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--app-bg-layout);
+  color: rgb(0 0 0 / 88%);
+  font-family: var(--app-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizelegibility;
+}
+
+html[data-theme='dark'] body {
+  color: rgb(255 255 255 / 88%);
+}
+
+::selection {
+  background: rgb(22 119 255 / 18%);
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--app-font-mono);
+}
+
+/* 数据密集型界面：数字等宽，表格 / 统计值纵向对齐。 */
+.ant-table,
+.ant-statistic-content,
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 页面内卡片密度：列表 / KPI / 通用面 / 登录卡片统一内边距（避免 scoped :deep 穿透）。 */
+.list-card > .ant-card-body,
+.stat-card > .ant-card-body,
+.surface-card > .ant-card-body {
+  padding: 16px;
+}
+
+.surface-card {
+  border-radius: var(--app-radius-lg);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.login-card > .ant-card-body {
+  padding: 28px;
+}
+
+/* 列表筛选栏：窄屏换行，日期区间不撑破卡片（各页 inline 表单共用）。 */
+.list-filters .ant-form-inline {
+  display: flex;
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.list-filters .ant-form-item {
+  max-width: 100%;
+  margin-inline-end: 12px;
+}
+
+.ant-picker-range {
+  max-width: 100%;
+}
+
+/* 链接与自定义可聚焦元素补可见焦点环（antd 控件自身已有 focus-visible 样式）。 */
+a:focus-visible,
+[tabindex]:not(.ant-btn):focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* 动画只用于反馈，且尊重系统「减弱动效」。 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
