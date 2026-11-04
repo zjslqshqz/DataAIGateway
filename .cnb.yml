@@ -1105,14 +1105,27 @@ $:
           timeout: 5m
           script: docker login -u "${CNB_TOKEN_USER_NAME}" -p "${CNB_TOKEN}" "${CNB_DOCKER_REGISTRY}"
         - name: create and push multi-arch manifest
-          # imagetools 只搬 manifest 引用，不传层，10m 足够
+          # imagetools 只搬 manifest/config 引用（不传层）；但跨 tag 合成仍要访问
+          # 制品库拷贝 blob，实测出现过 `unexpected EOF` 的瞬时失败（cnb-dqp-1k6it2qsg），
+          # 故固定 30s 间隔重试，最多 3 次（10m 总预算内）。
           timeout: 10m
           script: |
-            docker buildx imagetools create \
+            set -eu
+            attempt=1
+            until docker buildx imagetools create \
               -t "${IMAGE}:${CNB_BRANCH}" \
               -t "${IMAGE}:latest" \
               "${IMAGE}:${CNB_BRANCH}-amd64" \
               "${IMAGE}:${CNB_BRANCH}-arm64"
+            do
+              if [ "$attempt" -ge 3 ]; then
+                echo "imagetools create failed after ${attempt} attempts" >&2
+                exit 1
+              fi
+              attempt=$((attempt + 1))
+              echo "imagetools create failed; retry ${attempt}/3 in 30s" >&2
+              sleep 30
+            done
 
         # CI4：把本次发布产物的**不可变引用**落成文件 + 日志。
         # tag（<Tag> / latest）会被下一次发布覆盖，`<image>@sha256:…` 不会；

@@ -79,3 +79,11 @@ git commit -am "chore(release): 对齐版本号到 v0.1.1"
 - 真集群拉取多架构镜像（本沙箱无集群）。
 - `latest` 的语义是「最近一次 tag 发布」，没有稳定性承诺；生产请固定 digest（`released-image.txt`）。
 - 版本对齐是**手工步骤**（`auto_tag` 已于 2026-11-01 移除）；「补跑已有 tag」也不会自动对齐。
+
+## 7. 已知失败模式（2026-11-04）
+
+- **`release-manifest` 的 `create and push multi-arch manifest` 失败，日志含**
+  `copy sha256:… unexpected EOF`：制品库在跨 tag 拷贝 manifest/config blob 时瞬时断开
+  （实例 `cnb-dqp-1k6it2qsg` / tag `v0.0.4`，839ms 即失败；同构建的 amd64、arm64 均成功）。
+  流水线已改为**固定 30s 间隔、最多 3 次**重试（`.cnb.yml`）；仍失败时优先重跑该 pipeline，
+  **不要重新打 tag**——架构镜像 `-amd64` / `-arm64` 已推送成功，重跑只重做合成与后续 SBOM。
