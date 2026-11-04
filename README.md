@@ -298,10 +298,15 @@ helm upgrade --install dataaigateway deploy/helm/dataaigateway \
 - 迁移 Job 是 `pre-install,pre-upgrade` hook：失败则整次发布中止；应用模板自动注入 `PLATFORM_SKIP_MIGRATE=1`，且配置/Secret 变更通过 checksum 注解自动滚动（手写清单要手动 `rollout restart`）。
 - `secrets.existingSecret` 默认指向 `dataaigateway-secrets`（与手写清单同一套）；`secrets.create=true` 只建议用于本地演示（值会进 Helm release 记录）。
 
-**开 HPA（`--set autoscaling.enabled=true`）的两个硬前提**：
+**多副本支持边界（开 HPA 前必读）**
+
+生产缺省是**单副本**（`replicaCount: 1` + `strategy: Recreate`）。扩副本前须同时满足下面三条，否则行为与单副本不一致：
 
 1. **审计归档卷必须 ReadWriteMany**：RWO 卷跨节点挂载会 Multi-Attach。chart 在 `autoscaling.enabled=true` + `accessMode=ReadWriteOnce` 时直接渲染失败（模板 `fail` 守卫），CI 里有对应反向用例。没有 RWX 存储类就保持单副本。
-2. **后台循环随副本各跑一份**：审计保留清理、数据源池对账每个副本都会跑。池对账幂等；审计清理按租户分段、删除幂等，但归档 CSV 可能重复导出。限流桶与进行中的查询是进程内存态，扩缩容会重置——这是「单进程内限流」的已知取舍（见 `docs/progress.md` §7）。
+2. **后台循环：只有审计清理是单写者**：v5 P1（#185）起，审计保留清理由 PG 咨询锁选主、全集群单写者；数据源池对账 / 会话事务 reaper / 联邦刷新**按设计每副本各跑一份**，用于让本副本的进程内状态在一个 30s 周期内收敛（幂等，不是缺陷）。~~所有后台循环各跑一份~~（2026-11-01 前的旧描述）已不成立。
+3. **限流与配额是进程内计数**：N 个副本时全局实际上限 ≈ **N × `rate_limit.global_qps`**，且扩缩容会重置令牌桶。需要严格全局 QPS 时只能保持单副本，或按「目标值 / N」下调该配置；共享令牌桶（PG / Redis）属 v5 非目标、**尚未排期**。会话事务（`mcp.session_transactions_enabled`）同理是进程内存态，多副本必须保持关闭。
+
+> 数据面（`role=data`）恒为 **1 active + 1 standby**（PG 咨询锁 `dataaigateway:dataplane`），不随本 Deployment 的 HPA 扩缩。完整口径见 `docs/progress.md` §7 #63。
 
 `autoscaling.enabled=false`（默认）时 chart 与手写清单行为一致：`replicas: 1` + `strategy: Recreate`。
 

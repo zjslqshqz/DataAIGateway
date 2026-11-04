@@ -89,6 +89,7 @@ config/   默认配置 default.yaml
 
 - **限流在工具调用路径上统一生效**：`McpRouter::dispatch` 上的 `ToolGovernor` 先查全局 QPS、再查按数据源 QPS（各自一个令牌桶，存于 `DashMap`）。admin API 与 MCP 两种传输都经过这里，故判定只有一处、不会漂移。超限返回 **429**（`GatewayError::RateLimited`，payload 为耗尽的数据源 id；全局桶为 `__global__`）。
 - QPS 值**每次调用实时读取热重载配置**，所以 `PUT /api/v1/settings` 改 `rate_limit.*`（或直接改配置文件）都**立即生效、无需重启**；`per_datasource_qps = 0` 表示关闭按数据源限流。
+- **计数在进程内（多副本注意）**：令牌桶与每日配额计数都在进程内存（`platform-gateway/src/middleware/rate_limit.rs`、`ToolGovernor`），N 个副本时全局实际 QPS 上限 ≈ **N × 配置值**，扩缩容还会重置桶。生产缺省单副本；需要严格全局上限时按「目标值 / N」下调 `rate_limit.global_qps`，共享令牌桶未排期（完整边界见 §7 #63）。
 - **审计**：每次工具调用（含被守卫拒绝、被限流的失败调用）落一条 `audit_logs` 记录——租户/用户/工具名/数据源/参数/行数/耗时/状态（`ok` / `error` / `rejected`），由 `StorageAuditSink` 写入；`audit.enabled = false` 时不写。审计为 best-effort：写库失败只记日志，不影响调用结果。
 - 查询侧：分页 + 按时间、工具名、状态、数据源筛选；支持 **CSV 导出**。
 
@@ -823,6 +824,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **P1 后台单一写者（#161，**2026-11-01 修订**）**：`leader.rs` 用 PG 咨询锁 `hashtext('dataaigateway:worker')` 选主，锁绑定专用连接。初版把四个循环全部挂在锁上；后续核对发现其中三个维护的是**进程本地状态**，挂锁会让 standby / follower 永久陈旧（standby 的注册表只在启动时对账一次），已按 §34.2 修订契约：**只有审计保留清理**保持单写者，reconcile / reaper / 联邦刷新改为每副本执行（代码同批落地：`reconcile.rs` / `transactions.rs` / `federation.rs` 去掉 `is_leader()` 门禁，用例见 `platform-server --test per_replica_loops`）。`runtime.leadership_enabled=false` 仍表示「全局副作用由所有副本执行」（单实例 / 排障用，多副本不安全）。
     - **可观测（#162）**：`platform_background_leader{lock}` gauge（获取 / 丢失 / 连接失败时更新）+ `deploy/prometheus/alerts.yaml` 的 `BackgroundWriterMissing`（`sum(...) by (job) == 0` 持续 5m；必须 sum，单副本 follower 属正常）。
     - **门禁**：`platform-storage --test state_version` 与 `platform-server --bin platform-server leader::tests` 都在 `db-tests` 实跑（真 PG16）；契约 §34.5 的两条反向用例（去掉 bump / `try_acquire` 恒真）随实现合入。
+
+63. **多副本支持边界定稿（2026-11-04）**：此前「限流 × N 是正确性缺陷」（`dev-plan-v5` §2 非目标）、README「后台循环随副本各跑一份」（2026-11-01 #185 后已过时）与代码三方口径不一致，本批统一并以文档定稿（**不改代码行为**）。
+    - **支持形态**：控制面 `role=control` 可 N 副本（无状态）；数据面 `role=data` 恒为 1 active + 1 standby（PG 咨询锁 `dataaigateway:dataplane`，standby 不监听 3001）；`role=all` 缺省即单实例形态。**生产缺省单副本**——手写 k8s 清单与 Helm 默认都是 `replicas: 1`。
+    - **后台循环（按 #185 修订后的实现）**：**只有审计保留清理**是单写者；数据源池对账 / 事务 reaper / 联邦刷新按设计每副本执行，用于本副本进程内状态在 30s 内收敛（幂等）。README §2.4 与 `deploy/helm/.../values.yaml`、`deploy/k8s/deployment.yaml` 头注释的旧描述已同步改正。
+    - **限流与配额**：令牌桶在进程内，N 副本 ⇒ 全局实际 QPS ≈ **N × 配置值**，扩缩容重置桶。需要硬全局上限时：保持单副本，或按「目标值 / N」下调 `rate_limit.global_qps`。共享令牌桶（PG / Redis）属 v5 非目标，**未排期**（v6 候选，需另行决策）。
+    - **会话事务**：进程内存态，多副本必须保持 `mcp.session_transactions_enabled=false`（§20.5 既有约束，此处一并写明）。
+    - **未验证**：控制面 N>1 的实跑（含「限流放大 N 倍」的实测）与真集群扩缩容仍未做；本条是口径定稿，不构成对多副本正确性的承诺。
 
 ---
 

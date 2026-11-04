@@ -17,7 +17,8 @@
 #   - 迁移已拆到独立 Job（job-migrate.yaml，CI5b-3）：本 Deployment 带
 #     PLATFORM_SKIP_MIGRATE=1，副本启动时**不再**迁移，只校验 schema 是否落后。
 #     因此多副本在原理上是安全的；但真正开 HPA 还要求审计归档卷可被多副本同时挂载
-#     （pvc.yaml 的 accessMode 需改成 ReadWriteMany），且后台循环会随副本各跑一份。
+#     （pvc.yaml 的 accessMode 需改成 ReadWriteMany），且限流 / 配额计数在进程内
+#     （N 副本 ≈ N × 配置值，见 README §2.4 与 docs/progress.md §7 #63）。
 #     推荐路径是用 Helm chart（deploy/helm/dataaigateway，autoscaling.enabled=true 会
 #     自动校验 accessMode）。手写清单保持 replicas: 1 + Recreate 作为最小可用形态。
 #   - **数据面主备（v5 P2b，interfaces §35）只做在 Helm 里**：`--set dataPlane.enabled=true`
