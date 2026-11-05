@@ -91,9 +91,10 @@ test('用量页：真实调用计入总量与排行，切窗口后仍可见', as
         by_datasource: Array<{ name: string; calls: number }>
       }
     }
-    const toolName = `${id}_list_tables`
     expect(apiBody.data.total, '总调用量应包含刚才的 2 次').toBeGreaterThanOrEqual(2)
-    expect(apiBody.data.by_tool.map((x) => x.name)).toContain(toolName)
+    // 用量按「裸工具名」聚合（数据源维度在 by_datasource 里），不是 `<id>_list_tables`
+    const toolBucket = apiBody.data.by_tool.find((x) => x.name === 'list_tables')
+    expect(toolBucket?.calls ?? 0, 'list_tables 应累计到 2 次').toBeGreaterThanOrEqual(2)
     expect(apiBody.data.by_datasource.map((x) => x.name)).toContain(id)
 
     // 页面：总量 + 两张排行表
@@ -104,13 +105,13 @@ test('用量页：真实调用计入总量与排行，切窗口后仍可见', as
     const totalText = await page.getByTestId('usage-total').innerText()
     const total = Number((totalText.match(/\d+/) ?? ['0'])[0])
     expect(total, '页面总调用量应 ≥ 2').toBeGreaterThanOrEqual(2)
-    await expect(page.getByTestId('usage-by-tool')).toContainText(toolName)
+    await expect(page.getByTestId('usage-by-tool')).toContainText('list_tables')
     await expect(page.getByTestId('usage-by-datasource')).toContainText(id)
     await expect(page.getByText(/Uncaught|TypeError|Cannot read/)).toHaveCount(0)
 
     // 切到 90 天：窗口变化后仍能读回同一条用量
     await page.locator('.ant-radio-button-wrapper', { hasText: '90' }).click()
-    await expect(page.getByTestId('usage-by-tool')).toContainText(toolName)
+    await expect(page.getByTestId('usage-by-tool')).toContainText('list_tables')
     await expect(page.locator('.ant-result-error')).toHaveCount(0)
   } finally {
     await removeDatasource(request, token!, id)
