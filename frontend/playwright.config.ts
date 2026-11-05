@@ -24,7 +24,9 @@ const ciWorkers = (() => {
 
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: true,
+  // 同一文件内的用例共享后端状态（如 17 的两条设置写入会互相覆盖），
+  // 多 worker 下必须保持文件内顺序；文件之间仍并行。
+  fullyParallel: false,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   workers: process.env.CI ? ciWorkers : undefined,
