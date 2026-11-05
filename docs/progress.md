@@ -981,6 +981,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **文档**：README（env 表 + 快速开始）、`.env.example`、`config/default.yaml` 注释、`nginx.allinone.conf` 说明（透传 `$host` 的前提）。
     - **生效条件**：需下一次镜像发布；当前 `v0.0.4` 可先用上游反代把 `Host` 改写为 `127.0.0.1` 临时绕过。
 
+86. **基础镜像 apt 安全更新须显式升级（2026-11-05，PR #220 已合入 `main`）**：`v0.0.5` tag 发布 `cnb-d1o-1k6l5g1bg` 红在 `release-amd64` 的 `trivy image (blocking)`——2 个 HIGH（`CVE-2026-109518`，`apt` / `libapt-pkg7.0` `3.0.3 → 3.0.4`）；`release-manifest` 的 `await amd64` 是级联死锁（`Deadlock detected: key "built-amd64" cannot be resolved`），非独立故障，修好 amd64 即恢复。
+    - **持久约束**：官方 `debian:trixie-slim` 按 `trixie/main` **快照**构建，只含 main 中的包版本；Debian 安全修复先进 `trixie-security`，要等官方镜像下次重建才会进基础层。实测原 pin `62bd423a…`（2026-10-20）与当时最新 `f6b08b09…`（2026-10-27）内 apt **均为 3.0.3**——故「只刷新 digest」修不了；trivy `--ignore-unfixed` 只拦「上游已有修复版本却没升」，此 CVE 有 3.0.4 就必然判红。今后同类 CVE 同理，不能只靠重 pin digest。
+    - **修复**（`deploy/Dockerfile.allinone` 运行阶段）：① 基础镜像 digest `62bd423a…` → `f6b08b09…`；② 同一 `RUN` 内加 `apt-get install -y --only-upgrade apt libapt-pkg7.0`，显式从 `trixie-security` 升到 3.0.4。已随 **PR #220** 合入 `main`（`3ad1606`）。
+    - **反向用例**（CI 同款 `aquasec/trivy@sha256:91c3a842…` 0.60 + 同参数 `--severity HIGH,CRITICAL --ignore-unfixed --ignorefile --exit-code 1`）：去掉改动（旧 digest + 删掉升级行）→ **exit 1 / 2 HIGH**，报告与失败构建完全一致；本次改动 → **exit 0 / 0 漏洞**。
+    - **验证**：完整 `docker build -f deploy/Dockerfile.allinone` 2m51s 成功；镜像内 `apt 3.0.4`；真实制品镜像 trivy **exit 0 / 0 漏洞**（debian 13.7，127 包）；非 root `nginx -t` 通过；两份 `docker compose config -q` 通过；PR #220 CI 全绿（`security-ci` 58.7s / `image-build-ci` 1m14s，其余按 `ifModify` skipped）。
+    - **未验证**：arm64 原生构建与扫描（按 `docs/progress.md §5.3` 注，amd64 runner 无 QEMU 不扫 arm64，属既有设计，非本次引入）。
+    - **生效条件**：需下一次 tag 发布；已失败的 `v0.0.5` 发布不会自愈，需在 `main` 上重新打 tag 触发发布。
+
 ---
 
 ## 8. 配置与环境变量
