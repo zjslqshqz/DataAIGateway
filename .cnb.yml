@@ -901,7 +901,14 @@ main:
             ls node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@*/node_modules/@rolldown/binding-linux-x64-gnu/*.node >/dev/null 2>&1 \
               && echo "rolldown native binding OK" \
               || echo "WARN: rolldown native binding missing"
-            pnpm e2e
+            # 5) worker 数按用例数计算：每 20 个 test 1 个 worker（至少 1）。
+            #    --list 不启动 webServer；用例数从 JSON 报告递归统计（suites → specs）。
+            E2E_TESTS=$(pnpm exec playwright test --list --reporter=json 2>/dev/null \
+              | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);let n=0;const walk=x=>{for(const y of x.suites||[])walk(y);n+=(x.specs||[]).length};walk(j);process.stdout.write(String(n))}catch{process.stdout.write("0")}})')
+            E2E_WORKERS=$(( (E2E_TESTS + 19) / 20 ))
+            [ "$E2E_WORKERS" -ge 1 ] || E2E_WORKERS=1
+            echo "e2e: ${E2E_TESTS} tests → ${E2E_WORKERS} workers"
+            E2E_WORKERS="$E2E_WORKERS" pnpm e2e
 
       # ── CI2：e2e 失败时把 Playwright 报告/trace 打包上传为 commit 附件。
       #    背景：trace/video/screenshot 只在失败时产出（playwright.config.ts：

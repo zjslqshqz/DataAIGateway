@@ -13,12 +13,21 @@ const PORT = Number(process.env.E2E_PORT ?? 5173)
 const BASE_URL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`
 const reuse = !process.env.CI && !process.env.E2E_BASE_URL
 
+/**
+ * CI worker 数由 `.cnb.yml` 的 e2e stage 按用例数计算后经 E2E_WORKERS 传入：
+ * 每 20 个 test 1 个 worker（至少 1）。未设置时保持单 worker。
+ */
+const ciWorkers = (() => {
+  const raw = Number(process.env.E2E_WORKERS)
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 1
+})()
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  workers: process.env.CI ? ciWorkers : undefined,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   timeout: 30_000,
   expect: { timeout: 5_000 },
@@ -30,7 +39,17 @@ export default defineConfig({
     actionTimeout: 10_000,
     locale: 'zh-CN',
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  // 02 注册的数据源是 04/05/10/11 的前置（否则这些用例会静默 skip）。
+  // 并行时不能靠文件执行顺序，改为 setup project 显式串行：先跑 02，再并行其余。
+  projects: [
+    { name: 'setup', testMatch: /02-datasource\.spec\.ts/ },
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+      dependencies: ['setup'],
+      testIgnore: /02-datasource\.spec\.ts/,
+    },
+  ],
   webServer: process.env.E2E_BASE_URL
     ? undefined
     : {
