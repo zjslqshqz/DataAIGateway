@@ -70,7 +70,7 @@
           </a-radio-group>
 
           <a-form-item :label="$t('mcpDebug.host')" class="block">
-            <a-input v-model:value="host" style="max-width: 260px" />
+            <a-input v-model:value="host" style="max-width: 260px" data-testid="debug-host" />
           </a-form-item>
 
           <a-alert
@@ -143,7 +143,9 @@ const auditStore = useAuditStore()
 
 const templates = ref<ToolTemplate[]>([])
 const transport = ref<'http' | 'stdio'>('http')
-const host = ref('localhost:3001')
+// 默认取当前页面 origin（含端口），部署后无需手改：单镜像形态下 nginx 已把
+// /mcp 反代到 3001，独立部署同理由入口反代。用户仍可手动覆盖。
+const host = ref(window.location.host)
 const snippetCopied = ref(false)
 const skillCopied = ref(false)
 const skillOpen = ref(false)
@@ -167,7 +169,8 @@ const snippet = computed(() => (transport.value === 'http' ? httpSnippet() : std
 const skill = computed(() => skillTemplate.replaceAll('__MCP_URL__', httpUrl()))
 
 function httpUrl(): string {
-  return `http://${host.value}/mcp`
+  // 协议跟随页面（https 部署不能生成 http 地址）；host 取自输入框，可手动覆盖。
+  return `${window.location.protocol}//${host.value.trim()}/mcp`
 }
 
 function httpSnippet(): string {
