@@ -44,6 +44,20 @@ async function removeDatasource(request: APIRequestContext, token: string, id: s
   })
 }
 
+/**
+ * 用量计数只在工具配了 `daily_quota` 时累加（Governor 的 fast path 不为未配置工具写库）。
+ * 先置一个足够大的配额，再调两次，才能让 `tool_usage_daily` 真正有数。
+ */
+async function setDailyQuota(request: APIRequestContext, token: string, id: string, quota = 5) {
+  const name = `${id}_list_tables`
+  const res = await request.put(`/api/v1/mcp/tools/${encodeURIComponent(name)}/policy`, {
+    headers: auth(token),
+    data: { enabled: true, daily_quota: quota },
+    failOnStatusCode: false,
+  })
+  expect(res.status(), `PUT ${name} 的 daily_quota 应为 200`).toBe(200)
+}
+
 /** 通过 REST 镜像调一次工具：这条调用会同时进审计与 `tool_usage_daily`。 */
 async function callListTables(request: APIRequestContext, token: string, id: string) {
   const name = `${id}_list_tables`
@@ -63,6 +77,7 @@ test('用量页：真实调用计入总量与排行，切窗口后仍可见', as
   await createDatasource(request, token!, id)
 
   try {
+    await setDailyQuota(request, token!, id)
     await callListTables(request, token!, id)
     await callListTables(request, token!, id)
 
