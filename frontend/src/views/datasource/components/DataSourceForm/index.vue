@@ -159,13 +159,16 @@
       </a-form-item>
     </a-form>
     <template #footer>
-      <a-button @click="close">{{ $t('common.cancel') }}</a-button>
-      <a-button data-testid="ds-test" :loading="testing" @click="onTest">{{
-        $t('datasource.testConnection')
-      }}</a-button>
-      <a-button type="primary" data-testid="ds-save" :loading="saving" @click="onSave">{{
-        $t('common.save')
-      }}</a-button>
+      <!-- 三个按钮必须包 a-space：覆盖默认 footer 后丢失了默认的按钮间距。 -->
+      <a-space>
+        <a-button @click="close">{{ $t('common.cancel') }}</a-button>
+        <a-button data-testid="ds-test" :loading="testing" @click="onTest">{{
+          $t('datasource.testConnection')
+        }}</a-button>
+        <a-button type="primary" data-testid="ds-save" :loading="saving" @click="onSave">{{
+          $t('common.save')
+        }}</a-button>
+      </a-space>
     </template>
   </FormDrawer>
 </template>
