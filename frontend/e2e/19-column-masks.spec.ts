@@ -30,6 +30,8 @@ test('列脱敏：添加 email → 保存 → 重开可见 → 删除', async ({
 
   // §25.8 试算：**保存之前**就能看到效果，靠显式传 strategy（库里此刻没有这条掩码）
   const maskRow = page.locator('[data-testid="mask-table"] tr', { hasText: 'email' }).first()
+  // 并行下新增行渲染可能晚于点击，先等行出现再操作下拉。
+  await expect(maskRow).toBeVisible({ timeout: 15_000 })
   await maskRow.locator('.ant-select').click()
   await page.locator('.ant-select-item-option').filter({ hasText: '保留首尾' }).click()
   await page.getByTestId('mask-preview').first().click()

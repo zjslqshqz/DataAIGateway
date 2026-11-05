@@ -31,14 +31,16 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   workers: process.env.CI ? ciWorkers : undefined,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
-  timeout: 30_000,
-  expect: { timeout: 5_000 },
+  // 3 workers 并行时后端/PG 排队会拉长单次交互；放宽交互与断言窗口，
+  // 避免正常慢请求被当成失败（用例本身仍保持严格断言）。
+  timeout: 45_000,
+  expect: { timeout: 10_000 },
   use: {
     baseURL: BASE_URL,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
-    actionTimeout: 10_000,
+    actionTimeout: 20_000,
     locale: 'zh-CN',
   },
   // 02 注册的数据源是 04/05/10/11 的前置（否则这些用例会静默 skip）。

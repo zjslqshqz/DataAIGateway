@@ -137,7 +137,12 @@ test('设置页：per_datasource_qps 可填 0（关闭按数据源限流）并�
 
   try {
     await uiLogin(page)
+    // 并行下 GET /settings 可能晚于输入：先等首屏设置加载完再填，避免异步回填把 0 覆盖回旧值。
+    const settingsLoaded = page
+      .waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(SETTINGS_PATH))
+      .catch(() => null)
     await page.goto('/settings')
+    await settingsLoaded
     await page.getByRole('tab', { name: '限流' }).click()
 
     const input = page.getByTestId('settings-per-ds-qps')
