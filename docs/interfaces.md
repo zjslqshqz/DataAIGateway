@@ -1700,25 +1700,28 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
   "to": "2026-10-29",
   "total": 1234,
   "by_day":        [ { "name": "2026-10-23", "calls": 10 } ],
-  "by_tool":       [ { "name": "ds1_list_tables", "calls": 5 } ],
+  "by_tool":       [ { "name": "list_tables", "calls": 5 } ],
   "by_datasource": [ { "name": "ds1", "calls": 5 } ]
 }
 ```
 
 - `from` / `to` 为 UTC 日期（含两端），`to` = 今天；`days` 之外的时间窗**不返回**。
 - `by_day` 按日期升序；`by_tool` / `by_datasource` 按调用数降序，**各取前 20**，同数按名称升序（稳定）。
+- `by_tool.name` 是**裸工具名**（如 `list_tables`，与 `tool_usage_daily.tool_name` 一致）；数据源维度由 `by_datasource` 给出，两者不做拼接。
 - `days` 非整数或不在 `1..=90` ⇒ **400**。
 - 无数据 ⇒ `total = 0`、三个数组为空（不是 404）。
 
 ### 24.2 数据来源与口径
 
 - 唯一来源是 `tool_usage_daily`（§10.2 的配额计数器），因此口径是**成功进入治理层的工具调用次数**：被限流 / 被策略拒绝 / 404 的调用**不计数**。
+- **计数与配额解耦（2026-11-05 澄清）**：只要通过治理准入就计数，**无论该工具是否配置 `daily_quota`**；配置了配额的调用在准入前先校验预算，不配置的走同一张计数表。
 - 只按 `tenant_id` 过滤；**本端点不做跨租户汇总**。平台级的跨租户视图在 §29 的独立路由上，且只含计数（不含工具 / 数据源明细）。
 - 不做预聚合表、不加缓存：一张按 `(tenant_id, day)` 前缀扫描的小表，直接聚合。
 
 ### 24.3 兼容性
 
 - 纯新增端点与响应；无迁移、无表结构变更、无既有响应变化。
+- **2026-11-05 口径澄清**：此前实现只在工具配置 `daily_quota` 时累加计数，导致未配配额的工具在 `/usage` 恒为 0；现改为「准入即计数」。`by_tool.name` 明确为裸工具名。响应字段与错误码不变，升级无需迁移；存量计数保持原值。
 - 指标/治理点：读取路径为只读聚合，不新增后台任务，因此按 DoD 不需要新指标。
 
 ### 24.4 验收与反向用例
@@ -1727,6 +1730,7 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 - `usage_summary_is_tenant_scoped`：另一租户写入更大的计数，断言不出现在本租户响应里。**反向**：去掉 `tenant_id` 过滤 ⇒ 该用例变红。
 - `usage_rejects_out_of_range_days`：`days=0` 与 `days=91` ⇒ 400。
 - `usage_defaults_to_seven_days`：不传 `days` ⇒ `days=7`、`to=from+6`。
+- `dispatch_counts_usage_without_a_daily_quota` / `record_usage_counts_calls_without_a_daily_quota`：未配置 `daily_quota` 的工具，准入后同样计数。**反向**：去掉 `McpRouter::dispatch` 里的 `record_usage` 调用或让 `record_usage` 空转 ⇒ 两条用例变红。
 
 ## 25. M12 B4 列级脱敏（2026-10-29 冻结）
 

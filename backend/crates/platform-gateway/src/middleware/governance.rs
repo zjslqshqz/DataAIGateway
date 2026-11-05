@@ -79,10 +79,12 @@ impl ToolGovernor {
     /// Enforce the per-tool daily quota, when one is configured and a counter
     /// sink is attached (interfaces v2 §10.2).
     ///
-    /// Reads the UTC day's count, refuses (without counting) once the budget is
-    /// spent, and otherwise atomically counts the call. No-op when the tool has
-    /// no `daily_quota` or no [`QuotaSink`] is attached, so the fast path never
-    /// touches storage for unconfigured tools.
+    /// Reads the UTC day's count and refuses once the budget is spent. No-op
+    /// when the tool has no `daily_quota` or no [`QuotaSink`] is attached, so
+    /// the fast path never touches storage for unconfigured tools. Counting is
+    /// **not** done here — every admitted call goes through
+    /// [`Self::record_usage`], so `/usage` reflects traffic even without a quota
+    /// (interfaces §24.2).
     pub async fn check_daily_quota(
         &self,
         ctx: &TenantContext,
@@ -109,6 +111,24 @@ impl ToolGovernor {
             ))
             .into());
         }
+        Ok(())
+    }
+
+    /// Count one admitted call in `tool_usage_daily` (§24.2).
+    ///
+    /// Unlike [`Self::check_daily_quota`], this does **not** depend on a
+    /// per-tool policy: every call that passed governance is counted, otherwise
+    /// `/usage` would stay empty for tools without a daily quota.
+    pub async fn record_usage(
+        &self,
+        ctx: &TenantContext,
+        datasource_id: &str,
+        tool: &str,
+    ) -> Result<(), GatewayError> {
+        let Some(quota) = &self.quota else {
+            return Ok(());
+        };
+        let day = chrono::Utc::now().date_naive();
         quota.bump(&ctx.tenant_id, datasource_id, tool, day).await?;
         Ok(())
     }
@@ -255,7 +275,9 @@ fn rows_of(value: &Value) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_core::{AppConfig, Role};
+    use chrono::NaiveDate;
+    use platform_core::{AppConfig, QuotaSink, Role};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -514,5 +536,52 @@ rate_limit:
             .check_daily_quota(&ctx(), "prod-pg", "execute_query")
             .await
             .is_ok());
+    }
+
+    #[derive(Default)]
+    struct CountingQuotaSink {
+        bumps: AtomicU64,
+    }
+
+    #[async_trait::async_trait]
+    impl QuotaSink for CountingQuotaSink {
+        async fn used(
+            &self,
+            _tenant_id: &str,
+            _datasource_id: &str,
+            _tool_name: &str,
+            _day: NaiveDate,
+        ) -> Result<u64, PlatformError> {
+            Ok(0)
+        }
+
+        async fn bump(
+            &self,
+            _tenant_id: &str,
+            _datasource_id: &str,
+            _tool_name: &str,
+            _day: NaiveDate,
+        ) -> Result<u64, PlatformError> {
+            Ok(self.bumps.fetch_add(1, Ordering::SeqCst) + 1)
+        }
+    }
+
+    /// §24.2: 计数与配额解耦——没有 daily_quota 的工具，准入后也要计数。
+    /// 反向：把路由里的 `record_usage` 去掉，下面的断言会停在 0。
+    #[tokio::test]
+    async fn record_usage_counts_calls_without_a_daily_quota() {
+        let sink = Arc::new(CountingQuotaSink::default());
+        let (gov, _) = governor(true);
+        let gov = gov.with_quota(sink.clone());
+
+        gov.check_daily_quota(&ctx(), "prod-pg", "list_tables")
+            .await
+            .unwrap();
+        assert_eq!(sink.bumps.load(Ordering::SeqCst), 0, "check 不应计数");
+
+        gov.record_usage(&ctx(), "prod-pg", "list_tables")
+            .await
+            .unwrap();
+        assert_eq!(sink.bumps.load(Ordering::SeqCst), 1, "准入后必须计数一次");
     }
 }

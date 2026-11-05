@@ -27,9 +27,11 @@ pub trait QuotaSink: Send + Sync {
         day: NaiveDate,
     ) -> Result<u64, PlatformError>;
 
-    /// Atomically add one call and return the new day's count. Callers only
-    /// reach this after [`QuotaSink::used`] has confirmed the budget is not yet
-    /// spent (§10.2 "先校验后自增").
+    /// Atomically add one call and return the new day's count.
+    ///
+    /// Quota enforcement calls this only after [`QuotaSink::used`] confirmed the
+    /// budget is not spent (§10.2 "先校验后自增"); usage accounting calls it for
+    /// **every** admitted call, even when no `daily_quota` is configured (§24.2).
     async fn bump(
         &self,
         tenant_id: &str,
