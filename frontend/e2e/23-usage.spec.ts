@@ -102,9 +102,16 @@ test('用量页：真实调用计入总量与排行，切窗口后仍可见', as
     await page.goto('/usage')
     await expect(page.locator('.page-container').first()).toBeVisible({ timeout: 15_000 })
 
-    const totalText = await page.getByTestId('usage-total').innerText()
-    const total = Number((totalText.match(/\d+/) ?? ['0'])[0])
-    expect(total, '页面总调用量应 ≥ 2').toBeGreaterThanOrEqual(2)
+    // 首屏是异步加载：轮询到页面把 total 渲染出来，避免读到初始 0
+    await expect
+      .poll(
+        async () => {
+          const text = await page.getByTestId('usage-total').innerText()
+          return Number((text.match(/\d+/) ?? ['0'])[0])
+        },
+        { timeout: 15_000 },
+      )
+      .toBeGreaterThanOrEqual(2)
     await expect(page.getByTestId('usage-by-tool')).toContainText('list_tables')
     await expect(page.getByTestId('usage-by-datasource')).toContainText(id)
     await expect(page.getByText(/Uncaught|TypeError|Cannot read/)).toHaveCount(0)
