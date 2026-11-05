@@ -34,10 +34,10 @@ test('列脱敏：添加 email → 保存 → 重开可见 → 删除', async ({
   await expect(maskRow).toBeVisible({ timeout: 15_000 })
   await maskRow.locator('.ant-select').click()
   const keepEnds = page.locator('.ant-select-item-option').filter({ hasText: '保留首尾' })
-  // 下拉展开有 antd 动效，选项在动画期间会被判定 not stable / 重挂；等元素可见再短暂落定。
+  // 下拉展开有 antd 动效，选项在动画期间会被判定 not stable / 重挂。
+  // 直接派发 click（跳过 actionability 的稳定性等待），仍走组件自身的点击处理。
   await keepEnds.waitFor({ state: 'visible', timeout: 10_000 })
-  await page.waitForTimeout(200)
-  await keepEnds.click({ force: true })
+  await keepEnds.dispatchEvent('click')
   await page.getByTestId('mask-preview').first().click()
   await page.getByTestId('mask-preview-input').fill('alice@example.com')
   await page.getByTestId('mask-preview-run').click()

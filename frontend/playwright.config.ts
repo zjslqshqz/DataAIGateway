@@ -34,7 +34,7 @@ export default defineConfig({
   // 3 workers 并行时后端/PG 排队会拉长单次交互；放宽交互与断言窗口，
   // 避免正常慢请求被当成失败（用例本身仍保持严格断言）。
   timeout: 45_000,
-  expect: { timeout: 10_000 },
+  expect: { timeout: 15_000 },
   use: {
     baseURL: BASE_URL,
     trace: 'on-first-retry',
