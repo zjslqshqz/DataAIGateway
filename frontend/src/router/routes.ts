@@ -20,6 +20,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.dashboard', icon: 'DashboardOutlined' },
       },
       {
+        path: 'usage',
+        name: 'usage',
+        component: () => import('@/views/usage/index.vue'),
+        meta: { title: 'menu.usage', icon: 'BarChartOutlined' },
+      },
+      {
         path: 'datasource',
         name: 'datasource',
         component: () => import('@/views/datasource/list.vue'),

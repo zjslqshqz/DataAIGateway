@@ -15,6 +15,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
   ApiOutlined,
+  BarChartOutlined,
   BugOutlined,
   CloudServerOutlined,
   ClusterOutlined,
@@ -37,6 +38,7 @@ import type { Role } from '@/types/user'
 
 const ICONS: Record<string, Component> = {
   DashboardOutlined,
+  BarChartOutlined,
   DatabaseOutlined,
   ApiOutlined,
   FolderOpenOutlined,
