@@ -31,7 +31,7 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
 
   const snippet = page.getByTestId('debug-snippet')
   await expect(snippet).toContainText('mcpServers')
-  await expect(snippet).toContainText(`${origin}/mcp`)
+  await expect(snippet).toContainText(`${origin}/mcp/`)
 
   // 切到 stdio 变体：antd 的 radio-button 原生 input 被 CSS 置为 width/height:0 且
   // pointer-events:none（见 ant-design-vue radio/style），不可点击，需点击可见的 wrapper。
@@ -46,7 +46,18 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   const skill = page.getByTestId('debug-skill-full')
   await expect(skill).toBeVisible()
   await expect(skill).toContainText('name: dataaigateway-mcp')
-  await expect(skill).toContainText(`${origin}/mcp`)
+  await expect(skill).toContainText(`${origin}/mcp/`)
   await expect(skill).toContainText('Authorization: Bearer')
+  // 实测修正：工具名必须带数据源前缀；tools/call 也要 Mcp-Name；提示词必填 datasource_id
+  await expect(skill).toContainText('orders_db_list_tables')
+  await expect(skill).toContainText('Mcp-Name')
+  await expect(skill).toContainText('tools/call')
+  await expect(skill).toContainText('datasource_id')
   await page.keyboard.press('Escape')
+
+  // 下载为 ai_data_skill.md
+  const downloadPromise = page.waitForEvent('download')
+  await page.getByTestId('debug-skill-download').click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe('ai_data_skill.md')
 })

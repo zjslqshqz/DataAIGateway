@@ -109,6 +109,9 @@
               <a-button size="small" type="link" @click="skillOpen = true">
                 {{ $t('mcpDebug.skillOpen') }}
               </a-button>
+              <a-button size="small" data-testid="debug-skill-download" @click="downloadSkill">
+                {{ $t('mcpDebug.skillDownload') }}
+              </a-button>
             </a-space>
           </div>
         </a-card>
@@ -170,7 +173,10 @@ const skill = computed(() => skillTemplate.replaceAll('__MCP_URL__', httpUrl()))
 
 function httpUrl(): string {
   // 协议跟随页面（https 部署不能生成 http 地址）；host 取自输入框，可手动覆盖。
-  return `${window.location.protocol}//${host.value.trim()}/mcp`
+  // 结尾必须带 `/`：入口反代常把 /mcp 301 到 /mcp/，而 MCP 客户端对 POST 重定向
+  // 跟随不一致（Qoder 不跟随），带斜杠可避免多一跳。
+  const target = host.value.trim().replace(/\/+$/, '')
+  return `${window.location.protocol}//${target}/mcp/`
 }
 
 function httpSnippet(): string {
@@ -240,6 +246,19 @@ async function onCopySnippet() {
   } catch {
     message.error(t('mcp.copyFailed'))
   }
+}
+
+/** 下载当前 Skill 文本为 ai_data_skill.md（内容与复制一致，含运行时填好的地址）。 */
+function downloadSkill() {
+  const blob = new Blob([skill.value], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'ai_data_skill.md'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
 async function onCopySkill() {
