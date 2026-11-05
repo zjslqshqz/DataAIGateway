@@ -24,9 +24,14 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   await expect(warning).toContainText('clientCapabilities')
   await expect(warning).not.toContainText('草稿')
 
+  // MCP 地址默认跟随当前页面 origin（含端口），不再写死 localhost:3001
+  const origin = new URL(page.url()).origin
+  const hostInput = page.getByTestId('debug-host')
+  await expect(hostInput).toHaveValue(new URL(page.url()).host)
+
   const snippet = page.getByTestId('debug-snippet')
   await expect(snippet).toContainText('mcpServers')
-  await expect(snippet).toContainText('/mcp')
+  await expect(snippet).toContainText(`${origin}/mcp`)
 
   // 切到 stdio 变体：antd 的 radio-button 原生 input 被 CSS 置为 width/height:0 且
   // pointer-events:none（见 ant-design-vue radio/style），不可点击，需点击可见的 wrapper。
@@ -41,7 +46,7 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   const skill = page.getByTestId('debug-skill-full')
   await expect(skill).toBeVisible()
   await expect(skill).toContainText('name: dataaigateway-mcp')
-  await expect(skill).toContainText('http://localhost:3001/mcp')
+  await expect(skill).toContainText(`${origin}/mcp`)
   await expect(skill).toContainText('Authorization: Bearer')
   await page.keyboard.press('Escape')
 })
