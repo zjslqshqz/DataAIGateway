@@ -361,7 +361,14 @@ impl McpRouter {
                             .check_daily_quota(ctx, target.as_str(), qualified.tool.as_str())
                             .await
                         {
-                            Ok(()) => backend.call(ctx, &effective, args).await,
+                            // §24.2: 所有通过治理准入的调用都计入用量（未配 daily_quota 也计数）。
+                            Ok(()) => match governor
+                                .record_usage(ctx, target.as_str(), qualified.tool.as_str())
+                                .await
+                            {
+                                Ok(()) => backend.call(ctx, &effective, args).await,
+                                Err(e) => Err(e),
+                            },
                             Err(e) => Err(e),
                         }
                     }
@@ -409,7 +416,9 @@ fn normalize(mut targets: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_core::Role;
+    use chrono::NaiveDate;
+    use platform_core::{QuotaSink, Role};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
 
     fn targets() -> Vec<String> {
@@ -455,6 +464,34 @@ mod tests {
             names: names.iter().map(|s| s.to_string()).collect(),
             last_call: Mutex::new(None),
         })
+    }
+
+    #[derive(Default)]
+    struct CountingUsage {
+        bumps: AtomicU64,
+    }
+
+    #[async_trait]
+    impl QuotaSink for CountingUsage {
+        async fn used(
+            &self,
+            _tenant_id: &str,
+            _datasource_id: &str,
+            _tool_name: &str,
+            _day: NaiveDate,
+        ) -> Result<u64, platform_core::PlatformError> {
+            Ok(0)
+        }
+
+        async fn bump(
+            &self,
+            _tenant_id: &str,
+            _datasource_id: &str,
+            _tool_name: &str,
+            _day: NaiveDate,
+        ) -> Result<u64, platform_core::PlatformError> {
+            Ok(self.bumps.fetch_add(1, Ordering::SeqCst) + 1)
+        }
     }
 
     #[test]
@@ -664,6 +701,54 @@ rate_limit:
                 .await,
             Err(GatewayError::RateLimited(_))
         ));
+    }
+
+    /// §24.2：准入即计数，与是否配置 daily_quota 无关。
+    /// 反向：去掉 `dispatch` 里的 `record_usage` 调用，本用例会停在 0。
+    #[tokio::test]
+    async fn dispatch_counts_usage_without_a_daily_quota() {
+        use crate::middleware::{NoopAuditSink, ToolGovernor};
+        use platform_core::{AppConfig, HotReloadConfig, PolicyStore};
+
+        let cfg = AppConfig::from_yaml(
+            r#"
+database:
+  url: "postgres://localhost/platform"
+  max_connections: 5
+  acquire_timeout_secs: 5
+auth:
+  jwt_secret: "unit-test-secret"
+rate_limit:
+  global_qps: 1000
+  per_datasource_qps: 0
+"#,
+        )
+        .unwrap();
+        let sink = Arc::new(CountingUsage::default());
+        let governor = Arc::new(
+            ToolGovernor::new(
+                HotReloadConfig::new(cfg),
+                Arc::new(NoopAuditSink),
+                PolicyStore::new(),
+            )
+            .with_quota(sink.clone()),
+        );
+        let router =
+            McpRouter::with_backend(vec![], backend(&["prod-pg"], &["prod-pg_list_tables"]))
+                .with_governor(governor);
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        router
+            .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(sink.bumps.load(Ordering::SeqCst), 1, "准入一次即计数一次");
+
+        router
+            .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(sink.bumps.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
