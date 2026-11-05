@@ -521,14 +521,15 @@ export default {
     host: 'MCP 地址',
     protoTitle: '协议版本要求',
     protoNotice:
-      '协议自动协商：2026-07-28 走 server/discover，请求带 Mcp-Method 与 params._meta（protocolVersion / clientCapabilities）；2025-06-18 及更早走 initialize + mcp-session-id，会话绑定建立时的凭据。resources/read、prompts/get 需 Mcp-Name 头。',
+      '协议自动协商：2026-07-28 走 server/discover，请求带 Mcp-Method 与 params._meta（protocolVersion / clientCapabilities）；2025-06-18 及更早走 initialize + mcp-session-id，会话绑定建立时的凭据。tools/call、resources/read、prompts/get 都需 Mcp-Name 头（工具名 / 资源 URI / 提示词名）。',
     tplName: '名称',
     tplTool: '工具',
     tplArgs: '参数',
-    skillTitle: 'Agent Skill（复制安装）',
+    skillTitle: 'Agent Skill（复制 / 下载安装）',
     skillHint:
-      '复制后粘贴到 Agent 的 Skill 管理页即可安装；地址取自上方 MCP 地址，token 由调用方运行时注入。',
+      '复制或下载为 ai_data_skill.md 后导入 Agent 的 Skill 管理页；地址取自上方 MCP 地址，token 由调用方运行时注入。',
     skillOpen: '查看完整 Skill',
+    skillDownload: '下载 ai_data_skill.md',
   },
   settings: {
     title: '系统设置',

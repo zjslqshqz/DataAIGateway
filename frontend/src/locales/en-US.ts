@@ -553,14 +553,15 @@ export default {
     host: 'MCP address',
     protoTitle: 'Protocol version requirement',
     protoNotice:
-      'Protocols are auto-negotiated: 2026-07-28 uses server/discover with Mcp-Method and params._meta (protocolVersion / clientCapabilities); 2025-06-18 and earlier use initialize + mcp-session-id, pinned to the credentials that created the session. resources/read and prompts/get need the Mcp-Name header.',
+      'Protocols are auto-negotiated: 2026-07-28 uses server/discover with Mcp-Method and params._meta (protocolVersion / clientCapabilities); 2025-06-18 and earlier use initialize + mcp-session-id, pinned to the credentials that created the session. tools/call, resources/read and prompts/get all need the Mcp-Name header (tool name / resource URI / prompt name).',
     tplName: 'Name',
     tplTool: 'Tool',
     tplArgs: 'Arguments',
-    skillTitle: 'Agent skill (copy & install)',
+    skillTitle: 'Agent skill (copy or download)',
     skillHint:
-      'Copy and paste it into your agent skill manager to install. The address comes from the MCP address above; the token is supplied at runtime.',
+      'Copy it, or download as ai_data_skill.md, then import it into your agent skill manager. The address comes from the MCP address above; the token is supplied at runtime.',
     skillOpen: 'View full skill',
+    skillDownload: 'Download ai_data_skill.md',
   },
   settings: {
     title: 'Settings',
