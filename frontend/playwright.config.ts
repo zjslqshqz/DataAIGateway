@@ -51,7 +51,15 @@ export default defineConfig({
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
       dependencies: ['setup'],
-      testIgnore: /02-datasource\.spec\.ts/,
+      testIgnore: [/02-datasource\.spec\.ts/, /14-tenant-login\.spec\.ts/],
+    },
+    {
+      // 14 会连续制造登录失败（未知租户/错误口令），而登录限速键是 (IP, username) 且
+      // 10 次/分钟；与其它用例的 admin 登录并行会互相打成 429。放到最后单独跑。
+      name: 'login',
+      use: { ...devices['Desktop Chrome'] },
+      testMatch: /14-tenant-login\.spec\.ts/,
+      dependencies: ['chromium'],
     },
   ],
   webServer: process.env.E2E_BASE_URL
