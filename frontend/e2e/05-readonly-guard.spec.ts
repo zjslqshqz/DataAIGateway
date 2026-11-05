@@ -1,4 +1,4 @@
-import { expect, hasStack, STACK_HINT, test, uiLogin } from './helpers'
+import { expect, hasAny, hasStack, STACK_HINT, test, uiLogin } from './helpers'
 
 /** 只读守卫（optimization-plan §4.2-4）：写操作被拒且界面明确提示。 */
 test.beforeEach(async ({ request }) => {
@@ -10,8 +10,7 @@ test('execute_query 输入 DROP TABLE → 被拒且提示明确', async ({ page 
   await page.goto('/mcp-tools')
 
   const execTools = page.getByTestId('mcp-tool').filter({ hasText: 'execute_query' })
-  await page.waitForTimeout(500)
-  test.skip((await execTools.count()) === 0, '没有 execute_query 工具（需先注册数据源）')
+  test.skip(!(await hasAny(execTools)), '没有 execute_query 工具（需先注册数据源）')
   await execTools.first().click()
 
   // 填入一条写语句（SQL 参数通常名为 sql）。

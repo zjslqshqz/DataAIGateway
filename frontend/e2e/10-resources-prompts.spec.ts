@@ -1,4 +1,4 @@
-import { expect, hasStack, STACK_HINT, test, uiLogin } from './helpers'
+import { expect, hasAny, hasStack, STACK_HINT, test, uiLogin } from './helpers'
 
 /**
  * MCP 资源 / 提示词（`docs/interfaces.md` §12 / §12.1）。
@@ -16,8 +16,7 @@ test('资源浏览：列出资源并读取正文', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /资源浏览|Resources/ })).toBeVisible()
 
   const items = page.getByTestId('mcp-resource')
-  await page.waitForTimeout(500)
-  test.skip((await items.count()) === 0, '没有可见资源（需先注册数据源）')
+  test.skip(!(await hasAny(items)), '没有可见资源（需先注册数据源）')
 
   await items.first().click()
   await expect(page.getByTestId('resource-result')).toBeVisible({ timeout: 15_000 })
@@ -29,8 +28,7 @@ test('提示词试跑：选择提示词并渲染', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /提示词试跑|Prompts/ })).toBeVisible()
 
   const prompts = page.getByTestId('mcp-prompt')
-  await page.waitForTimeout(500)
-  test.skip((await prompts.count()) === 0, '没有可用提示词')
+  test.skip(!(await hasAny(prompts)), '没有可用提示词')
 
   await prompts.first().click()
 

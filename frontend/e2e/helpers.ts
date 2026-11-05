@@ -1,4 +1,4 @@
-import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test'
+import { expect, test as base, type APIRequestContext, type Locator, type Page } from '@playwright/test'
 
 export const TEST_USER = process.env.E2E_USER ?? 'admin'
 export const TEST_PASSWORD = process.env.E2E_PASSWORD ?? 'admin123'
@@ -19,6 +19,21 @@ export async function hasStack(request: APIRequestContext): Promise<boolean> {
 }
 
 export const STACK_HINT = '后端未就绪（需 3000/3001/15020）；见 optimization-plan §4.1'
+
+/**
+ * 列表页稳定等待：轮询直到出现条目或超时。
+ *
+ * 多 worker 并行时后端响应可能慢于固定 sleep，会让「依赖已注册数据源」的用例误 skip；
+ * 用轮询替代 sleep，既快又不在高负载下丢覆盖。
+ */
+export async function hasAny(locator: Locator, timeout = 10_000): Promise<boolean> {
+  try {
+    await expect.poll(() => locator.count(), { timeout, intervals: [200, 500, 1000] }).toBeGreaterThan(0)
+    return true
+  } catch {
+    return false
+  }
+}
 
 /** 直接调 API 登录，返回 JWT（用于造数/断言）。 */
 export async function apiLogin(

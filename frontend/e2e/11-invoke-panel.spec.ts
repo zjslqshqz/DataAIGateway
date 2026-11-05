@@ -1,4 +1,4 @@
-import { expect, hasStack, STACK_HINT, test, uiLogin } from './helpers'
+import { expect, hasAny, hasStack, STACK_HINT, test, uiLogin } from './helpers'
 
 /**
  * 调用面板升级（`docs/optimization-plan.md` §2.3 + `docs/interfaces.md` §15.1/§15.3）。
@@ -13,10 +13,9 @@ async function openSqlTool(page: import('@playwright/test').Page) {
   await uiLogin(page)
   await page.goto('/mcp-tools')
   const tools = page.getByTestId('mcp-tool')
-  await page.waitForTimeout(500)
-  test.skip((await tools.count()) === 0, '没有可用工具')
+  test.skip(!(await hasAny(tools)), '没有可用工具')
   const sqlTool = tools.filter({ hasText: 'execute_query' })
-  test.skip((await sqlTool.count()) === 0, '没有 execute_query 工具')
+  test.skip(!(await hasAny(sqlTool)), '没有 execute_query 工具')
   await sqlTool.first().click()
   await expect(page.getByTestId('sql-input')).toBeVisible()
 }
