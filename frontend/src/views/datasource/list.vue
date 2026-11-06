@@ -69,7 +69,9 @@
           />
         </a-form-item>
         <a-form-item>
-          <a-button type="primary" @click="onSearch">{{ $t('common.search') }}</a-button>
+          <a-button type="primary" data-testid="ds-search" @click="onSearch">
+            {{ $t('common.search') }}
+          </a-button>
           <a-button style="margin-left: 8px" @click="onReset">{{ $t('common.reset') }}</a-button>
         </a-form-item>
       </a-form>

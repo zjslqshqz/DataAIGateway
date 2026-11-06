@@ -100,7 +100,7 @@ test('标签：创建带标签 → 列表展示 → 多标签 AND 筛选 → 改
   }
   await page.keyboard.press('Escape')
   // 标签选择只改本地筛选状态，点「搜索」才会请求后端。
-  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByTestId('ds-search').click()
 
   // AND：只有同时带两个标签的数据源留下
   await expect(page.getByText(a, { exact: false }).first()).toBeVisible({ timeout: 10_000 })
