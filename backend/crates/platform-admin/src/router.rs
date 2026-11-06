@@ -39,7 +39,14 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/api-keys",
             get(handlers::api_keys::list).post(handlers::api_keys::create),
         )
-        .route("/api/v1/api-keys/{id}", delete(handlers::api_keys::revoke))
+        .route(
+            "/api/v1/api-keys/{id}",
+            patch(handlers::api_keys::update).delete(handlers::api_keys::revoke),
+        )
+        .route(
+            "/api/v1/api-keys/{id}/rotate",
+            post(handlers::api_keys::rotate),
+        )
         .route("/api/v1/tags", get(handlers::tags::list))
         .route(
             "/api/v1/tags/{name}",
@@ -155,6 +162,8 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/auth/userinfo"),
     ("GET", "/api/v1/api-keys"),
     ("POST", "/api/v1/api-keys"),
+    ("PATCH", "/api/v1/api-keys/{id}"),
+    ("POST", "/api/v1/api-keys/{id}/rotate"),
     ("DELETE", "/api/v1/api-keys/{id}"),
     ("GET", "/api/v1/tags"),
     ("PUT", "/api/v1/tags/{name}"),

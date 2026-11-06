@@ -24,6 +24,7 @@
     "@ant-design/icons-vue": "^7.0.1",
     "ant-design-vue": "^4.2.6",
     "axios": "^1.20.0",
+    "dayjs": "1.11.23",
     "echarts": "^6.1.0",
     "pinia": "^4.0.3",
     "vue": "^3.5.44",

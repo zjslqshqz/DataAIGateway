@@ -9,6 +9,8 @@ export interface ApiKey {
   enabled: boolean
   revoked_at: string | null
   last_used_at: string | null
+  /** 硬过期时间（§38）；null = 永不过期。 */
+  expires_at: string | null
   created_at: string
 }
 
@@ -22,6 +24,15 @@ export interface NewApiKey {
   name: string
   role?: Role
   datasource_ids?: string[]
+  expires_at?: string | null
+}
+
+/** PATCH /api/v1/api-keys/{id}：只改元数据，不动明文（§38.2）。 */
+export interface UpdateApiKey {
+  name?: string
+  role?: Role
+  datasource_ids?: string[]
+  expires_at?: string | null
 }
 
 /** 201 响应：`raw_key` **只出现这一次**，之后无法取回。 */

@@ -223,6 +223,8 @@ enum ApiKeyCmd {
     Issue(ApiKeyIssueArgs),
     /// Revoke a key (idempotent).
     Revoke(ApiKeyRevokeArgs),
+    /// Replace the secret in place; the new plaintext is printed exactly once.
+    Rotate(ApiKeyRotateArgs),
     /// List a tenant's keys (never the plaintext).
     List(ApiKeyListArgs),
 }
@@ -244,6 +246,14 @@ pub struct ApiKeyIssueArgs {
 
 #[derive(Args)]
 pub struct ApiKeyRevokeArgs {
+    #[arg(long, default_value = "default")]
+    pub tenant: String,
+    #[arg(long)]
+    pub id: String,
+}
+
+#[derive(Args)]
+pub struct ApiKeyRotateArgs {
     #[arg(long, default_value = "default")]
     pub tenant: String,
     #[arg(long)]
@@ -381,6 +391,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             match cmd {
                 ApiKeyCmd::Issue(args) => api_key::issue(&storage, args).await,
                 ApiKeyCmd::Revoke(args) => api_key::revoke(&storage, args).await,
+                ApiKeyCmd::Rotate(args) => api_key::rotate(&storage, args).await,
                 ApiKeyCmd::List(args) => api_key::list(&storage, &args.tenant).await,
             }
         }

@@ -1,5 +1,5 @@
 import { request } from './request'
-import type { ApiKey, CreatedApiKey, NewApiKey } from '@/types/apiKey'
+import type { ApiKey, CreatedApiKey, NewApiKey, UpdateApiKey } from '@/types/apiKey'
 
 /**
  * Agent API Key 管理（`docs/interfaces.md` §18.2）。
@@ -14,6 +14,22 @@ export function list() {
 
 export function create(body: NewApiKey) {
   return request<CreatedApiKey>({ url: '/api-keys', method: 'post', data: body })
+}
+
+export function update(id: string, body: UpdateApiKey) {
+  return request<ApiKey>({
+    url: `/api-keys/${encodeURIComponent(id)}`,
+    method: 'patch',
+    data: body,
+  })
+}
+
+/** 轮换：旧明文立即失效，新明文只出现这一次（§38.2）。 */
+export function rotate(id: string) {
+  return request<CreatedApiKey>({
+    url: `/api-keys/${encodeURIComponent(id)}/rotate`,
+    method: 'post',
+  })
 }
 
 export function revoke(id: string) {

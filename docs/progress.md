@@ -995,6 +995,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **320 passed / 0 failed**；真 PG16 `platform-storage --test repos` **28 passed**（新增 `datasource_tags_filter_and_registry_rename_delete`）。**反向**：把 `tags @>` 改成 `tags &&` ⇒ 该用例 FAILED（left 2 / right 1），恢复后转绿。`pnpm --dir frontend verify` 全绿。
     - **未验证**：e2e 未实跑（本地无完整栈）；多副本下并发改名冲突未压测（409/唯一约束兜底）。
 
+88. **API Key 编辑 / 轮换 / 过期（2026-11-06，§38）**：新增 `PATCH /api/v1/api-keys/{id}`（名称 / 角色 / 数据源范围 / 过期时间，**不动 `key_hash`**）与 `POST /api/v1/api-keys/{id}/rotate`（原子换 hash，旧明文下一请求即 401，无宽限期）；`api_keys.expires_at` 可空，NULL = 永不过期，过期与吊销同口径 401。
+    - 迁移 `018_api_key_expiry.sql`；`ApiKeyView` 增加 `expires_at`；CLI 增加 `api-key rotate`；前端列表增加「过期时间」列、编辑弹窗（日期时间选择）与轮换二次确认 + 一次性展示新明文。前端把已随 antd 安装的 `dayjs` 提升为直接依赖（类型解析需要）。
+    - **验证**：`cargo fmt --all --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **321 passed**；真 PG16 `repos` **29 passed**（新增 `api_key_expiry_rotation_and_metadata_patch`）。**反向**：去掉 `verify` 的过期条件 ⇒ 该用例 FAILED（`expired keys must not verify`），恢复后转绿；轮换不换 hash 的路径由「旧明文 verify 必须为 None」断言覆盖。`pnpm --dir frontend verify` 全绿。
+    - **未验证**：HTTP 层 PATCH / rotate 未加独立用例（核心语义由存储层真 PG 用例覆盖）；真集群未跑。
+
 ---
 
 ## 8. 配置与环境变量
