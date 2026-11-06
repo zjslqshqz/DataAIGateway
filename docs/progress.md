@@ -1043,6 +1043,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo test --workspace --lib` **329 passed**；`status_counts_are_scoped_to_the_key` 覆盖 key 作用域 / tenant 作用域 / 失效绑定三场景。**反向**：把 `ids` 改回 `tenant_ids` ⇒ 该用例 FAILED。clippy、`pnpm verify`、CI e2e（2m34s）全绿。
     - **未验证**：线上客户 Key 复测需等包含本修复的镜像（0.0.9）。
 
+99. **页面发布按钮 + 版本自动同步（2026-11-06）**：`.cnb/web_trigger.yml` 增加「发布新版本」按钮（master 可见，输入版本号）；`web_trigger_release` 自动对齐 9 个 crate / `Cargo.lock` / `frontend/package.json` / Helm `appVersion` 并开 `chore(release): vX` PR；合并后 `pull_request.merged` 读取 crate 版本并自动创建 tag；tag 构建通过 `--build-arg PLATFORM_BUILD_VERSION` 注入版本。
+    - **验证**：`sh -n` 两个脚本；PyYAML 解析 `.cnb.yml`（main 事件含 `web_trigger_release` / `pull_request.merged`）与 `.cnb/web_trigger.yml`；在临时 worktree `DRY_RUN=1` 跑 `release-prepare.sh 9.9.9`，12 个文件按预期变更；`release-tag.sh` 对 release / 非 release 标题分别 dry-run 通过。
+    - **未验证**：真实按钮点击、自动建 PR、合并后自动打 tag 与 tag 构建注入，需合并后首次发版演练。
+
 ---
 
 ## 8. 配置与环境变量

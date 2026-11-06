@@ -1,0 +1,14 @@
+branch:
+  - reg: ^main$
+    buttons:
+      - name: 发布新版本
+        description: 输入版本号（如 0.0.9），创建版本同步 PR；合并后自动打 tag 并发布
+        event: web_trigger_release
+        permissions:
+          roles:
+            - master
+        inputs:
+          version:
+            name: 版本号
+            type: input
+            required: true
