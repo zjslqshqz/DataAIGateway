@@ -1203,7 +1203,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 **冻结语义**
 
 1. 三方言的取数路径（`PgAdapter/MySqlAdapter/SqliteAdapter` 的 `fetch`）由 `fetch_all` 改为**流式读取**（`sqlx::query(...).fetch(...)`）：收集到第 `max_rows` 行后，若流里**还有下一行**，即标 `truncated = true` 并停止拉取（不把剩余行读进内存）；字节上限同理。**不注入 / 不改写调用方 SQL**（不自动追加 `LIMIT`）。
-2. 结果形状不变（§15.1）：`{columns, rows, row_count, truncated, duration_ms}`。`row_count` = 实际返回行数。`truncated = true` **当且仅当**「流里还有数据但被上限截住」；整份结果本就不超限时为 `false`（沿用既有 `truncated = rows.len() > limit` 的对外语义，只是判定从「取全后比长度」改为「多取一行即停」）。
+2. 结果形状保持既有字段不变（§15.1）：`{columns, rows, row_count, truncated, duration_ms}`；§19.1.1 增补的可选 `next_cursor` 是唯一例外。`row_count` = 实际返回行数。`truncated = true` **当且仅当**「流里还有数据但被上限截住」；整份结果本就不超限时为 `false`（沿用既有 `truncated = rows.len() > limit` 的对外语义，只是判定从「取全后比长度」改为「多取一行即停」）。
 3. 上限来源 = 策略合成后的 `max_rows` / `max_bytes`（§10 生效顺序：策略 > 全局默认），**由调用方传入**；adapter 不读配置、不读策略、不查库。
 4. 签名扩展（§8.1 兼容性变更，**只此一处**）：`DatabaseAdapter::execute_readonly(&self, sql: &str, limits: QueryLimits)`（原第二参 `limit: usize` 由 `limits` 取代）；`QueryLimits { max_rows: usize, max_bytes: usize }` 的 `Default` = `1000` / `5 MiB`（= `mcp.max_result_rows` / `max_result_bytes` 的默认值）。既有调用点必须显式传值，**不得**留 `usize::MAX`「无上限」直通。`HARD_FETCH_CAP`（10000）保留为**硬上限兜底**：`max_rows` 取 `min(limits.max_rows, HARD_FETCH_CAP)`。
 5. 字节口径与 `enforce_byte_limit` 一致（**行数组**的 JSON 序列化长度，不含外层对象）。单行本身超上限时**允许**返回该行并标 `truncated = true`（至少一行可观测），但**不得**继续读第二行。
@@ -1212,6 +1212,23 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 8. 可观测：新增 `platform_query_rows_dropped_total{db_type}`（counter），每次因上限停读 `+1`；前缀 `platform_`（§6）。
 
 **兼容性**：对调用方表现为「同样的 `truncated` 语义、更早停读」，无 HTTP/DTO 变化，`QueryResult` 无新增必填字段。策略里 `max_rows = 0` 的旧数据按默认值处理（§10.1 已规定 PUT 拒绝 0）。
+
+#### 19.1.1 截断续取游标（2026-11-06 增补，additive）
+
+1. `execute_query` 入参新增**可选** `cursor`（string）；不传即首次调用。其它工具不接受 `cursor`。
+2. 出参在既有字段上新增**可选** `next_cursor`（string）：仅当 `truncated = true`、语句是顶层 `SELECT`（含 CTE）且本次至少返回 1 行时出现；`SHOW` / `EXPLAIN` / 非 Query 语句不产生游标（`next_cursor` 缺席）。
+3. 续取必须回传**原始 `sql`** 与 `cursor`；`limit` / 策略上限仍按**本次**调用生效（页大小可变）。服务端以
+   `SELECT * FROM (<原始 sql>) AS _cursor_page` 重新执行，并按方言补分页后缀：
+   PG `OFFSET n`、MySQL `LIMIT 18446744073709551615 OFFSET n`、SQLite `LIMIT -1 OFFSET n`。
+4. 游标是不透明字符串（hex(JSON)），只含 `(version, datasource_id, sha256(sql), offset, expires_at)`；有效期 **600s**。
+   **无服务端状态、无新表 / 迁移**：多副本与数据面主备切换后仍可用；续取仍走 §18.1 的数据源归属校验。
+   **游标不是鉴权凭证**：篡改只影响分页位置，不能绕过租户 / 数据源 / 工具授权。
+5. 失败语义（沿用 `BadRequest`，HTTP 400，**不新增错误码**）：非法格式 `invalid cursor`；过期 `cursor expired; rerun the query`；
+   SQL 不一致 `cursor does not match the sql; resend the original statement`；数据源不一致 `cursor does not belong to this datasource`；
+   语句不可分页 `cursor cannot be applied to this statement`。
+6. **结果稳定性**：续取依赖原 SQL 的确定性排序。无 `ORDER BY`、或两次调用之间数据变化时，可能重复 / 漏行；平台**不做结果快照**。
+   `OFFSET` 越深代价越高，本能力面向人工排障，**不面向大批量导出**。
+7. **兼容性**：不传 `cursor` 时，除可续取场景新增可选 `next_cursor` 外，其余字段与行为不变；`next_cursor` 仅在可续取时出现，旧客户端忽略即可。无 DTO 必填字段、无迁移。
 
 ### 19.2 C2 迁移回滚守卫 + `db status`
 

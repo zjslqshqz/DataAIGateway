@@ -55,6 +55,16 @@ fn system_schemas(db: DatabaseType) -> &'static [&'static str] {
     }
 }
 
+/// §19.1.1: only a top-level `SELECT` (Query, including CTEs) can be resumed by
+/// wrapping it in a derived table. `SHOW` / `EXPLAIN` return rows but cannot be
+/// wrapped, so they never get a continuation cursor.
+pub fn cursor_capable(db: DatabaseType, sql: &str) -> bool {
+    match Parser::parse_sql(dialect_for(db).as_ref(), sql.trim()) {
+        Ok(statements) => statements.len() == 1 && matches!(statements[0], Statement::Query(_)),
+        Err(_) => false,
+    }
+}
+
 /// Reject anything that is not a single read-only statement, or that touches a
 /// schema outside `allowed_schemas` (`docs/interfaces.md` §8.3).
 pub fn guard_sql(
