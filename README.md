@@ -59,6 +59,8 @@ docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL
 >
 > **时区**：在 `.env` 设 `PLATFORM_TIMEZONE=Asia/Shanghai`（IANA 名称，缺省 `UTC`），重启容器生效。它只决定「自然日边界」与展示（配额/用量日桶、保留 cutoff、归档/备份文件名、前端时间列），不改已存的时间点；非 UTC 切换当天的日桶会有一次边界变化。
 >
+> **特权写默认关闭**：`execute_statement` 需要 §20 的四道门全部满足（全局开关、数据源 `write_enabled`、调用者 `db:write`、显式策略）。Docker 可用 `PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED=true` 打开第一道，其余仍在控制台逐项配置；会话事务另由 `PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED` 控制（多副本保持关闭）。
+>
 > **数据库密码**：默认用内置 `db`（`postgres/postgres`）。要换密码，在 `.env` 设 `POSTGRES_PASSWORD`，应用的 `DATABASE_URL` 会自动跟随；**已有数据卷不会因改环境变量而改角色密码**（需 `docker compose exec db psql -U postgres -c "ALTER USER postgres PASSWORD '<新密码>';"`，或删卷重建）。用外部 PostgreSQL 时在 `.env` 设 `DATABASE_URL` 覆盖。详见 `.env.example`。
 
 镜像启动时**自动执行数据库迁移**并创建默认租户。升级只需换镜像：
