@@ -13,5 +13,5 @@ pub use catalog::{
     ResourceSpec, ANALYZE_TABLE, EXPLAIN_QUERY, MIME_JSON, MIME_SQL,
 };
 pub use sql_guard::{cursor_capable, guard_sql, guard_statements, StatementKind, VettedStatement};
-pub use tools::{DatabaseTools, Limits, ToolSpec, BASE_TOOLS, WRITE_TOOL};
+pub use tools::{DatabaseTools, Limits, ToolSpec, BASE_TOOLS, GATEWAY_STATUS, WRITE_TOOL};
 pub use transactions::{TransactionConfig, TransactionStore, TxState};

@@ -65,6 +65,10 @@ pub const BASE_TOOLS: [&str; 6] = [
     "search_schema",
 ];
 
+/// The global diagnostics tool (interfaces.md §8.5). It has no `<ds>_`
+/// prefix and is listed even when the caller has no data sources.
+pub const GATEWAY_STATUS: &str = "gateway_status";
+
 /// The privileged write tool (interfaces.md section 20.1). Not part of
 /// BASE_TOOLS: it is gated by four independent switches and never listed by
 /// default.
@@ -354,6 +358,71 @@ impl DatabaseTools {
             }
         }
         tools
+    }
+
+    /// §8.5: tenant-scoped diagnostics for the global `gateway_status` tool.
+    ///
+    /// Counts are computed from the same registry / policy / grant stores the
+    /// per-data-source tools use, so the answer matches what `list` would show.
+    pub fn status(&self, ctx: &TenantContext) -> Result<Value, PlatformError> {
+        if !self.grants.authorize_operation(ctx, Permission::ToolCall) {
+            return Err(PlatformError::Forbidden);
+        }
+
+        let ids = self.registry.ids_for_tenant(&ctx.tenant_id);
+        let mut datasource_visible = 0usize;
+        let mut tool_total = 0usize;
+        let mut tool_disabled = 0usize;
+        let mut tool_denied = 0usize;
+
+        for id in &ids {
+            let datasource_visible_here = self.grants.authorize(ctx, GrantKind::Datasource, id);
+            if datasource_visible_here {
+                datasource_visible += 1;
+            }
+            for base in BASE_TOOLS {
+                if !self.policies.is_enabled(&ctx.tenant_id, id, base) {
+                    tool_disabled += 1;
+                } else if !datasource_visible_here
+                    || !self.grants.authorize(ctx, GrantKind::Tool, base)
+                {
+                    tool_denied += 1;
+                } else {
+                    tool_total += 1;
+                }
+            }
+        }
+
+        let candidates = ids.len() * BASE_TOOLS.len();
+        let reason = if ids.is_empty() {
+            "no_datasource"
+        } else if !ctx.datasource_ids.is_empty()
+            && !ctx.datasource_ids.iter().any(|id| ids.contains(id))
+        {
+            "datasource_not_found"
+        } else if tool_total == 0 {
+            if candidates > 0 && tool_disabled == candidates {
+                "all_tools_disabled"
+            } else {
+                "all_tools_denied"
+            }
+        } else {
+            "ok"
+        };
+
+        Ok(json!({
+            "tenant_id": ctx.tenant_id,
+            "build_version": env!("CARGO_PKG_VERSION"),
+            // max_bytes is added once PR3 lands; the name is frozen and will not
+            // change, but we must not advertise an unimplemented capability.
+            "features": ["next_cursor", "default_schema", "gateway_status"],
+            "datasource_total": ids.len(),
+            "datasource_visible": datasource_visible,
+            "tool_total": tool_total,
+            "tool_disabled": tool_disabled,
+            "tool_denied": tool_denied,
+            "reason": reason,
+        }))
     }
 
     /// Execute one tool call, enforcing tenant scoping, the SQL guard and limits.
@@ -1203,6 +1272,52 @@ mod tests {
             .await
             .unwrap();
         (DatabaseTools::new(registry, Limits::default()), dir)
+    }
+
+    #[test]
+    fn status_without_datasources_is_diagnosable() {
+        let tools = DatabaseTools::new(
+            Arc::new(platform_datasource::DataSourceRegistry::new()),
+            Limits::default(),
+        );
+        let status = tools
+            .status(&TenantContext::new("t1", Role::Viewer))
+            .unwrap();
+        assert_eq!(status["reason"], "no_datasource");
+        assert_eq!(status["datasource_total"], 0);
+        assert_eq!(status["tool_total"], 0);
+        assert!(status["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "gateway_status"));
+    }
+
+    #[tokio::test]
+    async fn status_reports_all_tools_disabled() {
+        let (tools, _dir) = sqlite_tools().await;
+        let mut table = platform_core::PolicyTable::new();
+        for base in BASE_TOOLS {
+            table.insert(
+                "t1",
+                "prod-pg",
+                base,
+                ToolPolicy {
+                    enabled: false,
+                    ..ToolPolicy::default()
+                },
+            );
+        }
+        let policies = PolicyStore::new();
+        policies.replace(table);
+        let tools = tools.with_policies(policies);
+
+        let status = tools
+            .status(&TenantContext::new("t1", Role::Viewer))
+            .unwrap();
+        assert_eq!(status["reason"], "all_tools_disabled");
+        assert_eq!(status["tool_total"], 0);
+        assert_eq!(status["tool_disabled"], BASE_TOOLS.len());
     }
 
     #[test]

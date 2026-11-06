@@ -41,13 +41,27 @@ use platform_gateway::rmcp_http::{
 use platform_gateway::rmcp_server::RmcpServer;
 use platform_gateway::{
     CompositeMcpAuth, DatasourceToolBackend, DbIdentity, DbMaskProvider, FederationBackend,
-    JwtMcpAuth, McpRouter, StorageApiKeyVerifier, ToolBackend, ToolGovernor,
+    GatewayError, GatewayStatusProvider, JwtMcpAuth, McpRouter, StorageApiKeyVerifier, ToolBackend,
+    ToolGovernor,
 };
 use platform_mcp_server::{DatabaseTools, Limits, McpCatalog, TransactionConfig};
 use platform_storage::{run_retention_loop, NewUser, Storage};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 use tracing::{error, info, warn};
+
+/// §8.5: expose `DatabaseTools::status` to the gateway's global tool.
+#[derive(Clone)]
+struct ToolsStatusProvider(DatabaseTools);
+
+impl GatewayStatusProvider for ToolsStatusProvider {
+    fn status(
+        &self,
+        ctx: &platform_core::TenantContext,
+    ) -> Result<serde_json::Value, GatewayError> {
+        Ok(self.0.status(ctx)?)
+    }
+}
 
 /// Tenant the login endpoint resolves usernames against (`docs/interfaces.md` §4).
 const DEFAULT_TENANT: &str = "default";
@@ -280,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         max_open_per_datasource: cfg.mcp.max_open_transactions_per_datasource,
     });
     tokio::spawn(tools.transactions().run_reaper());
+    let status_tools = tools.clone();
     let backend: Arc<dyn ToolBackend> = Arc::new(DatasourceToolBackend::new(tools));
     // Rate limiting + auditing apply to every dispatched call on both surfaces
     // (admin API and MCP transports). The governor reads `rate_limit.*` and
@@ -320,7 +335,8 @@ async fn main() -> anyhow::Result<()> {
     let mut mcp = McpRouter::with_backend(registry.ids(), backend)
         .with_governor(governor)
         .with_grants(grants.clone())
-        .with_masks(Arc::new(DbMaskProvider::new(storage.column_masks())));
+        .with_masks(Arc::new(DbMaskProvider::new(storage.column_masks())))
+        .with_status_provider(Arc::new(ToolsStatusProvider(status_tools)));
     mcp.add_backend(federation.clone());
     let mcp = Arc::new(mcp);
 

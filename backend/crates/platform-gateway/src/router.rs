@@ -19,9 +19,10 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use platform_core::{GrantKind, GrantStore, PlatformError, TenantContext};
+use platform_mcp_server::GATEWAY_STATUS;
 
 use crate::error::GatewayError;
 use crate::middleware::governance::ToolGovernor;
@@ -59,6 +60,34 @@ impl ToolDescriptor {
         self.output_schema = Some(output_schema);
         self
     }
+}
+
+/// §8.5: descriptor for the global diagnostics tool. It is injected after the
+/// per-target filter because it has no data source to authorize against.
+fn gateway_status_descriptor() -> ToolDescriptor {
+    ToolDescriptor::new(
+        GATEWAY_STATUS,
+        "Diagnose why this credential sees no (or few) tools: data sources, grants, policies and features.",
+        json!({
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+        }),
+    )
+    .with_output_schema(json!({
+        "type": "object",
+        "properties": {
+            "tenant_id": { "type": "string" },
+            "build_version": { "type": "string" },
+            "features": { "type": "array", "items": { "type": "string" } },
+            "datasource_total": { "type": "integer" },
+            "datasource_visible": { "type": "integer" },
+            "tool_total": { "type": "integer" },
+            "tool_disabled": { "type": "integer" },
+            "tool_denied": { "type": "integer" },
+            "reason": { "type": "string" }
+        }
+    }))
 }
 
 /// A tool name split into its optional target prefix and the bare tool name.
@@ -141,6 +170,14 @@ pub trait ToolBackend: Send + Sync {
     ) -> Result<Value, GatewayError>;
 }
 
+/// Optional provider for the global `gateway_status` tool (interfaces §8.5).
+///
+/// Implemented by `platform-server` on top of `DatabaseTools::status`; kept as
+/// a trait so the router does not depend on the registry / policy stores.
+pub trait GatewayStatusProvider: Send + Sync {
+    fn status(&self, ctx: &TenantContext) -> Result<Value, GatewayError>;
+}
+
 /// Routes tool listings and calls across one or more [`ToolBackend`]s, enforcing
 /// tenant authorization.
 ///
@@ -163,6 +200,9 @@ pub struct McpRouter {
     grants: GrantStore,
     /// §25: masks applied to every result set on the way out.
     masks: Option<Arc<dyn crate::masking::MaskProvider>>,
+    /// §8.5: global `gateway_status` provider. `None` keeps the old router
+    /// behaviour (no global tool) for tests and embedded use.
+    status_provider: Option<Arc<dyn GatewayStatusProvider>>,
 }
 
 impl std::fmt::Debug for McpRouter {
@@ -183,6 +223,7 @@ impl McpRouter {
             governor: None,
             grants: GrantStore::new(),
             masks: None,
+            status_provider: None,
         }
     }
 
@@ -195,6 +236,7 @@ impl McpRouter {
             governor: None,
             grants: GrantStore::new(),
             masks: None,
+            status_provider: None,
         }
     }
 
@@ -209,6 +251,13 @@ impl McpRouter {
     /// store instance so a grant change applies to both surfaces at once.
     pub fn with_grants(mut self, grants: GrantStore) -> Self {
         self.grants = grants;
+        self
+    }
+
+    /// Attach the global `gateway_status` provider (§8.5). Without one the
+    /// router behaves exactly as before and does not advertise the tool.
+    pub fn with_status_provider(mut self, provider: Arc<dyn GatewayStatusProvider>) -> Self {
+        self.status_provider = Some(provider);
         self
     }
 
@@ -292,13 +341,18 @@ impl McpRouter {
     /// filtered out here, so a denied tool never shows up in `tools/list`.
     pub fn list_tools(&self, ctx: &TenantContext) -> Vec<ToolDescriptor> {
         let targets = self.targets();
-        self.backends
+        let mut tools: Vec<ToolDescriptor> = self
+            .backends
             .iter()
             .flat_map(|backend| backend.list_tools(ctx))
             .filter(|descriptor| {
                 self.descriptor_allowed(&resolve_tool_name(&descriptor.name, &targets), ctx)
             })
-            .collect()
+            .collect();
+        if self.status_provider.is_some() {
+            tools.insert(0, gateway_status_descriptor());
+        }
+        tools
     }
 
     /// Resolve, authorize and invoke a tool call, routing to the backend that
@@ -318,6 +372,14 @@ impl McpRouter {
         args: Value,
         ctx: &TenantContext,
     ) -> Result<Value, GatewayError> {
+        // §8.5: the global tool has no target prefix and must work even when
+        // there are zero data sources. Recognise it before prefix routing.
+        if name == GATEWAY_STATUS {
+            let provider = self.status_provider.as_ref().ok_or_else(|| {
+                GatewayError::Platform(PlatformError::ToolNotFound(name.to_string()))
+            })?;
+            return provider.status(ctx);
+        }
         if self.backends.is_empty() {
             return Err(GatewayError::Platform(PlatformError::Internal(
                 "mcp router has no backend".into(),
@@ -427,6 +489,44 @@ mod tests {
             "prod-pg-analytics".into(),
             "mysql-main".into(),
         ]
+    }
+
+    struct MockStatus;
+
+    impl GatewayStatusProvider for MockStatus {
+        fn status(&self, _ctx: &TenantContext) -> Result<Value, GatewayError> {
+            Ok(json!({ "reason": "no_datasource", "datasource_total": 0 }))
+        }
+    }
+
+    #[test]
+    fn gateway_status_is_listed_without_backends() {
+        let router = McpRouter::new(vec![]).with_status_provider(Arc::new(MockStatus));
+        let tools = router.list_tools(&TenantContext::new("t1", Role::Viewer));
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, GATEWAY_STATUS);
+    }
+
+    #[tokio::test]
+    async fn gateway_status_dispatches_without_backends() {
+        let router = McpRouter::new(vec![]).with_status_provider(Arc::new(MockStatus));
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let value = router
+            .dispatch(GATEWAY_STATUS, json!({}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(value["reason"], "no_datasource");
+    }
+
+    #[tokio::test]
+    async fn gateway_status_is_absent_without_provider() {
+        let router = McpRouter::new(vec![]);
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        assert!(router.list_tools(&ctx).is_empty());
+        assert!(matches!(
+            router.dispatch(GATEWAY_STATUS, json!({}), &ctx).await,
+            Err(GatewayError::Platform(PlatformError::ToolNotFound(_)))
+        ));
     }
 
     /// Backend reporting tools for given targets and recording the last call.
