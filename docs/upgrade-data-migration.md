@@ -30,6 +30,7 @@
 
 `docker-compose.yml` 的默认部署不需要额外迁移步骤：
 
+0. **时区**：`PLATFORM_TIMEZONE`（IANA，缺省 `UTC`）随容器启动生效；非法名称拒绝启动，见 `interfaces §39`。
 1. **入口预检**（`deploy/entrypoint.sh`）：设置 `DATABASE_URL` 时，以固定 2s 间隔、最多 30 次（60s）调用 `platform-cli db status --json` 等待数据库；超时退出 1，交给 `restart: unless-stopped`。预检**不迁移**，只打印 `schema matches this build` 或 `schema drift`，避免与服务器重复迁移。
 2. **自动迁移**：未设置 `PLATFORM_SKIP_MIGRATE` 时，`platform-server` 在监听端口前执行 `storage.migrate()` 与默认租户种子；设置后改为只校验，落后即拒绝启动（多副本 / Helm 迁移 Job 形态）。
 3. **启动摘要**：迁移后输出一行 `startup preflight`（`version` / `schema_pending` / `schema_unexpected` / `timezone` / `role`），正常为 0/0。
