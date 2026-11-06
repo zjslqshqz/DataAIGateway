@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use platform_core::{
     ColumnInfo, DatabaseType, ForeignKeyInfo, IndexInfo, PlatformError, QueryResult, SearchResult,
-    TableInfo, TableSchema,
+    TableInfo, TableSchema, TruncationReason,
 };
 use sqlx::{AssertSqlSafe, Column, MySqlPool, PgPool, Row, SqlitePool};
 
@@ -252,6 +252,8 @@ macro_rules! collect_stream {
         // the same accounting `enforce_byte_limit` uses in platform-mcp-server.
         let mut bytes = 2usize;
         let mut truncated = false;
+        let mut reason: Option<TruncationReason> = None;
+        let mut largest_row_bytes = 0usize;
         let mut failure: Option<PlatformError> = None;
 
         let stream = $stream;
@@ -273,14 +275,17 @@ macro_rules! collect_stream {
             // the limit" from "there was more" (§19.1 #2).
             if rows.len() >= max_rows {
                 truncated = true;
+                reason.get_or_insert(TruncationReason::RowLimit);
                 break;
             }
             let values: Vec<serde_json::Value> =
                 (0..row.columns().len()).map(|i| $convert(&row, i)).collect();
             let len = serde_json::to_string(&values).map(|s| s.len()).unwrap_or(0);
+            largest_row_bytes = largest_row_bytes.max(len);
             let sep = if rows.is_empty() { 0 } else { 1 };
             if !rows.is_empty() && bytes + sep + len > max_bytes {
                 truncated = true;
+                reason.get_or_insert(TruncationReason::ByteBudget);
                 break;
             }
             bytes += sep + len;
@@ -290,6 +295,7 @@ macro_rules! collect_stream {
             // caller sees something; we just stop there (§19.1 #5).
             if oversize {
                 truncated = true;
+                reason.get_or_insert(TruncationReason::ByteBudget);
                 break;
             }
         }
@@ -301,7 +307,7 @@ macro_rules! collect_stream {
                     metrics::counter!(ROWS_DROPPED_METRIC, "db_type" => $db_type.as_str())
                         .increment(1);
                 }
-                Ok((columns, rows, truncated))
+                Ok((columns, rows, truncated, reason, largest_row_bytes))
             }
         }
     }};
@@ -530,7 +536,7 @@ impl PgAdapter {
         .await?;
         // Streamed rather than fetched wholesale: the cursor stops as soon as
         // the budget is exhausted (§19.1).
-        let (columns, rows, truncated) = {
+        let (columns, rows, truncated, truncation_reason, largest_row_bytes) = {
             let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&mut *tx);
             collect_stream!(stream, limits, DatabaseType::Postgres, pg_value)?
         };
@@ -541,6 +547,12 @@ impl PgAdapter {
             row_count: rows.len(),
             rows,
             truncated,
+            truncation_reason,
+            largest_row_bytes: if truncation_reason == Some(TruncationReason::ByteBudget) {
+                Some(largest_row_bytes)
+            } else {
+                None
+            },
             duration_ms: started.elapsed().as_millis() as u64,
         })
     }
@@ -928,12 +940,18 @@ impl MySqlAdapter {
         if self.readonly {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
         }
-        let (columns, rows, truncated) = collected?;
+        let (columns, rows, truncated, truncation_reason, largest_row_bytes) = collected?;
         Ok(QueryResult {
             columns,
             row_count: rows.len(),
             rows,
             truncated,
+            truncation_reason,
+            largest_row_bytes: if truncation_reason == Some(TruncationReason::ByteBudget) {
+                Some(largest_row_bytes)
+            } else {
+                None
+            },
             duration_ms: started.elapsed().as_millis() as u64,
         })
     }
@@ -1230,20 +1248,27 @@ impl SqliteAdapter {
         let started = std::time::Instant::now();
         // SQLite has no statement timeout; the whole streamed read shares one
         // budget, as the previous `fetch_all` future did.
-        let (columns, rows, truncated) = tokio::time::timeout(
-            std::time::Duration::from_secs(self.timeout_secs.max(1)),
-            async {
-                let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&self.pool);
-                collect_stream!(stream, limits, DatabaseType::Sqlite, sqlite_value)
-            },
-        )
-        .await
-        .map_err(|_| PlatformError::Internal("query timed out".into()))??;
+        let (columns, rows, truncated, truncation_reason, largest_row_bytes) =
+            tokio::time::timeout(
+                std::time::Duration::from_secs(self.timeout_secs.max(1)),
+                async {
+                    let stream = sqlx::query(AssertSqlSafe(sql.to_string())).fetch(&self.pool);
+                    collect_stream!(stream, limits, DatabaseType::Sqlite, sqlite_value)
+                },
+            )
+            .await
+            .map_err(|_| PlatformError::Internal("query timed out".into()))??;
         Ok(QueryResult {
             columns,
             row_count: rows.len(),
             rows,
             truncated,
+            truncation_reason,
+            largest_row_bytes: if truncation_reason == Some(TruncationReason::ByteBudget) {
+                Some(largest_row_bytes)
+            } else {
+                None
+            },
             duration_ms: started.elapsed().as_millis() as u64,
         })
     }

@@ -200,6 +200,16 @@ impl HealthReport {
     }
 }
 
+/// Why a read stopped early (interfaces.md §19.1.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TruncationReason {
+    /// The row cap was reached and the stream had another row.
+    RowLimit,
+    /// The serialized byte budget was exhausted.
+    ByteBudget,
+}
+
 /// Result of a read-only query. Rows are JSON values so any dialect can be represented.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryResult {
@@ -209,6 +219,13 @@ pub struct QueryResult {
     pub row_count: usize,
     /// True when the result was truncated by the row/byte limit.
     pub truncated: bool,
+    /// Present when truncated is true; which limit fired first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncation_reason: Option<TruncationReason>,
+    /// Largest single row attempted in this read (serialized bytes), including
+    /// the row that did not fit. Present when a byte budget was hit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub largest_row_bytes: Option<usize>,
     pub duration_ms: u64,
 }
 
@@ -219,6 +236,8 @@ impl QueryResult {
             rows: Vec::new(),
             row_count: 0,
             truncated: false,
+            truncation_reason: None,
+            largest_row_bytes: None,
             duration_ms,
         }
     }

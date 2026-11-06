@@ -25,4 +25,5 @@ pub use quota::QuotaSink;
 pub use types::{
     ColumnInfo, DataSourceStatus, DatabaseType, ForeignKeyInfo, HealthReport, HealthStatus,
     IndexInfo, QueryResult, Role, SearchResult, TableInfo, TableSchema, TenantContext,
+    TruncationReason,
 };
