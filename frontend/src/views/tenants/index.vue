@@ -25,12 +25,9 @@
 
     <a-table-column key="id" :title="$t('tenants.id')" data-index="id" />
     <a-table-column key="name" :title="$t('tenants.name')" data-index="name" :sorter="true" />
-    <a-table-column
-      key="created_at"
-      :title="$t('tenants.createdAt')"
-      data-index="created_at"
-      :sorter="true"
-    />
+    <a-table-column key="created_at" :title="$t('tenants.createdAt')" :sorter="true">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="actions" :title="$t('common.actions')" :width="240">
       <template #default="{ record }">
         <a @click="openRename(record)">{{ $t('common.edit') }}</a>
@@ -124,6 +121,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { computed, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'

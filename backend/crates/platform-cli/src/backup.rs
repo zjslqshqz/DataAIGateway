@@ -107,7 +107,7 @@ fn sha256(path: &Path) -> anyhow::Result<String> {
 pub fn backup(url: &str, out: &Path) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(out).with_context(|| format!("failed to create `{}`", out.display()))?;
 
-    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let stamp = platform_core::time::stamp(platform_core::time::timezone(), Utc::now());
     let final_path = out.join(format!("backup-{stamp}.dump"));
     let temp_path = out.join(format!(".backup-{stamp}.dump.part"));
     let program = client(DUMP_ENV, "pg_dump");

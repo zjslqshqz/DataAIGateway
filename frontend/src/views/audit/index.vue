@@ -62,7 +62,9 @@
       </a-empty>
     </template>
 
-    <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" :sorter="true" />
+    <a-table-column key="created_at" :title="$t('audit.time')" :sorter="true">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="tenant_id" :title="$t('audit.tenant')" data-index="tenant_id" />
     <a-table-column key="username" :title="$t('audit.user')">
       <template #default="{ record }">
@@ -150,6 +152,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'

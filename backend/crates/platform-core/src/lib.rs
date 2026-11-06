@@ -10,11 +10,12 @@ pub mod hot_reload;
 pub mod leadership;
 pub mod policy;
 pub mod quota;
+pub mod time;
 pub mod types;
 
 pub use config::{
     AppConfig, AuditConfig, AuthConfig, DatabaseConfig, LoggingConfig, McpConfig, OAuth2Config,
-    RateLimitConfig, RuntimeConfig, RuntimeRole, ServerConfig, StatsConfig,
+    PlatformConfig, RateLimitConfig, RuntimeConfig, RuntimeRole, ServerConfig, StatsConfig,
 };
 pub use error::PlatformError;
 pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};

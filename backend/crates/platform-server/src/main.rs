@@ -71,6 +71,11 @@ async fn main() -> anyhow::Result<()> {
     let args = cli::Cli::parse();
 
     let cfg = config::load(&args.config)?;
+    // §39: install the one process-wide timezone before any handler or
+    // background loop reads "today".
+    let tz = platform_core::time::parse_timezone(&cfg.platform.timezone)
+        .map_err(|e| anyhow::anyhow!("platform.timezone: {e}"))?;
+    platform_core::time::set_timezone(tz).map_err(|_| anyhow::anyhow!("timezone already set"))?;
     logging::init(&cfg.logging.level, &cfg.logging.format);
     info!(config = %args.config.display(), "starting platform-server");
 

@@ -49,7 +49,7 @@ impl ArchiveWriter {
         })?;
         let path = dir.join(format!(
             "audit-archive-{}.csv",
-            Utc::now().format("%Y%m%dT%H%M%SZ")
+            platform_core::time::stamp(platform_core::time::timezone(), Utc::now())
         ));
         let file = File::create(&path).map_err(|e| {
             PlatformError::Internal(format!("create audit archive `{}`: {e}", path.display()))

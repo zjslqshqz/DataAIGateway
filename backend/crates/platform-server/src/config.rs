@@ -30,6 +30,8 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     apply("PLATFORM_SERVER_ADDR", &mut cfg.server.addr);
     apply("PLATFORM_STATS_ADDR", &mut cfg.stats.addr);
     apply("PLATFORM_MCP_HTTP_ADDR", &mut cfg.mcp.http_addr);
+    // §39（2026-11-06）：唯一时区来源；非法名称在 cfg.validate() 里 fail-fast。
+    apply("PLATFORM_TIMEZONE", &mut cfg.platform.timezone);
 
     // §6.1/§7（2026-11-04）：反代 / 自定义域名部署需把真实 Host 加入白名单，
     // 否则 rmcp 的 DNS-rebinding 防护会返回 403（与令牌无关）。

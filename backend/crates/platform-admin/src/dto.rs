@@ -113,6 +113,9 @@ pub struct UserInfoResponse {
     pub role: String,
     pub tenant_id: String,
     pub datasource_ids: Vec<String>,
+    /// Process-wide IANA timezone (§39.3); the console formats every timestamp
+    /// with it so the UI never mixes zones.
+    pub timezone: String,
 }
 
 // ---------------------------------------------------------------------------

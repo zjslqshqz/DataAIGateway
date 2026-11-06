@@ -6,7 +6,7 @@
 
 use axum::extract::{Extension, Query, State};
 use axum::Json;
-use chrono::{Duration, Utc};
+use chrono::Duration;
 use platform_core::{Permission, TenantContext};
 
 use crate::dto::{DashboardDayDto, DashboardQuery, DashboardSummaryDto};
@@ -37,7 +37,7 @@ pub async fn summary(
         return Err(ApiError::bad_request("`days` must be between 1 and 90"));
     }
 
-    let to = Utc::now().date_naive();
+    let to = platform_core::time::today();
     let from = to - Duration::days(i64::from(days) - 1);
     let rows = state.audit.daily_summary(&ctx.tenant_id, from, to).await?;
 

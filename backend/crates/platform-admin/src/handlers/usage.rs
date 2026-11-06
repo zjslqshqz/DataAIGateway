@@ -5,7 +5,7 @@
 
 use axum::extract::{Extension, Query, State};
 use axum::Json;
-use chrono::{Duration, Utc};
+use chrono::Duration;
 use platform_core::{Permission, TenantContext};
 
 use crate::dto::{UsageQuery, UsageSummaryDto};
@@ -30,7 +30,7 @@ pub async fn summary(
         return Err(ApiError::bad_request("`days` must be between 1 and 90"));
     }
 
-    let to = Utc::now().date_naive();
+    let to = platform_core::time::today();
     let from = to - Duration::days(i64::from(days) - 1);
     let summary = state.quota.summary(&ctx.tenant_id, from, to, TOP_N).await?;
 

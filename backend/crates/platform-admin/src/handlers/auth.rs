@@ -214,6 +214,7 @@ pub async fn userinfo(
         role: ctx.role.as_str().to_string(),
         tenant_id: ctx.tenant_id.clone(),
         datasource_ids: ctx.datasource_ids.clone(),
+        timezone: platform_core::time::timezone().name().to_string(),
     })))
 }
 

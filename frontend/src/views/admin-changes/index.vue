@@ -26,7 +26,9 @@
       <a-empty :description="$t('adminChanges.emptyHint')" />
     </template>
 
-    <a-table-column key="created_at" :title="$t('adminChanges.time')" data-index="created_at" />
+    <a-table-column key="created_at" :title="$t('adminChanges.time')">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="actor" :title="$t('adminChanges.actor')">
       <template #default="{ record }">
         <span>{{ record.actor_user_id || '—' }}</span>
@@ -93,6 +95,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { computed, onMounted, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'

@@ -57,7 +57,14 @@ pub const GLOBAL_TENANT_LABEL: &str = "__global__";
 /// [`MAX_RETENTION_DAYS`] and can never panic.
 pub fn retention_cutoff(now: DateTime<Utc>, retention_days: u64) -> DateTime<Utc> {
     let days = retention_days.min(MAX_RETENTION_DAYS) as i64;
-    now - ChronoDuration::days(days)
+    if days == 0 {
+        // 0 = keep forever; callers never purge, but keep the identity explicit.
+        return now;
+    }
+    // §39.2: N local days before today's local midnight, not a rolling instant.
+    let tz = platform_core::time::timezone();
+    platform_core::time::start_of_day(tz, platform_core::time::local_date(tz, now))
+        - ChronoDuration::days(days)
 }
 
 /// Outcome of one retention pass.
@@ -365,8 +372,9 @@ mod tests {
     fn cutoff_subtracts_whole_days() {
         let now = at(2026, 10, 15, 12);
         assert_eq!(retention_cutoff(now, 0), now);
-        assert_eq!(retention_cutoff(now, 1), at(2026, 10, 14, 12));
-        assert_eq!(retention_cutoff(now, 30), at(2026, 9, 15, 12));
+        // §39.2: cutoff is local midnight, so the time-of-day is dropped.
+        assert_eq!(retention_cutoff(now, 1), at(2026, 10, 14, 0));
+        assert_eq!(retention_cutoff(now, 30), at(2026, 9, 15, 0));
     }
 
     #[test]
@@ -374,7 +382,7 @@ mod tests {
         let now = at(2026, 10, 15, 12);
         assert_eq!(
             retention_cutoff(now, u64::MAX),
-            at(2026, 10, 15, 12) - ChronoDuration::days(36_500)
+            at(2026, 10, 15, 0) - ChronoDuration::days(36_500)
         );
     }
 

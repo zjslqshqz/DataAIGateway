@@ -102,16 +102,15 @@ impl ToolGovernor {
             Some(limit) if limit > 0 => limit,
             _ => return Ok(()),
         };
-        let day = chrono::Utc::now().date_naive();
+        let day = platform_core::time::today();
         let used = quota.used(&ctx.tenant_id, datasource_id, tool, day).await?;
         if !daily_quota_allows(Some(limit), used) {
             let (_, label) = tool_scope(datasource_id, tool);
-            let reset_at = chrono::Utc::now()
-                .date_naive()
-                .succ_opt()
-                .and_then(|date| date.and_hms_opt(0, 0, 0))
-                .map(|naive| naive.and_utc().to_rfc3339())
-                .unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            let reset_at = platform_core::time::next_midnight(
+                platform_core::time::timezone(),
+                chrono::Utc::now(),
+            )
+            .to_rfc3339();
             return Err(GatewayError::QuotaExceeded {
                 message: format!("daily quota exceeded for {label}: {used}/{limit} on {day}"),
                 quota_remaining: 0,
@@ -135,7 +134,7 @@ impl ToolGovernor {
         let Some(quota) = &self.quota else {
             return Ok(());
         };
-        let day = chrono::Utc::now().date_naive();
+        let day = platform_core::time::today();
         quota.bump(&ctx.tenant_id, datasource_id, tool, day).await?;
         Ok(())
     }

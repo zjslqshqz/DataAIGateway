@@ -30,12 +30,9 @@
         </a-tag>
       </template>
     </a-table-column>
-    <a-table-column
-      key="created_at"
-      :title="$t('mcpExternal.createdAt')"
-      data-index="created_at"
-      :sorter="byDate('created_at')"
-    />
+    <a-table-column key="created_at" :title="$t('mcpExternal.createdAt')" :sorter="byDate('created_at')">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="actions" :title="$t('common.actions')" :width="100">
       <template #default="{ record }">
         <a-popconfirm
@@ -84,6 +81,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
