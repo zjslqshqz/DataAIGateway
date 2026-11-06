@@ -368,7 +368,7 @@ docker compose up -d          # 界面 http://<host>:8080
 
 ## 7. 已知限制与未完成
 
-1. **MCP 协议版本**：`rust-mcp-sdk` 2.0 只支持 `2026-07-28`（握手 **`server/discover`**，无 `initialize`），会拒绝其它版本（`2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25`）。**口径订正（2026-10-15）**：`2026-07-28` 是 MCP **当前稳定规范**（第 5 版，无状态），**上一稳定版是 `2025-11-25`**——旧文档称其为「草稿协议」、称「主流客户端用 2025-06-18」**均过时**。**决策：维持 A**（不降级/不协商）；可选升级路径 = 官方 `rmcp`（自动协商、兼容旧版），作为**触发式后备**。详见 `docs/f1-protocol-options.md` 与 `docs/interfaces.md §6.1`。
+1. **MCP 协议版本（已支持多版本，2026-11-04 收口）**：`3001` 由官方 `rmcp` 3.8 提供，自动协商 `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28`；`rust-mcp-sdk` / `rust-mcp-axum` 已整体移除，服务端与联邦客户端均走 `rmcp`（#67–#79）。本仓实测覆盖 `2025-06-18`（有状态会话）与 `2026-07-28`（无状态，`server/discover` + `Mcp-Method` + `_meta`，网关自动补 `MCP-Protocol-Version` 头）；其余三版为 rmcp `KNOWN_VERSIONS` 口径、未单独跑用例。`2025-06-18` 会话按建立时凭据钉租户。详见 §7 #67–#79 与 `docs/interfaces.md §6.1`。**原「只支持 `2026-07-28` / 决策维持 A / rmcp 仅触发式后备」的旧口径作废**（那是迁移前 `rust-mcp-sdk` 2.0 的限制）。
 2. ~~**外部 MCP 目标无前端页面**~~：✅ 已完成（2026-10-15）。`/mcp-external` 页面已上线，支持列表/新增/删除。
 3. ~~**inline 明文凭证**~~：✅ 已完成（2026-10-15）。`PLATFORM_ALLOW_INLINE_CREDENTIALS` 环境变量控制开关（默认关闭）；DTO 层 `validate_credential_ref(allow_inline)` 参数化；`CompositeResolver` 用配置构建；CLI 同步支持。
 4. **前端 lint 已补齐工具链**：`pnpm lint` 执行 ESLint（`eslint . --max-warnings 0`），另有 `stylelint` / `prettier --check` / `vue-tsc --noEmit`，`pnpm verify` 一次跑全。（原文「未引入 ESLint」已过时——PR #12 已引入。）
