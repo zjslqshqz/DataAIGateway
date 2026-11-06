@@ -51,14 +51,17 @@ LIGHT_SUITES="repos state_version leader tenant_api audit_sink sql_precheck user
 HEAVY_SUITES="schema_ahead system_check per_replica_loops state_convergence reencrypt"
 SUITES="$LIGHT_SUITES $HEAVY_SUITES"
 cargo build -p platform-server -p platform-cli >/dev/null
+
+# One migrated template is cloned per suite; migrating 22 times cost more
+# than the tests themselves for the small suites.
+docker exec "$PG" psql -h 127.0.0.1 -p 5432 -U postgres -d platform_test \
+  -v ON_ERROR_STOP=1 -c "CREATE DATABASE platform_test_template" >/dev/null
+DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/platform_test_template" \
+  ./target/debug/platform-cli db migrate >/dev/null
 for name in $SUITES; do
   docker exec "$PG" psql -h 127.0.0.1 -p 5432 -U postgres -d platform_test \
-    -v ON_ERROR_STOP=1 -c "CREATE DATABASE platform_test_$name" >/dev/null
+    -v ON_ERROR_STOP=1 -c "CREATE DATABASE platform_test_$name TEMPLATE platform_test_template" >/dev/null
   rm -f "/tmp/db-tests-$name.fail" "/tmp/db-tests-$name.log"
-  # Some server suites assume an already-migrated database (the old shared-DB
-  # stage relied on the repos suite having run first). Migrate each DB up front.
-  DATABASE_URL="postgres://postgres:postgres@127.0.0.1:5432/platform_test_$name" \
-    ./target/debug/platform-cli db migrate >/dev/null
 done
 
 
@@ -111,9 +114,9 @@ launch run_suite dashboard cargo test -p platform-admin --test dashboard_http --
 wait || true
 
 # Heavy suites start real server processes. 2 workers keeps CPU / DB contention
-# below the level where the 20–30s convergence tests start missing their window
-# (4 workers was tried: per-replica and state-convergence timed out).
-MAX=1
+# low enough for the 20–30s convergence windows; the light suites already ran
+# above, so this wave only contains the five long server suites.
+MAX=2
 count=0
 launch run_suite schema_ahead cargo test -p platform-server --test schema_ahead -- --test-threads=1
 launch run_suite system_check cargo test -p platform-server --test system_check -- --test-threads=1
