@@ -117,9 +117,11 @@ PR1 契约 → PR2 gateway_status → PR3 execute_query 元数据 → PR4 missin
 
 ## 7. 状态
 
-- [ ] PR1 契约冻结
-- [ ] PR2 `gateway_status`
-- [ ] PR3 `execute_query` 元数据
-- [ ] PR4 `missing_schema` + `search_schema_page`
-- [ ] PR5 429 两面语义
-- [ ] 发布 tag
+> 2026-11-06：PR1–PR5 全部合并（#235–#240）；CI `db-tests` 优化单独合并（#239）。发布 tag 待发布窗口。
+
+- [x] PR1 契约冻结
+- [x] PR2 `gateway_status`
+- [x] PR3 `execute_query` 元数据
+- [x] PR4 `missing_schema` + `search_schema_page`
+- [x] PR5 429 两面语义
+- [ ] 发布 tag（需包含 #233 / #234 与第 1 批全部内容）
