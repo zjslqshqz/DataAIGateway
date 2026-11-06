@@ -1,7 +1,7 @@
 //! Per-engine database adapters implementing [`DatabaseAdapter`] (BE-02).
 
 use async_trait::async_trait;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use platform_core::{
     ColumnInfo, DatabaseType, ForeignKeyInfo, IndexInfo, PlatformError, QueryResult, SearchResult,
@@ -117,6 +117,26 @@ pub trait DatabaseAdapter: Send + Sync {
     ) -> Result<QueryResult, PlatformError>;
 
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError>;
+
+    /// §8.3 #8: whether a schema / attached database exists. Defaults to true
+    /// so test doubles that only implement the legacy surface keep compiling.
+    async fn schema_exists(&self, _schema: &str) -> Result<bool, PlatformError> {
+        Ok(true)
+    }
+
+    /// §8.4: deduplicated search results, paginated. The default implementation
+    /// keeps compatibility for test doubles; real adapters override it.
+    async fn search_schema_page(
+        &self,
+        keyword: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
+        let all = self.search_schema(keyword).await?;
+        let total = all.len();
+        let page = all.into_iter().skip(offset).take(limit).collect();
+        Ok((page, offset.saturating_add(limit) < total))
+    }
 }
 
 /// One connection pinned for the lifetime of a platform-issued transaction
@@ -229,6 +249,57 @@ fn discovery_limits(limit: usize) -> QueryLimits {
         max_rows: limit,
         max_bytes: QueryLimits::default().max_bytes,
     }
+}
+
+/// §8.3 #9: one table hit per (schema, table), one column hit per
+/// (schema, table, column). Rows come from information_schema.columns, so a
+/// table-name hit repeats for every column; deduplication happens here.
+fn search_results_from_rows<I>(keyword: &str, rows: I) -> Vec<SearchResult>
+where
+    I: IntoIterator<Item = (String, String, String)>,
+{
+    let lower = keyword.to_ascii_lowercase();
+    let mut seen: HashSet<(String, String, Option<String>, &'static str)> = HashSet::new();
+    let mut results = Vec::new();
+    for (schema, table, column) in rows {
+        let table_matches = table.to_ascii_lowercase().contains(&lower);
+        let column_matches = column.to_ascii_lowercase().contains(&lower);
+        if table_matches {
+            let key = (schema.clone(), table.clone(), None, "table");
+            if seen.insert(key) {
+                results.push(SearchResult {
+                    schema: Some(schema.clone()),
+                    table: table.clone(),
+                    column: None,
+                    match_type: "table".into(),
+                });
+            }
+        }
+        if column_matches {
+            let key = (
+                schema.clone(),
+                table.clone(),
+                Some(column.clone()),
+                "column",
+            );
+            if seen.insert(key) {
+                results.push(SearchResult {
+                    schema: Some(schema),
+                    table,
+                    column: Some(column),
+                    match_type: "column".into(),
+                });
+            }
+        }
+    }
+    results.sort_by(|a, b| {
+        a.schema
+            .cmp(&b.schema)
+            .then_with(|| a.table.cmp(&b.table))
+            .then_with(|| a.column.cmp(&b.column))
+            .then_with(|| a.match_type.cmp(&b.match_type))
+    });
+    results
 }
 
 /// Whether a discovery tool may surface `schema` (§8.3 #5).
@@ -586,11 +657,22 @@ impl DatabaseAdapter for PgAdapter {
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
         let default_schema = if schema.is_none() {
-            self.default_schema().await?
+            Some(self.default_schema().await?)
         } else {
-            String::new()
+            None
         };
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         let rows = sqlx::query(
             "SELECT table_schema, table_name, table_type FROM information_schema.tables \
              WHERE table_schema = $1 ORDER BY table_name",
@@ -614,11 +696,22 @@ impl DatabaseAdapter for PgAdapter {
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
         let default_schema = if schema.is_none() {
-            self.default_schema().await?
+            Some(self.default_schema().await?)
         } else {
-            String::new()
+            None
         };
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
@@ -815,46 +908,68 @@ impl DatabaseAdapter for PgAdapter {
         limit: usize,
     ) -> Result<QueryResult, PlatformError> {
         let default_schema = if schema.is_none() {
-            self.default_schema().await?
+            Some(self.default_schema().await?)
         } else {
-            String::new()
+            None
         };
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
+    async fn schema_exists(&self, schema: &str) -> Result<bool, PlatformError> {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname = $1)")
+                .bind(schema)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(exists)
+    }
+
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
+        Ok(self.search_schema_page(keyword, 200, 0).await?.0)
+    }
+
+    async fn search_schema_page(
+        &self,
+        keyword: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
         let pattern = format!("%{keyword}%");
         let rows = sqlx::query(
             "SELECT table_schema, table_name, column_name \
              FROM information_schema.columns \
              WHERE table_schema NOT IN ('pg_catalog','information_schema') \
                AND (table_name ILIKE $1 OR column_name ILIKE $1) \
-             ORDER BY table_schema, table_name, column_name LIMIT 200",
+             ORDER BY table_schema, table_name, column_name LIMIT 1001",
         )
         .bind(&pattern)
         .fetch_all(&self.pool)
         .await?;
 
-        let lower = keyword.to_ascii_lowercase();
-        Ok(rows
-            .iter()
-            .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
-            .map(|r| {
-                let table: String = r.get(1);
-                let column: String = r.get(2);
-                let table_matches = table.to_ascii_lowercase().contains(&lower);
-                SearchResult {
-                    schema: Some(r.get::<String, _>(0)),
-                    table,
-                    column: if table_matches { None } else { Some(column) },
-                    match_type: if table_matches { "table" } else { "column" }.to_string(),
-                }
-            })
-            .collect())
+        let all = search_results_from_rows(
+            keyword,
+            rows.iter()
+                .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
+                .map(|r| (r.get(0), r.get(1), r.get(2))),
+        );
+        let total = all.len();
+        let page = all.into_iter().skip(offset).take(limit).collect();
+        Ok((page, offset.saturating_add(limit) < total))
     }
 }
 
@@ -985,11 +1100,22 @@ impl DatabaseAdapter for MySqlAdapter {
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
         let default_schema = if schema.is_none() {
-            self.default_schema().await?
+            Some(self.default_schema().await?)
         } else {
-            String::new()
+            None
         };
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         let rows = sqlx::query(
             "SELECT table_schema, table_name, table_type FROM information_schema.tables \
              WHERE table_schema = ? ORDER BY table_name",
@@ -1013,11 +1139,22 @@ impl DatabaseAdapter for MySqlAdapter {
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
         let default_schema = if schema.is_none() {
-            self.default_schema().await?
+            Some(self.default_schema().await?)
         } else {
-            String::new()
+            None
         };
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
@@ -1169,46 +1306,69 @@ impl DatabaseAdapter for MySqlAdapter {
         limit: usize,
     ) -> Result<QueryResult, PlatformError> {
         let default_schema = if schema.is_none() {
-            self.default_schema().await?
+            Some(self.default_schema().await?)
         } else {
-            String::new()
+            None
         };
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM `{schema}`.`{table}` LIMIT {limit}");
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
+    async fn schema_exists(&self, schema: &str) -> Result<bool, PlatformError> {
+        let exists: i64 = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name = ?)",
+        )
+        .bind(schema)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists != 0)
+    }
+
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
+        Ok(self.search_schema_page(keyword, 200, 0).await?.0)
+    }
+
+    async fn search_schema_page(
+        &self,
+        keyword: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
         let pattern = format!("%{keyword}%");
         let rows = sqlx::query(
             "SELECT table_schema, table_name, column_name FROM information_schema.columns \
              WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys') \
                AND (table_name LIKE ? OR column_name LIKE ?) \
-             ORDER BY table_schema, table_name, column_name LIMIT 200",
+             ORDER BY table_schema, table_name, column_name LIMIT 1001",
         )
         .bind(&pattern)
         .bind(&pattern)
         .fetch_all(&self.pool)
         .await?;
 
-        let lower = keyword.to_ascii_lowercase();
-        Ok(rows
-            .iter()
-            .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
-            .map(|r| {
-                let table: String = r.get(1);
-                let column: String = r.get(2);
-                let table_matches = table.to_ascii_lowercase().contains(&lower);
-                SearchResult {
-                    schema: Some(r.get::<String, _>(0)),
-                    table,
-                    column: if table_matches { None } else { Some(column) },
-                    match_type: if table_matches { "table" } else { "column" }.to_string(),
-                }
-            })
-            .collect())
+        let all = search_results_from_rows(
+            keyword,
+            rows.iter()
+                .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
+                .map(|r| (r.get(0), r.get(1), r.get(2))),
+        );
+        let total = all.len();
+        let page = all.into_iter().skip(offset).take(limit).collect();
+        Ok((page, offset.saturating_add(limit) < total))
     }
 }
 
@@ -1297,8 +1457,23 @@ impl DatabaseAdapter for SqliteAdapter {
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
-        let default_schema = self.default_schema();
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema())
+        } else {
+            None
+        };
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(&schema)?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT name, type FROM \"{schema}\".sqlite_master \
@@ -1321,8 +1496,23 @@ impl DatabaseAdapter for SqliteAdapter {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
-        let default_schema = self.default_schema();
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema())
+        } else {
+            None
+        };
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(&schema)?;
         safe_ident(table)?;
 
@@ -1450,8 +1640,23 @@ impl DatabaseAdapter for SqliteAdapter {
     ) -> Result<QueryResult, PlatformError> {
         // Attached databases are addressed as `<schema>.<table>`; the default
         // follows the allow-list (§8.3 #5).
-        let default_schema = self.default_schema();
-        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema())
+        } else {
+            None
+        };
+        if let Some(default) = &default_schema {
+            if !self.schema_exists(default).await? {
+                return Err(PlatformError::BadRequest(format!(
+                    "missing_schema: {default}"
+                )));
+            }
+        }
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
         safe_ident(&schema)?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
@@ -1459,48 +1664,60 @@ impl DatabaseAdapter for SqliteAdapter {
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
-    async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
-        if !schema_visible(&self.allowed_schemas, "main") {
-            return Ok(Vec::new());
-        }
-        let lower = keyword.to_ascii_lowercase();
-        let tables = sqlx::query(
-            "SELECT name FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+    async fn schema_exists(&self, schema: &str) -> Result<bool, PlatformError> {
+        let rows = sqlx::query("PRAGMA database_list")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.iter().any(|r| r.get::<String, _>(1) == schema))
+    }
 
-        let mut results = Vec::new();
-        for t in &tables {
-            let table: String = t.get(0);
-            if table.to_ascii_lowercase().contains(&lower) {
-                results.push(SearchResult {
-                    schema: Some("main".into()),
-                    table: table.clone(),
-                    column: None,
-                    match_type: "table".into(),
-                });
-            }
-            if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
+        Ok(self.search_schema_page(keyword, 200, 0).await?.0)
+    }
+
+    async fn search_schema_page(
+        &self,
+        keyword: &str,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
+        let databases = sqlx::query("PRAGMA database_list")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for database in &databases {
+            let schema: String = database.get(1);
+            if !schema_visible(&self.allowed_schemas, &schema) {
                 continue;
             }
-            let cols = sqlx::query(AssertSqlSafe(format!("PRAGMA table_info(\"{table}\")")))
+            safe_ident(&schema)?;
+            let tables = sqlx::query(AssertSqlSafe(format!(
+                "SELECT name FROM \"{schema}\".sqlite_master \
+                 WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )))
+            .fetch_all(&self.pool)
+            .await?;
+            for table in &tables {
+                let table_name: String = table.get(0);
+                safe_ident(&table_name)?;
+                let columns = sqlx::query(AssertSqlSafe(format!(
+                    "PRAGMA \"{schema}\".table_info(\"{table_name}\")"
+                )))
                 .fetch_all(&self.pool)
                 .await?;
-            for c in &cols {
-                let column: String = c.get(1);
-                if column.to_ascii_lowercase().contains(&lower) {
-                    results.push(SearchResult {
-                        schema: Some("main".into()),
-                        table: table.clone(),
-                        column: Some(column),
-                        match_type: "column".into(),
-                    });
+                if columns.is_empty() {
+                    rows.push((schema.clone(), table_name, String::new()));
+                } else {
+                    for column in &columns {
+                        rows.push((schema.clone(), table_name.clone(), column.get(1)));
+                    }
                 }
             }
         }
-        results.truncate(200);
-        Ok(results)
+        let all = search_results_from_rows(keyword, rows);
+        let total = all.len();
+        let page = all.into_iter().skip(offset).take(limit).collect();
+        Ok((page, offset.saturating_add(limit) < total))
     }
 }
 
@@ -2011,6 +2228,28 @@ mod tests {
         assert!(guarded_schema(&allowed, Some("public"), "public").is_ok());
         assert!(guarded_schema(&allowed, Some("secret"), "public").is_err());
         assert!(guarded_schema(&[], Some("anything"), "public").is_ok());
+    }
+
+    #[tokio::test]
+    async fn sqlite_missing_default_schema_is_reported() {
+        let adapter =
+            SqliteAdapter::new(mem_pool().await, 5).with_allowed_schemas(vec!["other".into()]);
+        let err = adapter.list_tables(None).await.unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)));
+        assert!(err.to_string().contains("missing_schema"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sqlite_search_schema_is_deduplicated_and_paged() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        // `users` (table hit) + `orders.user_id` (column hit) = exactly two.
+        let (first, truncated) = adapter.search_schema_page("user", 1, 0).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(truncated);
+        let (second, truncated) = adapter.search_schema_page("user", 1, 1).await.unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(!truncated);
+        assert_eq!(adapter.search_schema("user").await.unwrap().len(), 2);
     }
 
     /// §8.3 #5: discovery tools must honour the allow-list. Reverse case —
