@@ -661,18 +661,16 @@ impl DatabaseAdapter for PgAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         let rows = sqlx::query(
             "SELECT table_schema, table_name, table_type FROM information_schema.tables \
              WHERE table_schema = $1 ORDER BY table_name",
@@ -700,18 +698,16 @@ impl DatabaseAdapter for PgAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
@@ -912,18 +908,16 @@ impl DatabaseAdapter for PgAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
@@ -1104,18 +1098,16 @@ impl DatabaseAdapter for MySqlAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         let rows = sqlx::query(
             "SELECT table_schema, table_name, table_type FROM information_schema.tables \
              WHERE table_schema = ? ORDER BY table_name",
@@ -1143,18 +1135,16 @@ impl DatabaseAdapter for MySqlAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
@@ -1310,18 +1300,16 @@ impl DatabaseAdapter for MySqlAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM `{schema}`.`{table}` LIMIT {limit}");
@@ -1462,18 +1450,16 @@ impl DatabaseAdapter for SqliteAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(&schema)?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT name, type FROM \"{schema}\".sqlite_master \
@@ -1501,18 +1487,16 @@ impl DatabaseAdapter for SqliteAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(&schema)?;
         safe_ident(table)?;
 
@@ -1645,18 +1629,16 @@ impl DatabaseAdapter for SqliteAdapter {
         } else {
             None
         };
-        if let Some(default) = &default_schema {
-            if !self.schema_exists(default).await? {
-                return Err(PlatformError::BadRequest(format!(
-                    "missing_schema: {default}"
-                )));
-            }
-        }
         let schema = guarded_schema(
             &self.allowed_schemas,
             schema,
             default_schema.as_deref().unwrap_or(""),
         )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
         safe_ident(&schema)?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
@@ -2228,6 +2210,28 @@ mod tests {
         assert!(guarded_schema(&allowed, Some("public"), "public").is_ok());
         assert!(guarded_schema(&allowed, Some("secret"), "public").is_err());
         assert!(guarded_schema(&[], Some("anything"), "public").is_ok());
+    }
+
+    /// §8.3 #8 v2: an explicit schema that does not exist is reported exactly
+    /// like a missing default — never a silent empty result.
+    #[tokio::test]
+    async fn sqlite_missing_explicit_schema_is_reported() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        let errors = [
+            adapter.list_tables(Some("nope")).await.unwrap_err(),
+            adapter
+                .describe_table(Some("nope"), "users")
+                .await
+                .unwrap_err(),
+            adapter
+                .sample_data(Some("nope"), "users", 1)
+                .await
+                .unwrap_err(),
+        ];
+        for err in errors {
+            assert!(matches!(err, PlatformError::BadRequest(_)), "{err}");
+            assert!(err.to_string().contains("missing_schema"), "{err}");
+        }
     }
 
     #[tokio::test]
