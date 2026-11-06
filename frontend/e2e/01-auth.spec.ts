@@ -6,6 +6,28 @@ test('未登录访问受保护路由 → 重定向到 /login', async ({ page }) 
   await expect(page).toHaveURL(/\/login/)
 })
 
+test('未登录首次打开 / 直接落到登录页，期间不出现主布局', async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = { sawLayout: false }
+    ;(window as unknown as { __loginProbe: typeof state }).__loginProbe = state
+    const check = () => {
+      if (document.querySelector('.basic-layout, .app-sider')) state.sawLayout = true
+    }
+    new MutationObserver(check).observe(document, { childList: true, subtree: true })
+    check()
+  })
+
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/login/)
+  await expect(page.getByTestId('login-submit')).toBeVisible()
+  await expect(page.locator('.basic-layout')).toHaveCount(0)
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __loginProbe: { sawLayout: boolean } }).__loginProbe.sawLayout,
+    ),
+  ).toBe(false)
+})
+
 test('登录页渲染用户名 / 密码 / 提交按钮', async ({ page }) => {
   await page.goto('/login')
   await expect(page.getByTestId('login-username')).toBeVisible()

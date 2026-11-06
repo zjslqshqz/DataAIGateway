@@ -1,5 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router'
 import BasicLayout from '@/layout/BasicLayout.vue'
+import { getToken } from '@/utils/auth'
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -11,7 +12,8 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/',
     component: BasicLayout,
-    redirect: '/dashboard',
+    // 未登录时直接命中 /login，避免先到 /dashboard 再被守卫弹回（首屏两跳）。
+    redirect: () => (getToken() ? '/dashboard' : '/login'),
     children: [
       {
         path: 'dashboard',
