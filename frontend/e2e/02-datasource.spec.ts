@@ -30,7 +30,8 @@ async function createSource(page: import('@playwright/test').Page, opts: { id: s
     await select.locator('input').fill(tag)
     await page.keyboard.press('Enter')
   }
-  await page.keyboard.press('Escape')
+  // 标签下拉展开时按 Escape 会连抽屉一起关掉；点回名称输入框即可收起下拉。
+  await page.getByTestId('ds-name').click()
   await page.getByTestId('ds-save').click()
   await expect(page.getByText(opts.id, { exact: false }).first()).toBeVisible({ timeout: 15_000 })
 }
