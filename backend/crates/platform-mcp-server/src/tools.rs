@@ -7,14 +7,18 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use platform_core::{
-    GrantKind, GrantStore, Permission, PlatformError, PolicyStore, TenantContext, ToolPolicy,
+    DatabaseType, GrantKind, GrantStore, Permission, PlatformError, PolicyStore, TenantContext,
+    ToolPolicy,
 };
 use platform_datasource::{
     DataSourceHandle, DataSourceRegistry, DatabaseAdapter, QueryLimits, StatementOutcome,
 };
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 
-use crate::sql_guard::{guard_sql, guard_statements, StatementKind, VettedStatement};
+use crate::sql_guard::{
+    cursor_capable, guard_sql, guard_statements, StatementKind, VettedStatement,
+};
 use crate::transactions::{
     record_transaction_metric, TransactionConfig, TransactionStore, TxEntry, TxState,
 };
@@ -111,7 +115,11 @@ fn schema_for(base: &str) -> Value {
             "type": "object",
             "properties": {
                 "sql": { "type": "string" },
-                "limit": { "type": "integer", "minimum": 1 }
+                "limit": { "type": "integer", "minimum": 1 },
+                "cursor": {
+                    "type": "string",
+                    "description": "Opaque continuation cursor from a previous truncated execute_query result. Resend the original sql with it."
+                }
             },
             "required": ["sql"],
             "additionalProperties": false
@@ -200,7 +208,18 @@ fn output_schema_for(base: &str) -> Option<Value> {
                 "estimated_rows": {}
             }
         }),
-        "execute_query" | "sample_data" => json!({
+        "execute_query" => json!({
+            "type": "object",
+            "properties": {
+                "columns": { "type": "array" },
+                "rows": { "type": "array" },
+                "row_count": { "type": "integer" },
+                "truncated": { "type": "boolean" },
+                "duration_ms": { "type": "integer" },
+                "next_cursor": { "type": ["string", "null"] }
+            }
+        }),
+        "sample_data" => json!({
             "type": "object",
             "properties": {
                 "columns": { "type": "array" },
@@ -383,6 +402,7 @@ impl DatabaseTools {
         // A policy may cap the wall-clock for the whole call; the adapter's own
         // statement timeout was fixed when the pool was registered.
         let timeout = policy.timeout_secs_or(self.limits.timeout_secs);
+        let mut continuation: Option<(String, usize)> = None;
         let call = async {
             let value = match base {
                 "list_schemas" => json!(adapter.list_schemas().await?),
@@ -394,20 +414,36 @@ impl DatabaseTools {
                 "execute_query" => {
                     let sql = req_str(args, "sql")?;
                     guard_sql(handle.db_type(), &sql, handle.allowed_schemas())?;
+                    let offset = match opt_str(args, "cursor") {
+                        Some(raw) => {
+                            if !cursor_capable(handle.db_type(), &sql) {
+                                return Err(PlatformError::BadRequest(
+                                    "cursor cannot be applied to this statement".into(),
+                                ));
+                            }
+                            decode_cursor(&raw, datasource_id, &sql, now_secs())?
+                        }
+                        None => 0,
+                    };
+                    let exec_sql = if offset == 0 {
+                        sql.clone()
+                    } else {
+                        page_sql(handle.db_type(), &sql, offset)
+                    };
                     // §19.1: the adapter stops reading at the budget instead of
                     // materialising the whole result; `enforce_byte_limit`
                     // below stays as the second line of defence.
-                    json!(
-                        adapter
-                            .execute_readonly(
-                                &sql,
-                                QueryLimits {
-                                    max_rows: limit,
-                                    max_bytes,
-                                },
-                            )
-                            .await?
-                    )
+                    let result = adapter
+                        .execute_readonly(
+                            &exec_sql,
+                            QueryLimits {
+                                max_rows: limit,
+                                max_bytes,
+                            },
+                        )
+                        .await?;
+                    continuation = Some((sql, offset));
+                    json!(result)
                 }
                 "sample_data" => {
                     let table = req_str(args, "table")?;
@@ -423,11 +459,19 @@ impl DatabaseTools {
                 }
                 other => return Err(PlatformError::ToolNotFound(other.to_string())),
             };
-            Ok::<Value, PlatformError>(enforce_byte_limit(value, max_bytes))
+            Ok::<Value, PlatformError>(value)
         };
 
         match tokio::time::timeout(Duration::from_secs(timeout), call).await {
-            Ok(result) => result,
+            Ok(result) => {
+                let mut value = enforce_byte_limit(result?, max_bytes);
+                if let Some((sql, offset)) = continuation {
+                    if cursor_capable(handle.db_type(), &sql) {
+                        attach_next_cursor(&mut value, datasource_id, &sql, offset);
+                    }
+                }
+                Ok(value)
+            }
             Err(_) => Err(PlatformError::Internal(format!(
                 "tool `{base}` timed out after {timeout}s"
             ))),
@@ -942,6 +986,136 @@ fn req_str(args: &Value, key: &str) -> Result<String, PlatformError> {
 }
 
 /// Trim a `QueryResult`-shaped value until it fits the byte budget.
+/// §19.1.1: continuation cursors are stateless and bound to one data source
+/// and one SQL string. 600s is long enough for a human to fetch the next page,
+/// short enough that a leaked cursor is not a durable capability.
+const CURSOR_TTL_SECS: u64 = 600;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CursorPayload {
+    v: u8,
+    d: String,
+    q: String,
+    o: usize,
+    e: u64,
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = (bytes[i] as char).to_digit(16)?;
+        let lo = (bytes[i + 1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+        i += 2;
+    }
+    Some(out)
+}
+
+fn sql_digest(sql: &str) -> String {
+    to_hex(Sha256::digest(sql.as_bytes()).as_slice())
+}
+
+fn encode_cursor(datasource_id: &str, sql: &str, offset: usize) -> String {
+    let payload = CursorPayload {
+        v: 1,
+        d: datasource_id.to_string(),
+        q: sql_digest(sql),
+        o: offset,
+        e: now_secs() + CURSOR_TTL_SECS,
+    };
+    to_hex(&serde_json::to_vec(&payload).expect("cursor serialises"))
+}
+
+fn decode_cursor(
+    raw: &str,
+    datasource_id: &str,
+    sql: &str,
+    now: u64,
+) -> Result<usize, PlatformError> {
+    let bytes = from_hex(raw).ok_or_else(|| PlatformError::BadRequest("invalid cursor".into()))?;
+    let payload: CursorPayload = serde_json::from_slice(&bytes)
+        .map_err(|_| PlatformError::BadRequest("invalid cursor".into()))?;
+    if payload.v != 1 {
+        return Err(PlatformError::BadRequest("invalid cursor".into()));
+    }
+    if payload.e < now {
+        return Err(PlatformError::BadRequest(
+            "cursor expired; rerun the query".into(),
+        ));
+    }
+    if payload.d != datasource_id {
+        return Err(PlatformError::BadRequest(
+            "cursor does not belong to this datasource".into(),
+        ));
+    }
+    if payload.q != sql_digest(sql) {
+        return Err(PlatformError::BadRequest(
+            "cursor does not match the sql; resend the original statement".into(),
+        ));
+    }
+    if payload.o == 0 {
+        return Err(PlatformError::BadRequest("invalid cursor".into()));
+    }
+    Ok(payload.o)
+}
+
+/// §19.1.1: re-run the original statement with an offset. Only a top-level
+/// SELECT reaches here (cursor_capable), so wrapping it in a derived table is
+/// valid for all three dialects.
+fn page_sql(db: DatabaseType, sql: &str, offset: usize) -> String {
+    let body = sql.trim().trim_end_matches(';');
+    match db {
+        DatabaseType::Postgres => format!("SELECT * FROM ({body}) AS _cursor_page OFFSET {offset}"),
+        DatabaseType::Mysql => format!(
+            "SELECT * FROM ({body}) AS _cursor_page LIMIT 18446744073709551615 OFFSET {offset}"
+        ),
+        DatabaseType::Sqlite => {
+            format!("SELECT * FROM ({body}) AS _cursor_page LIMIT -1 OFFSET {offset}")
+        }
+    }
+}
+
+/// Append next_cursor after byte-limit enforcement, so the offset counts the
+/// rows the caller actually received.
+fn attach_next_cursor(value: &mut Value, datasource_id: &str, sql: &str, offset: usize) {
+    let truncated = value
+        .get("truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let row_count = value.get("row_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+    if !truncated || row_count == 0 {
+        return;
+    }
+    if let Some(map) = value.as_object_mut() {
+        map.insert(
+            "next_cursor".into(),
+            json!(encode_cursor(datasource_id, sql, offset + row_count)),
+        );
+    }
+}
+
 fn enforce_byte_limit(value: Value, max_bytes: usize) -> Value {
     if serde_json::to_string(&value).map(|s| s.len()).unwrap_or(0) <= max_bytes {
         return value;
@@ -1029,6 +1203,123 @@ mod tests {
             .await
             .unwrap();
         (DatabaseTools::new(registry, Limits::default()), dir)
+    }
+
+    #[test]
+    fn cursor_round_trips_and_rejects_mismatches() {
+        let cursor = encode_cursor("prod-pg", "SELECT 1", 2);
+        assert_eq!(
+            decode_cursor(&cursor, "prod-pg", "SELECT 1", now_secs()).unwrap(),
+            2
+        );
+        assert!(decode_cursor(&cursor, "other", "SELECT 1", now_secs()).is_err());
+        assert!(decode_cursor(&cursor, "prod-pg", "SELECT 2", now_secs()).is_err());
+        assert!(decode_cursor("zz", "prod-pg", "SELECT 1", now_secs()).is_err());
+    }
+
+    #[test]
+    fn expired_cursor_is_rejected() {
+        let payload = CursorPayload {
+            v: 1,
+            d: "prod-pg".into(),
+            q: sql_digest("SELECT 1"),
+            o: 2,
+            e: 1,
+        };
+        let raw = to_hex(&serde_json::to_vec(&payload).unwrap());
+        let err = decode_cursor(&raw, "prod-pg", "SELECT 1", now_secs()).unwrap_err();
+        assert!(err.to_string().contains("cursor expired"), "{err}");
+    }
+
+    #[test]
+    fn cursor_capable_only_accepts_top_level_selects() {
+        assert!(cursor_capable(DatabaseType::Sqlite, "SELECT 1"));
+        assert!(cursor_capable(
+            DatabaseType::Sqlite,
+            "WITH x AS (SELECT 1) SELECT * FROM x"
+        ));
+        assert!(!cursor_capable(DatabaseType::Sqlite, "SHOW TABLES"));
+        assert!(!cursor_capable(DatabaseType::Sqlite, "EXPLAIN SELECT 1"));
+    }
+
+    /// §19.1.1 reverse case: without the OFFSET wrapper the second page repeats
+    /// rows 1-2 instead of returning 3-4.
+    #[tokio::test]
+    async fn execute_query_pages_with_next_cursor() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let sql =
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5) \
+                   SELECT n FROM seq ORDER BY n";
+
+        let first = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": sql, "limit": 2 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["row_count"], json!(2));
+        assert_eq!(first["truncated"], json!(true));
+        assert_eq!(first["rows"], json!([[1], [2]]));
+        let cursor = first["next_cursor"]
+            .as_str()
+            .expect("first next_cursor")
+            .to_string();
+
+        let second = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": sql, "limit": 2, "cursor": cursor }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second["rows"], json!([[3], [4]]));
+        let cursor = second["next_cursor"]
+            .as_str()
+            .expect("second next_cursor")
+            .to_string();
+
+        let third = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": sql, "limit": 2, "cursor": cursor }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(third["rows"], json!([[5]]));
+        assert_eq!(third["truncated"], json!(false));
+        assert!(third.get("next_cursor").is_none());
+    }
+
+    #[tokio::test]
+    async fn cursor_is_bound_to_the_original_sql() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let sql = "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3";
+        let first = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": sql, "limit": 2 }),
+            )
+            .await
+            .unwrap();
+        let cursor = first["next_cursor"].as_str().unwrap().to_string();
+
+        let err = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": "SELECT 1", "limit": 2, "cursor": cursor }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)));
+        assert!(err.to_string().contains("cursor does not match"), "{err}");
     }
 
     /// §18.1: another tenant's data source is invisible (list) and absent (call).
