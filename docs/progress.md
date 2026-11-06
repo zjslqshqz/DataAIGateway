@@ -1047,6 +1047,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`sh -n` 两个脚本；PyYAML 解析 `.cnb.yml`（main 事件含 `web_trigger_release` / `pull_request.merged`）与 `.cnb/web_trigger.yml`；在临时 worktree `DRY_RUN=1` 跑 `release-prepare.sh 9.9.9`，12 个文件按预期变更；`release-tag.sh` 对 release / 非 release 标题分别 dry-run 通过。
     - **未验证**：真实按钮点击、自动建 PR、合并后自动打 tag 与 tag 构建注入，需合并后首次发版演练。
 
+100. **发布 PR 的 CI 降载（2026-11-06）**：五个重作业（backend / frontend / e2e / coverage / security）改为 Job 级 `if`——标题 `chore(release): v` 直接跳过；普通 PR 用 `deploy/ci/pr-scope.sh` 按路径过滤。新增 `release-ci`：版本一致性 + `cargo metadata --locked --no-deps`。
+    - **验证**：PyYAML 解析 `.cnb.yml`；`pr-scope.sh` 对 release 标题 exit 1（跳过）、无 diff 基准 exit 0（保守执行）；`release-check.sh` 在 `rust:1.94-slim` 实际输出 `release versions OK: 0.0.8`；`sh -n` 全部脚本；CI backend / cnb-config / docs 绿。
+    - **未验证**：CNB Job `if` 是否在 checkout 之后执行——若不在，普通 PR 会退化为全跑（安全兜底），发布 PR 仍靠标题跳过；首次发布 PR 需观察实际 job 列表。
+
 ---
 
 ## 8. 配置与环境变量
