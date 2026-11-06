@@ -40,6 +40,19 @@ main:
         # 与缓存镜像一致：关掉增量编译，保证两侧 fingerprint 一致、且省磁盘
         CARGO_INCREMENTAL: "0"
       stages:
+        - name: release-skip check
+          image: alpine:3.20
+          script: |
+            set -eu
+            case "$CNB_PULL_REQUEST_TITLE$CNB_COMMIT_MESSAGE_TITLE" in
+              *"chore(release): v"*)
+                echo "release PR -> skip heavy stages"
+                touch .release-skip
+                ;;
+              *)
+                echo "normal PR -> run heavy stages"
+                ;;
+            esac
         # 跨节点缓存：把 toolchain / native-deps / registry / 预热 target 固化成镜像。
         # 版本键 = sha1(deploy/ci/backend-cache.Dockerfile + backend/Cargo.lock)——
         # **只有 Cargo.lock（或该 Dockerfile）变化才重建**，源码变更不触发重建，于是
@@ -49,6 +62,8 @@ main:
         #    backend-ci 稳态 ~1m（#29），冷节点最坏 6m5s（#32：target 全量重编）。
         #    注意：声明 timeout 会同时顶替默认 10m 无输出超时；编译类 stage 输出连续，不会误杀。
         - name: backend cache image
+          if: |
+            [ ! -f .release-skip ]
           type: docker:cache
           # 仅在 Cargo.lock/Dockerfile 变化时重建；冷首建要编译全量第三方依赖（分钟级）
           timeout: 10m
@@ -65,6 +80,8 @@ main:
         # 仅在**冷节点**（卷为空）时才回填：热节点的卷里已有上一次的依赖产物，直接复用即可，
         # 避免每次都拷一份数 GB 的 target。镜像里产物位于 /cache-target（该路径在 CI 会被卷遮蔽）。
         - name: hydrate warm target
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 热节点 489ms（#29）；冷节点要拷 GB 级 target，给 5m 防挂起
           timeout: 5m
@@ -78,16 +95,22 @@ main:
             fi
         # 以下编译阶段统一使用缓存镜像：自带 clippy/rustfmt、原生构建依赖与已 fetch 的 registry。
         - name: fmt
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 实测 593ms（#29）；5m 已是 8 倍余量（防磁盘/节点抖动）
           timeout: 5m
           script: cd backend && cargo fmt --all -- --check
         - name: clippy
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 实测 947ms（#29 热节点）；冷节点 hydrate 后重编可达数分钟，取 8m
           timeout: 8m
           script: cd backend && cargo clippy --workspace --all-targets -- -D warnings
         - name: test
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 实测 5.4s（#29 热节点）；冷节点重编 + 288 个用例，取 8m
           timeout: 8m
@@ -99,6 +122,8 @@ main:
         # return），container-tests 又只覆盖 platform-datasource，于是 M8 的关键 DB
         # 行为没有回归门禁。这里用 DinD 起一次性 PG，显式注入 URL 让它们真跑。
         - name: db-tests
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 22 suites, each on its own database, 4 workers. The long suites
           # (reencrypt/per-replica/schema-ahead) overlap; the rest fill gaps.
@@ -110,6 +135,8 @@ main:
         # 注：本沙箱（CNB 云开发）与 CNB Runner 均只放行白名单宿主端口，随机端口不可达，
         # 故把容器固定映射到白名单端口（见下方 env 与 docs/local-dev.md §10.1）。
         - name: container-tests
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 实测 42.9s（#29）；冷节点要拉 PG/MySQL/Vault 三镜像 + 重编 3 个测试二进制，取 10m。
           # （DinD 起容器属启动类抖动高发段，但按 CI1 范围重试只加在 e2e 启动阶段。）
@@ -137,6 +164,8 @@ main:
         # 与 db-tests 同源（PG16 + 本仓二进制），但用独立端口 5433，避免与
         # container-tests 的 5432/8080/3001 抢占；退出码 0/1/2 直接决定成败（阻断）。
         - name: replay
+          if: |
+            [ ! -f .release-skip ]
           image: $BACKEND_CACHE_IMAGE
           # 增量成本：起 PG + 起服务 + 3 次调用；db-tests 已把二进制编好，取 6m 上限。
           timeout: 6m
