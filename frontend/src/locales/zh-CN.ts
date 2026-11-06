@@ -544,9 +544,9 @@ export default {
     tplArgs: '参数',
     skillTitle: 'Agent Skill（复制 / 下载安装）',
     skillHint:
-      '复制或下载为 ai_data_skill.md 后导入 Agent 的 Skill 管理页；地址取自上方 MCP 地址，token 由调用方运行时注入。',
+      '复制或下载为 SKILL.md 后导入 Agent 的 Skill 管理页；地址取自上方 MCP 地址，token 由调用方运行时注入。',
     skillOpen: '查看完整 Skill',
-    skillDownload: '下载 ai_data_skill.md',
+    skillDownload: '下载 SKILL.md',
   },
   settings: {
     title: '系统设置',
