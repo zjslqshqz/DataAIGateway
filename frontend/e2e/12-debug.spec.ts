@@ -53,7 +53,7 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   const skill = page.getByTestId('debug-skill-full')
   await expect(skill).toBeVisible()
   await expect(skill).toContainText('name: dataaigateway-mcp')
-  await expect(skill).toContainText('version: 1.1.1')
+  await expect(skill).toContainText('version: 1.1.2')
   await expect(skill).toContainText('backend: "DataAIGateway >= 0.0.6"')
   await expect(skill).toContainText('gateway_status')
   await expect(skill).toContainText('search_schema_page')

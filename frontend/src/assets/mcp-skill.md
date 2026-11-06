@@ -1,14 +1,14 @@
 ---
 name: dataaigateway-mcp
 description: 通过 DataAIGateway MCP 网关读取数据库元数据并执行只读 SQL（列 schema、表、表结构、示例数据、schema 搜索）。适用于需要真实数据库读数的查询与分析；调用受租户隔离、只读守卫、结果上限、限流配额与审计约束。
-version: 1.1.1
+version: 1.1.2
 backend: "DataAIGateway >= 0.0.6"
 ---
 
 # DataAIGateway MCP
 
-> **Skill 版本 1.1.1**（2026-11-06）
-> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（v0.0.7 起）；「显式传入不存在的 schema 也报 `missing_schema`」要求 **v0.0.8 及以上**。
+> **Skill 版本 1.1.2**（2026-11-06）
+> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（v0.0.7 起）；「显式传入不存在的 schema 也报 `missing_schema`」要求 **v0.0.8 及以上**；「`gateway_status` 按凭据作用域裁剪并返回 `scope`」要求 **v0.0.9 及以上**。
 > 旧构建没有 `gateway_status` 时：按原有 6 个工具使用，不要传 `cursor` / `max_bytes`；`truncated: true` 仅表示被截断，没有 `next_cursor`。
 
 DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数据源id>_<工具名>`**（例如数据源 id 为 `orders_db` 时是 `orders_db_list_tables`）。外部联邦目标为 `<目标名>_<远端工具>`。`tools/list` 只返回当前租户可见、且未被策略禁用的工具。
@@ -45,7 +45,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 | `<ds>_search_schema` | `keyword`（必填） | 按名称搜索表 / 列（表名命中每表 1 条，列名命中逐列） |
 | `<ds>_search_schema_page` | `keyword`（必填）, `cursor?`, `limit?` | 分页搜索；返回 `{ matches, truncated, next_cursor }` |
 | `<ds>_execute_statement` | `sql`（必填）, `transaction_id?` | 特权写，仅在平台显式开启时出现；默认不可见、不可调用 |
-| `gateway_status` | — | 全局诊断：数据源/工具计数、`features`、`reason`；零数据源也可见 |
+| `gateway_status` | — | 全局诊断：`scope`（key/tenant）、数据源/工具计数、`features`、`reason`；计数只覆盖调用者作用域，零数据源也可见 |
 
 参数说明：
 
@@ -82,7 +82,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 5. 错误处理：`400` 参数或协议头缺失；`401` 重新获取 token；`403` 无权限或会话凭据变更；`404` 工具 / 数据源不存在或被策略禁用；`409` 需要 `confirm`；`429` 限流或配额；`5xx` 可重试一次。
 6. 所有调用都会写入审计（工具、参数、状态、耗时）；不要把敏感数据放进参数说明或日志。
 7. 跨租户的数据源与工具不可见、不可调用（返回 404，不泄露存在性）。
-8. 看不到任何 `<ds>_` 工具时，先调 `gateway_status`：`features` 用于探测能力，`reason` 给出 `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`。
+8. 看不到任何 `<ds>_` 工具时，先调 `gateway_status`：`scope` 说明统计范围（`key` = 当前 Key 绑定的数据源，`tenant` = 本租户全部），`features` 用于探测能力，`reason` 给出 `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`。
 
 ## 示例
 
