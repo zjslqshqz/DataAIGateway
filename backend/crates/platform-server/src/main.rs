@@ -191,7 +191,7 @@ async fn main() -> anyhow::Result<()> {
     let pending = storage.pending_migrations().await.unwrap_or_default();
     let unexpected = storage.unexpected_applied().await.unwrap_or_default();
     info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = platform_core::BUILD_VERSION,
         schema_pending = pending.len(),
         schema_unexpected = unexpected.len(),
         timezone = %cfg.platform.timezone,

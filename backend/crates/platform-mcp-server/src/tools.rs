@@ -447,7 +447,7 @@ impl DatabaseTools {
 
         Ok(json!({
             "tenant_id": ctx.tenant_id,
-            "build_version": env!("CARGO_PKG_VERSION"),
+            "build_version": platform_core::BUILD_VERSION,
             // max_bytes is added once PR3 lands; the name is frozen and will not
             // change, but we must not advertise an unimplemented capability.
             "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
