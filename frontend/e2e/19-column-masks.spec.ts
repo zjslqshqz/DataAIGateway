@@ -57,3 +57,56 @@ test('列脱敏：添加 email → 保存 → 重开可见 → 删除', async ({
   await page.getByTestId('mask-save').click()
   await expect(page.getByText('email', { exact: true })).toHaveCount(0)
 })
+
+/** §37：设置页建策略 → 数据源绑定 → 继承规则可见 → 本地覆盖打标。 */
+test('脱敏策略：建策略 → 绑定 → 继承规则 → 本地覆盖标记', async ({ page }) => {
+  const id = uniqueId('e2e-mask-policy')
+  const policyName = uniqueId('e2e-policy')
+
+  await uiLogin(page)
+  await page.goto('/datasource')
+  await page.getByTestId('ds-create').click()
+  await page.getByTestId('ds-id').fill(id)
+  await page.getByTestId('ds-name').fill(`e2e ${id}`)
+  await page.getByTestId('ds-host').fill('127.0.0.1')
+  await page.getByTestId('ds-port').fill('5432')
+  await page.getByTestId('ds-database').fill('postgres')
+  await page.getByTestId('ds-username').fill('postgres')
+  await page.getByTestId('ds-password').fill('postgres')
+  await page.getByTestId('ds-save').click()
+  await expect(page.getByText(id, { exact: false }).first()).toBeVisible({ timeout: 15_000 })
+
+  // --- 设置页建策略 -------------------------------------------------------
+  await page.goto('/settings')
+  await page.getByRole('tab', { name: '脱敏策略' }).click()
+  await page.getByTestId('mask-policy-create').click()
+  const policyModal = page.locator('.ant-modal', { has: page.getByTestId('mask-policy-name') })
+  await expect(policyModal).toBeVisible()
+  await page.getByTestId('mask-policy-name').fill(policyName)
+  await page.getByTestId('mask-policy-add-rule').click()
+  await policyModal.locator('.rule-row input').first().fill('email')
+  await policyModal.locator('.ant-modal-footer button.ant-btn-primary').click()
+  await expect(policyModal).toBeHidden()
+  await expect(
+    page.locator('[data-testid="mask-policies-table"] tr', { hasText: policyName }).first(),
+  ).toBeVisible({ timeout: 10_000 })
+
+  // --- 数据源绑定 ---------------------------------------------------------
+  await page.goto('/datasource')
+  const row = page.locator('tr', { hasText: id }).first()
+  await row.getByTestId('ds-mask').click()
+  await page.getByTestId('mask-policy-select').click()
+  const option = page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: policyName })
+    .first()
+  await option.waitFor({ state: 'visible', timeout: 10_000 })
+  await option.click()
+
+  // 继承的规则出现在抽屉里，并带「覆盖策略」标记的本地行
+  await expect(page.locator('.ant-alert', { hasText: policyName })).toBeVisible({ timeout: 10_000 })
+  await expect(page.locator('.policy-rules .ant-tag', { hasText: 'email' })).toBeVisible()
+  await page.getByTestId('mask-column').fill('email')
+  await page.getByTestId('mask-add').click()
+  await expect(page.getByText('覆盖策略')).toBeVisible({ timeout: 10_000 })
+})
