@@ -248,13 +248,13 @@ async function onCopySnippet() {
   }
 }
 
-/** 下载当前 Skill 文本为 ai_data_skill.md（内容与复制一致，含运行时填好的地址）。 */
+/** 下载当前 Skill 文本为 SKILL.md（内容与复制一致，含运行时填好的地址）。 */
 function downloadSkill() {
   const blob = new Blob([skill.value], { type: 'text/markdown;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = 'ai_data_skill.md'
+  link.download = 'SKILL.md'
   document.body.appendChild(link)
   link.click()
   link.remove()

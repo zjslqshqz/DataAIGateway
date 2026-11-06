@@ -43,16 +43,20 @@ test('调试联调：配置片段 + 协议版本提示', async ({ page }) => {
   // Agent Skill：卡片只放摘要，完整内容进弹窗（避免整页被长文本撑高）
   await expect(page.getByTestId('debug-skill-copy')).toBeVisible()
 
-  // 下载为 ai_data_skill.md：必须在打开弹窗前点，否则弹窗遮罩会拦截点击
+  // 下载为 SKILL.md：必须在打开弹窗前点，否则弹窗遮罩会拦截点击
   const downloadPromise = page.waitForEvent('download')
   await page.getByTestId('debug-skill-download').click()
   const download = await downloadPromise
-  expect(download.suggestedFilename()).toBe('ai_data_skill.md')
+  expect(download.suggestedFilename()).toBe('SKILL.md')
 
   await page.getByText(/查看完整 Skill|View full skill/).click()
   const skill = page.getByTestId('debug-skill-full')
   await expect(skill).toBeVisible()
   await expect(skill).toContainText('name: dataaigateway-mcp')
+  await expect(skill).toContainText('version: 1.1.0')
+  await expect(skill).toContainText('backend: "DataAIGateway >= 0.0.6"')
+  await expect(skill).toContainText('gateway_status')
+  await expect(skill).toContainText('search_schema_page')
   await expect(skill).toContainText(`${origin}/mcp/`)
   await expect(skill).toContainText('Authorization: Bearer')
   // 实测修正：工具名必须带数据源前缀；tools/call 也要 Mcp-Name；提示词必填 datasource_id

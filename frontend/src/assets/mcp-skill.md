@@ -1,13 +1,21 @@
 ---
 name: dataaigateway-mcp
 description: 通过 DataAIGateway MCP 网关读取数据库元数据并执行只读 SQL（列 schema、表、表结构、示例数据、schema 搜索）。适用于需要真实数据库读数的查询与分析；调用受租户隔离、只读守卫、结果上限、限流配额与审计约束。
+version: 1.1.0
+backend: "DataAIGateway >= 0.0.6"
 ---
 
 # DataAIGateway MCP
 
+> **Skill 版本 1.1.0**（2026-11-06）
+> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（下一个发布 tag）。
+> 旧构建没有 `gateway_status` 时：按原有 6 个工具使用，不要传 `cursor` / `max_bytes`；`truncated: true` 仅表示被截断，没有 `next_cursor`。
+
 DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数据源id>_<工具名>`**（例如数据源 id 为 `orders_db` 时是 `orders_db_list_tables`）。外部联邦目标为 `<目标名>_<远端工具>`。`tools/list` 只返回当前租户可见、且未被策略禁用的工具。
 
 > **裸工具名不可调用**。服务端按 `<数据源id>_` 前缀路由，`list_schemas` / `execute_query` 这类裸名一律返回 `tool not found`；调用前务必以 `tools/list` 返回的名字为准。
+>
+> **例外**：全局工具 `gateway_status` 不带 `<数据源id>_` 前缀，用于诊断「为什么看不到工具」；零数据源时也会出现在 `tools/list`。
 
 ## 连接
 
@@ -25,23 +33,33 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 
 ## 工具
 
-下表的工具名均省略了 `<数据源id>_` 前缀：
+下表的 per-data-source 工具名均省略了 `<数据源id>_` 前缀；`gateway_status` 是全局工具。
 
 | 工具 | 参数 | 用途 |
 |---|---|---|
 | `<ds>_list_schemas` | — | 列出数据源的 schema（MySQL 即数据库） |
-| `<ds>_list_tables` | `schema?` | 列出表 / 视图 |
+| `<ds>_list_tables` | `schema?` | 列出表 / 视图；省略 schema 时用默认 schema |
 | `<ds>_describe_table` | `table`（必填）, `schema?` | 列、可空、默认值、索引、外键、行数估算 |
-| `<ds>_execute_query` | `sql`（必填）, `limit?` | 只读查询（SELECT / SHOW / EXPLAIN） |
+| `<ds>_execute_query` | `sql`（必填）, `limit?`, `max_bytes?`, `cursor?` | 只读查询（SELECT / SHOW / EXPLAIN），支持预算与续取 |
 | `<ds>_sample_data` | `table`（必填）, `schema?`, `limit?` | 采样若干行 |
-| `<ds>_search_schema` | `keyword`（必填） | 按名称搜索表 / 列 |
+| `<ds>_search_schema` | `keyword`（必填） | 按名称搜索表 / 列（表名命中每表 1 条，列名命中逐列） |
+| `<ds>_search_schema_page` | `keyword`（必填）, `cursor?`, `limit?` | 分页搜索；返回 `{ matches, truncated, next_cursor }` |
 | `<ds>_execute_statement` | `sql`（必填）, `transaction_id?` | 特权写，仅在平台显式开启时出现；默认不可见、不可调用 |
+| `gateway_status` | — | 全局诊断：数据源/工具计数、`features`、`reason`；零数据源也可见 |
 
 参数说明：
 
-- `schema` 可省略：MySQL 用当前连接默认库，PostgreSQL 用 `search_path`，SQLite 用 `main`。**不要假设 schema 叫 `public`**——那是 PG 习惯，MySQL 里是库名。
+- `schema` 可省略：优先取数据源 `allowed_schemas` 的第一个；未配置时 MySQL 用当前连接默认库，PostgreSQL 用 `search_path`，SQLite 用 `main`。**不要假设 schema 叫 `public`**——那是 PG 习惯，MySQL 里是库名。
+- 省略 schema 但默认 schema 不存在时，`list_tables` / `describe_table` / `sample_data` 返回错误，消息以 `missing_schema` 开头；schema 存在但为空则正常返回空结果。
+- `execute_query` 的结果被截断时：
+  - `truncated: true`；
+  - `next_cursor`（字符串或 `null`）；有游标时带原 `sql` 和该 cursor 再调一次即可续取；
+  - `truncation_reason`：`row_limit` / `byte_budget`；
+  - 无游标时 `no_cursor_reason`：`statement_not_paginable`（SHOW/EXPLAIN）、`byte_budget_zero_rows`、`cursor_disabled`；
+  - `effective_max_bytes` / `response_bytes` / `largest_row_bytes` 用于控制输出大小。
+- `max_bytes` 必须在 `[1024, 策略上限]` 内；超过策略上限报 `max_bytes_exceeds_limit`，不会静默截断到上限。
+- `search_schema` 返回数组；`search_schema_page` 返回对象并支持 `cursor`。
 - 工具策略要求确认时，首次调用返回 `409`，带 `{"confirm": true}`（与业务参数同层）重试即可。
-- 结果默认按行数与字节上限流式截断，返回 `truncated: true`；需要完整结果请聚合或加 `LIMIT`。联邦目标结果超限会直接报错。
 
 ## 资源与提示词
 
@@ -59,11 +77,12 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 
 1. 先 `<ds>_list_schemas` / `<ds>_list_tables` / `<ds>_describe_table` 确认结构，不要臆测表名、列名或 schema 名。
 2. 只读：写语句、DDL、多语句事务会被拒绝；确需写入时由平台开启 `execute_statement` 并配置策略。
-3. 大表先聚合或加 `LIMIT`；结果可能被截断，判断依据是返回里的 `truncated` 字段。
-4. 单次调用有超时与 QPS / 日配额限制；`429` 应退避后重试，不要并发轰炸。
+3. 大表先聚合或加 `LIMIT`；结果可能被截断，判断依据是 `truncated`；有 `next_cursor` 时续取到 `null` 为止。
+4. 单次调用有超时与 QPS / 日配额限制；`429` 按 `Retry-After`（REST）或错误 `data.retry_after_secs` / `quota_remaining` / `reset_at`（MCP）退避，不要并发轰炸。
 5. 错误处理：`400` 参数或协议头缺失；`401` 重新获取 token；`403` 无权限或会话凭据变更；`404` 工具 / 数据源不存在或被策略禁用；`409` 需要 `confirm`；`429` 限流或配额；`5xx` 可重试一次。
 6. 所有调用都会写入审计（工具、参数、状态、耗时）；不要把敏感数据放进参数说明或日志。
 7. 跨租户的数据源与工具不可见、不可调用（返回 404，不泄露存在性）。
+8. 看不到任何 `<ds>_` 工具时，先调 `gateway_status`：`features` 用于探测能力，`reason` 给出 `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`。
 
 ## 示例
 
@@ -73,8 +92,10 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 2. 看表结构：`orders_db_describe_table {"table":"orders"}`
 3. 只读查询：`orders_db_execute_query {"sql":"SELECT status, COUNT(*) FROM orders GROUP BY status"}`
 4. 采样：`orders_db_sample_data {"table":"orders","limit":5}`
-5. 提示词：`analyze_table {"datasource_id":"orders_db","table":"orders"}`
+5. 分页搜索：`orders_db_search_schema_page {"keyword":"order","limit":50}`
+6. 诊断：`gateway_status {}`
+7. 提示词：`analyze_table {"datasource_id":"orders_db","table":"orders"}`
 
 ## 安装
 
-把本文件（含 YAML frontmatter）整体保存为 `ai_data_skill.md`，粘贴或导入到 Agent 的 Skill 管理页即可；地址已填入当前网关地址，token 由调用方运行时注入。
+把本文件（含 YAML frontmatter）**整体另存为 `SKILL.md`**（文件名必须为 `SKILL.md`），粘贴或导入到 Agent 的 Skill 管理页即可；地址已填入当前网关地址，token 由调用方运行时注入。页面上的「下载」按钮会直接生成 `SKILL.md`。

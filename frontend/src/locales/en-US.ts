@@ -576,9 +576,9 @@ export default {
     tplArgs: 'Arguments',
     skillTitle: 'Agent skill (copy or download)',
     skillHint:
-      'Copy it, or download as ai_data_skill.md, then import it into your agent skill manager. The address comes from the MCP address above; the token is supplied at runtime.',
+      'Copy it, or download as SKILL.md, then import it into your agent skill manager. The address comes from the MCP address above; the token is supplied at runtime.',
     skillOpen: 'View full skill',
-    skillDownload: 'Download ai_data_skill.md',
+    skillDownload: 'Download SKILL.md',
   },
   settings: {
     title: 'Settings',
