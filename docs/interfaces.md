@@ -415,7 +415,11 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 4. 检查**递归覆盖** CTE、子查询、JOIN 以及 `EXPLAIN` 内的关系（同一访问器，无旁路）。
 5. `list_schemas` / `search_schema` 只返回白名单内的 schema（空列表 = 全部非系统 schema，与现状一致）；
    `list_tables` / `describe_table` / `sample_data` 的 `schema` 参数沿用 §8.1 `guarded_schema`，
-   **三个方言一致**（SQLite 默认 `main`，此前未生效）。
+   **三个方言一致**。**默认值解析（2026-11-06 修订）**：省略 `schema` 时按
+   「`allowed_schemas[0]` → 方言默认」取值；方言默认 = PG `current_schema()`（跟随 `search_path`）、
+   MySQL `DATABASE()`、SQLite `main`。显式值仍须在白名单内，否则 `Forbidden`。
+   兼容性：未配白名单的存量数据源行为不变（PG `public` / SQLite `main`）；仅修复配了非 `public`
+   白名单或自定义 `search_path` 时「省略即 403 / 查空」的问题。无新增字段 / 错误码。
 6. **预检一致**：`POST /api/v1/mcp/sql/precheck`（§15.1）用同一份 `guard_sql` 与该数据源的
    `allowed_schemas`，预检放行的语句不会在 `execute_query` 因 schema 被拒。
 7. 错误码不变，仍为 `SqlRejected`，新增 reason 文本 `schema \`<name>\` is not allowed`。

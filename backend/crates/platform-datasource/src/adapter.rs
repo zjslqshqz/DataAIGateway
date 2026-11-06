@@ -197,16 +197,28 @@ fn safe_ident(name: &str) -> Result<(), PlatformError> {
     }
 }
 
-fn guarded_schema<'a>(
+fn guarded_schema(
     allowed: &[String],
-    schema: Option<&'a str>,
-    default: &'a str,
-) -> Result<&'a str, PlatformError> {
+    schema: Option<&str>,
+    default: &str,
+) -> Result<String, PlatformError> {
     let schema = schema.unwrap_or(default);
     if !allowed.is_empty() && !allowed.iter().any(|s| s == schema) {
         return Err(PlatformError::Forbidden);
     }
-    Ok(schema)
+    Ok(schema.to_string())
+}
+
+/// §8.3 #5: when the caller omits `schema`, the data source's first allowed
+/// schema is the configured default. The dialect default only applies when the
+/// allow-list is empty (PG `current_schema()`, MySQL `DATABASE()`, SQLite
+/// `main`). The previous code hard-coded `public` for both PG and MySQL, so a
+/// data source whose allow-list did not contain `public` returned 403 / no rows.
+fn allow_list_default<'a>(allowed: &'a [String], dialect_default: &'a str) -> &'a str {
+    allowed
+        .first()
+        .map(String::as_str)
+        .unwrap_or(dialect_default)
 }
 
 /// Budget for discovery tools that already bake their row cap into the SQL
@@ -483,6 +495,19 @@ impl PgAdapter {
         }
     }
 
+    /// §8.3 #5: a configured allow-list makes its first entry the default;
+    /// otherwise follow the connection's `search_path` instead of hard-coding
+    /// `public`.
+    async fn default_schema(&self) -> Result<String, PlatformError> {
+        if let Some(first) = self.allowed_schemas.first() {
+            return Ok(first.clone());
+        }
+        let current: Option<String> = sqlx::query_scalar("SELECT current_schema()::text")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(current.unwrap_or_else(|| "public".into()))
+    }
+
     async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
         let started = std::time::Instant::now();
         let mut tx = self.pool.begin().await?;
@@ -548,12 +573,17 @@ impl DatabaseAdapter for PgAdapter {
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "public")?;
+        let default_schema = if schema.is_none() {
+            self.default_schema().await?
+        } else {
+            String::new()
+        };
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
         let rows = sqlx::query(
             "SELECT table_schema, table_name, table_type FROM information_schema.tables \
              WHERE table_schema = $1 ORDER BY table_name",
         )
-        .bind(schema)
+        .bind(&schema)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -571,7 +601,12 @@ impl DatabaseAdapter for PgAdapter {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "public")?;
+        let default_schema = if schema.is_none() {
+            self.default_schema().await?
+        } else {
+            String::new()
+        };
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
@@ -588,7 +623,7 @@ impl DatabaseAdapter for PgAdapter {
              WHERE c.table_schema = $1 AND c.table_name = $2 \
              ORDER BY c.ordinal_position",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -601,7 +636,7 @@ impl DatabaseAdapter for PgAdapter {
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = $1 AND c.relname = $2 AND a.attnum > 0 AND NOT a.attisdropped",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -637,7 +672,7 @@ impl DatabaseAdapter for PgAdapter {
              WHERE n.nspname = $1 AND t.relname = $2 \
              ORDER BY i.relname, k.ord",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -671,7 +706,7 @@ impl DatabaseAdapter for PgAdapter {
              WHERE con.contype = 'f' AND n.nspname = $1 AND cl.relname = $2 \
              ORDER BY con.conname, k.ord",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -702,7 +737,7 @@ impl DatabaseAdapter for PgAdapter {
              JOIN pg_namespace n ON n.oid = c.relnamespace \
              WHERE n.nspname = $1 AND c.relname = $2",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_optional(&self.pool)
         .await?;
@@ -767,7 +802,12 @@ impl DatabaseAdapter for PgAdapter {
         table: &str,
         limit: usize,
     ) -> Result<QueryResult, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "public")?;
+        let default_schema = if schema.is_none() {
+            self.default_schema().await?
+        } else {
+            String::new()
+        };
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
@@ -830,6 +870,23 @@ impl MySqlAdapter {
             timeout_secs,
             readonly,
         }
+    }
+
+    /// §8.3 #5: allow-list first, then the connection's current database
+    /// (`DATABASE()`). MySQL has no `public` schema; the old hard-coded value
+    /// made an omitted `schema` query `information_schema` with no matches.
+    async fn default_schema(&self) -> Result<String, PlatformError> {
+        if let Some(first) = self.allowed_schemas.first() {
+            return Ok(first.clone());
+        }
+        let current: Option<String> = sqlx::query_scalar("SELECT DATABASE()")
+            .fetch_one(&self.pool)
+            .await?;
+        current.ok_or_else(|| {
+            PlatformError::BadRequest(
+                "no current database selected; pass `schema` explicitly".into(),
+            )
+        })
     }
 
     async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
@@ -909,12 +966,17 @@ impl DatabaseAdapter for MySqlAdapter {
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "public")?;
+        let default_schema = if schema.is_none() {
+            self.default_schema().await?
+        } else {
+            String::new()
+        };
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
         let rows = sqlx::query(
             "SELECT table_schema, table_name, table_type FROM information_schema.tables \
              WHERE table_schema = ? ORDER BY table_name",
         )
-        .bind(schema)
+        .bind(&schema)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -932,7 +994,12 @@ impl DatabaseAdapter for MySqlAdapter {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "public")?;
+        let default_schema = if schema.is_none() {
+            self.default_schema().await?
+        } else {
+            String::new()
+        };
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
         safe_ident(table)?;
 
         let col_rows = sqlx::query(
@@ -940,7 +1007,7 @@ impl DatabaseAdapter for MySqlAdapter {
              FROM information_schema.columns WHERE table_schema = ? AND table_name = ? \
              ORDER BY ordinal_position",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -964,7 +1031,7 @@ impl DatabaseAdapter for MySqlAdapter {
             "SELECT index_name, column_name, non_unique FROM information_schema.statistics \
              WHERE table_schema = ? AND table_name = ? ORDER BY index_name, seq_in_index",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -991,7 +1058,7 @@ impl DatabaseAdapter for MySqlAdapter {
              WHERE table_schema = ? AND table_name = ? AND referenced_table_name IS NOT NULL \
              ORDER BY constraint_name, ordinal_position",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_all(&self.pool)
         .await?;
@@ -1021,7 +1088,7 @@ impl DatabaseAdapter for MySqlAdapter {
             "SELECT table_rows FROM information_schema.tables \
              WHERE table_schema = ? AND table_name = ?",
         )
-        .bind(schema)
+        .bind(&schema)
         .bind(table)
         .fetch_optional(&self.pool)
         .await?;
@@ -1083,7 +1150,12 @@ impl DatabaseAdapter for MySqlAdapter {
         table: &str,
         limit: usize,
     ) -> Result<QueryResult, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "public")?;
+        let default_schema = if schema.is_none() {
+            self.default_schema().await?
+        } else {
+            String::new()
+        };
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
         let sql = format!("SELECT * FROM `{schema}`.`{table}` LIMIT {limit}");
@@ -1147,6 +1219,13 @@ impl SqliteAdapter {
         self
     }
 
+    /// §8.3 #5: SQLite's dialect default is `main`; an allow-list still makes
+    /// its first entry the default (attached databases are addressed as
+    /// `<schema>.sqlite_master` / `PRAGMA <schema>.table_info(...)`).
+    fn default_schema(&self) -> String {
+        allow_list_default(&self.allowed_schemas, "main").to_string()
+    }
+
     async fn fetch(&self, sql: &str, limits: QueryLimits) -> Result<QueryResult, PlatformError> {
         let started = std::time::Instant::now();
         // SQLite has no statement timeout; the whole streamed read shares one
@@ -1193,11 +1272,13 @@ impl DatabaseAdapter for SqliteAdapter {
     }
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "main")?;
-        let rows = sqlx::query(
-            "SELECT name, type FROM sqlite_master \
-             WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-        )
+        let default_schema = self.default_schema();
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        safe_ident(&schema)?;
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT name, type FROM \"{schema}\".sqlite_master \
+             WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+        )))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -1215,12 +1296,16 @@ impl DatabaseAdapter for SqliteAdapter {
         schema: Option<&str>,
         table: &str,
     ) -> Result<TableSchema, PlatformError> {
-        let schema = guarded_schema(&self.allowed_schemas, schema, "main")?;
+        let default_schema = self.default_schema();
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        safe_ident(&schema)?;
         safe_ident(table)?;
 
-        let col_rows = sqlx::query(AssertSqlSafe(format!("PRAGMA table_info(\"{table}\")")))
-            .fetch_all(&self.pool)
-            .await?;
+        let col_rows = sqlx::query(AssertSqlSafe(format!(
+            "PRAGMA \"{schema}\".table_info(\"{table}\")"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
         let columns = col_rows
             .iter()
             .map(|r| ColumnInfo {
@@ -1236,17 +1321,21 @@ impl DatabaseAdapter for SqliteAdapter {
             })
             .collect::<Vec<_>>();
 
-        let idx_rows = sqlx::query(AssertSqlSafe(format!("PRAGMA index_list(\"{table}\")")))
-            .fetch_all(&self.pool)
-            .await?;
+        let idx_rows = sqlx::query(AssertSqlSafe(format!(
+            "PRAGMA \"{schema}\".index_list(\"{table}\")"
+        )))
+        .fetch_all(&self.pool)
+        .await?;
         let mut indexes = Vec::new();
         for r in &idx_rows {
             let name: String = r.get(1);
             let unique = r.get::<i64, _>(2) != 0;
             safe_ident(&name)?;
-            let info = sqlx::query(AssertSqlSafe(format!("PRAGMA index_info(\"{name}\")")))
-                .fetch_all(&self.pool)
-                .await?;
+            let info = sqlx::query(AssertSqlSafe(format!(
+                "PRAGMA \"{schema}\".index_info(\"{name}\")"
+            )))
+            .fetch_all(&self.pool)
+            .await?;
             let columns = info
                 .iter()
                 .filter_map(|row| row.get::<Option<String>, _>(2))
@@ -1260,7 +1349,7 @@ impl DatabaseAdapter for SqliteAdapter {
 
         // §15.2: SQLite names no constraints; group `foreign_key_list` rows by id.
         let fk_rows = sqlx::query(AssertSqlSafe(format!(
-            "PRAGMA foreign_key_list(\"{table}\")"
+            "PRAGMA \"{schema}\".foreign_key_list(\"{table}\")"
         )))
         .fetch_all(&self.pool)
         .await?;
@@ -1334,12 +1423,14 @@ impl DatabaseAdapter for SqliteAdapter {
         table: &str,
         limit: usize,
     ) -> Result<QueryResult, PlatformError> {
-        // Single-file database: the schema is always `main`, but the allow-list
-        // still applies (§8.3 #5).
-        let _ = guarded_schema(&self.allowed_schemas, schema, "main")?;
+        // Attached databases are addressed as `<schema>.<table>`; the default
+        // follows the allow-list (§8.3 #5).
+        let default_schema = self.default_schema();
+        let schema = guarded_schema(&self.allowed_schemas, schema, &default_schema)?;
+        safe_ident(&schema)?;
         safe_ident(table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
-        let sql = format!("SELECT * FROM \"{table}\" LIMIT {limit}");
+        let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
@@ -1744,6 +1835,40 @@ mod tests {
         assert!(found.iter().any(|r| r.table == "users"));
     }
 
+    /// §8.3 #5: an omitted schema resolves to `allowed_schemas[0]`, not the
+    /// hard-coded `main`. Before the fix this returned `Forbidden` because
+    /// `main` was not in the allow-list.
+    #[tokio::test]
+    async fn sqlite_default_schema_uses_first_allowed() {
+        let pool = mem_pool().await;
+        sqlx::query("ATTACH DATABASE ':memory:' AS app")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE app.widgets (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO app.widgets (name) VALUES ('w1')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let adapter = SqliteAdapter::new(pool, 5).with_allowed_schemas(vec!["app".into()]);
+
+        let tables = adapter.list_tables(None).await.unwrap();
+        assert!(tables.iter().any(|t| t.name == "widgets"), "{tables:?}");
+
+        let schema = adapter.describe_table(None, "widgets").await.unwrap();
+        assert!(schema.columns.iter().any(|c| c.name == "name"));
+
+        let sample = adapter.sample_data(None, "widgets", 10).await.unwrap();
+        assert_eq!(sample.row_count, 1);
+
+        // Explicit values outside the allow-list are still forbidden.
+        assert!(adapter.list_tables(Some("main")).await.is_err());
+    }
+
     /// 500 rows — large enough that buffering the whole result is visible.
     const MANY_ROWS: &str = "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq \
                              WHERE n < 500) SELECT n FROM seq";
@@ -1876,10 +2001,19 @@ mod tests {
         let denied =
             SqliteAdapter::new(mem_pool().await, 5).with_allowed_schemas(vec!["other".into()]);
         assert!(denied.list_schemas().await.unwrap().is_empty());
+        // §8.3 #5 (2026-11-06): an omitted schema now resolves to
+        // `allowed_schemas[0]` (`other`), so the explicit-value cases below
+        // are what prove the allow-list still rejects `main`.
         for result in [
-            denied.list_tables(None).await.map(|_| ()),
-            denied.describe_table(None, "users").await.map(|_| ()),
-            denied.sample_data(None, "users", 5).await.map(|_| ()),
+            denied.list_tables(Some("main")).await.map(|_| ()),
+            denied
+                .describe_table(Some("main"), "users")
+                .await
+                .map(|_| ()),
+            denied
+                .sample_data(Some("main"), "users", 5)
+                .await
+                .map(|_| ()),
         ] {
             assert!(
                 matches!(result, Err(PlatformError::Forbidden)),
