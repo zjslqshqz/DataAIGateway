@@ -11,11 +11,15 @@ main:
       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
       skipIfModify: true
-      # 发布 PR（标题 chore(release): vX）只改版本号，跳过重作业；其余 PR 按路径过滤。
-      if: |
-        case "$CNB_PULL_REQUEST_TITLE" in "chore(release): v"*) exit 1 ;; esac
-        [ -f deploy/ci/pr-scope.sh ] || exit 0
-        sh deploy/ci/pr-scope.sh backend
+      # 资源优化（2026-10-27）：纯文档 PR 不跑后端；代码/配置/流水线变化仍全跑。
+      ifModify:
+        - backend/**
+        - config/**
+        # E1a（§28）：只改 fixture 的 PR 也必须重跑回放。
+        - fixtures/**
+        # CI 脚本自身改动必须跑一次 backend-ci，否则 db-tests 的新脚本
+        # 只能等下一次后端改动才被验证。
+        - deploy/ci/**
       # testcontainers 需要 Docker-in-Docker
       services:
         - docker
@@ -212,11 +216,10 @@ main:
       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
       skipIfModify: true
-      # 发布 PR（标题 chore(release): vX）只改版本号，跳过重作业；其余 PR 按路径过滤。
-      if: |
-        case "$CNB_PULL_REQUEST_TITLE" in "chore(release): v"*) exit 1 ;; esac
-        [ -f deploy/ci/pr-scope.sh ] || exit 0
-        sh deploy/ci/pr-scope.sh frontend
+      # 资源优化（2026-10-27）：纯文档 PR 不跑前端；版本-only PR（只改 package.json）也跳过。
+      ifModify:
+        - frontend/**
+        - "!(frontend/package.json)"
       docker:
         image: node:20-alpine
         volumes:
@@ -358,11 +361,14 @@ main:
       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
       skipIfModify: true
-      # 发布 PR（标题 chore(release): vX）只改版本号，跳过重作业；其余 PR 按路径过滤。
-      if: |
-        case "$CNB_PULL_REQUEST_TITLE" in "chore(release): v"*) exit 1 ;; esac
-        [ -f deploy/ci/pr-scope.sh ] || exit 0
-        sh deploy/ci/pr-scope.sh security
+      ifModify:
+        - backend/Cargo.lock
+        - backend/Cargo.toml
+        - "**/Cargo.toml"
+        - backend/.cargo/audit.toml
+        - frontend/pnpm-lock.yaml
+        - deploy/**
+        - .trivyignore.yaml
       docker:
         image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
         volumes:
@@ -539,11 +545,11 @@ main:
       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
       skipIfModify: true
-      # 发布 PR（标题 chore(release): vX）只改版本号，跳过重作业；其余 PR 按路径过滤。
-      if: |
-        case "$CNB_PULL_REQUEST_TITLE" in "chore(release): v"*) exit 1 ;; esac
-        [ -f deploy/ci/pr-scope.sh ] || exit 0
-        sh deploy/ci/pr-scope.sh coverage
+      # 版本-only PR 跳过；依赖/源码变更仍跑。
+      ifModify:
+        - backend/**
+        - "!(backend/Cargo.lock)"
+        - "!(backend/crates/*/Cargo.toml)"
       docker:
         image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
         volumes:
@@ -652,11 +658,15 @@ main:
       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
       skipIfModify: true
-      # 发布 PR（标题 chore(release): vX）只改版本号，跳过重作业；其余 PR 按路径过滤。
-      if: |
-        case "$CNB_PULL_REQUEST_TITLE" in "chore(release): v"*) exit 1 ;; esac
-        [ -f deploy/ci/pr-scope.sh ] || exit 0
-        sh deploy/ci/pr-scope.sh e2e
+      # 资源优化（2026-10-27）：纯文档 PR 不跑端到端；版本-only PR 也跳过。
+      ifModify:
+        - backend/**
+        - frontend/**
+        - config/**
+        - "!(backend/Cargo.lock)"
+        - "!(backend/crates/*/Cargo.toml)"
+        - "!(frontend/package.json)"
+        - "!(deploy/helm/dataaigateway/Chart.yaml)"
       services:
         - docker
       docker:

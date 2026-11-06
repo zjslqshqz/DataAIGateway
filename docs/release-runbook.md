@@ -49,7 +49,7 @@
 
 > 按钮依赖 `cnbcool/default-dev-env`（git/sed/awk）与 `cnbcool/cnb-cli`（建 PR）；两者都是 CNB 官方镜像。
 >
-> 版本同步 PR 只跑 `release-ci`（版本一致性 + `cargo metadata --locked`）；`backend-ci` / `frontend-ci` / `e2e-ci` / `coverage-ci` / `security-ci` 通过 Job 级 `if` 按标题 `chore(release): v` 自动跳过。
+> 版本同步 PR 通过 `ifModify` 排除版本文件，跳过 `frontend-ci` / `e2e-ci` / `coverage-ci`；`backend-ci` 与 `security-ci` 保留（校验 `Cargo.lock` 与依赖），另跑 `release-ci` 做版本一致性 + `cargo metadata --locked`。
 
 ## 4. 手工兜底（按钮不可用时）
 
