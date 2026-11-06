@@ -1025,6 +1025,10 @@ docker compose up -d          # 界面 http://<host>:8080
 93. **API Key PATCH / rotate / 过期 HTTP 覆盖（2026-11-06，T-04）**：真 PG16 下新增 4 组用例：PATCH 元数据且不轮换明文、跨租户 404 与角色上限 403、rotate 旧明文失效/新明文可用、create/patch 过去过期时间 400；`tests/support` 增加 `patch_json`。
     - **验证**：`cargo test -p platform-admin --test api_keys_http -- --test-threads=1` **12 passed**；clippy 全绿。**反向**：删掉 PATCH 的 `ensure_role_ceiling` ⇒ 对应用例 FAILED。
 
+94. **v0.0.8 发布（2026-11-06）**：tag `v0.0.8` → `3c7ab1d`（含 #250–#252：显式非法 schema、`build_version`、游标文案）。发布流水线成功；线上 `build_version=0.0.8` 与客户 TC-11 复测待客户确认。
+95. **PG / MySQL 显式非法 schema 容器用例（2026-11-06，T-03）**：在既有 `describe_table_containers.rs` 两个真实容器用例中补 3 条断言（`list_tables` / `describe_table` / `sample_data`，显式 `schema=nope` → `missing_schema`）。
+    - **验证**：`cargo test -p platform-datasource --test describe_table_containers -- --ignored --test-threads=1` **2 passed**（PG + MySQL）；clippy 全绿。**反向**：把 9 处存在性判断改为 `if false && …` ⇒ 两个用例均 FAILED（`unwrap_err` 得到 `[]`）。
+
 ---
 
 ## 8. 配置与环境变量
