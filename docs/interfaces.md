@@ -426,7 +426,7 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 6. **预检一致**：`POST /api/v1/mcp/sql/precheck`（§15.1）用同一份 `guard_sql` 与该数据源的
    `allowed_schemas`，预检放行的语句不会在 `execute_query` 因 schema 被拒。
 7. 错误码不变，仍为 `SqlRejected`，新增 reason 文本 `schema \`<name>\` is not allowed`。
-8. **默认 schema 不存在（2026-11-06 增补）**：`list_tables` / `describe_table` / `sample_data` 在省略 `schema`、且解析出的默认 schema 不存在时，返回 `BadRequest`，消息以 `missing_schema` 开头；schema 存在但为空 → 正常返回空结果。判定必须查 catalog（PG `pg_namespace`、MySQL `information_schema.schemata`、SQLite `PRAGMA database_list`），不得用「表数为 0」代替。
+8. **schema 不存在（2026-11-06 增补；同日 v2 修订）**：`list_tables` / `describe_table` / `sample_data` 对**解析后的 schema**（省略时的默认值，或显式传入值）查询 catalog；不存在则返回 `BadRequest`，消息以 `missing_schema` 开头；schema 存在但为空 → 正常返回空结果。显式值仍**先**过 §8.1 `guarded_schema` 白名单（不在白名单 → `Forbidden`，先于存在性判定）。判定必须查 catalog（PG `pg_namespace`、MySQL `information_schema.schemata`、SQLite `PRAGMA database_list`），不得用「表数为 0」代替。**兼容性（v2）**：v1 只在默认 schema 缺失时报错，显式不存在的 schema 返回空数组 / 空结构；v2 起显式与默认同口径，统一报 `missing_schema`。只改变错误路径，合法请求的返回形状不变。
 9. **`search_schema` 去重（缺陷修复，2026-11-06）**：表名命中时每个 `(schema, table)` 仅返回一条 `match_type = "table"`；列名命中时每个 `(schema, table, column)` 返回一条 `match_type = "column"`；同一表可同时出现一条 table 与多条 column。返回仍为数组，字段不变，**条数会减少**。
 
 **兼容性**：未配置 `allowed_schemas`（默认空）的存量数据源，唯一可见变化是 `execute_query` 不能再直接读系统 schema；
@@ -1283,7 +1283,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
    - `largest_row_bytes`（integer|null）：`truncation_reason = byte_budget` 时尽量给出本次尝试的最大单行序列化字节数，无法计算为 `null`；
    - `response_bytes`（integer）：本次结果 JSON 的序列化字节数，**不含 `response_bytes` 字段自身**；
    - `effective_max_bytes`（integer）：本次实际生效的字节上限（请求值或策略上限）。
-3. **`max_bytes` 语义**：请求值必须在 `[1024, 策略上限]` 内；`>` 策略上限 → `BadRequest`，消息以 `max_bytes_exceeds_limit` 开头且带 `requested` / `limit` / `effective_max_bytes`；`<` 1024 → `BadRequest`；不传 → 策略上限。**不静默 clamp**。
+3. **`max_bytes` 语义**：请求值必须在 `[1024, 策略上限]` 内；`>` 策略上限 → `BadRequest`，消息以 `max_bytes_exceeds_limit` 开头且带 `requested` / `limit` / `effective_max_bytes`；`<` 1024 → `BadRequest`；不传 → 策略上限。**不静默 clamp**。工具 schema 同时声明 `minimum: 1024`，因此是**双层校验**：客户端先拦、服务端兜底，两者语义一致；客户端未校验时服务端仍返回 `max_bytes must be at least 1024`。
 4. 续取必须回传**原始 `sql`** 与 `cursor`；`limit` / `max_bytes` 仍按**本次**调用生效（页大小可变）。服务端以
    `SELECT * FROM (<原始 sql>) AS _cursor_page` 重新执行，并按方言补分页后缀：
    PG `OFFSET n`、MySQL `LIMIT 18446744073709551615 OFFSET n`、SQLite `LIMIT -1 OFFSET n`。
@@ -1291,7 +1291,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
    **无服务端状态、无新表 / 迁移**：多副本与数据面主备切换后仍可用；续取仍走 §18.1 的数据源归属校验。
    **游标不是鉴权凭证**：篡改只影响分页位置，不能绕过租户 / 数据源 / 工具授权。
 6. 失败语义（沿用 `BadRequest`，HTTP 400，**不新增错误码**）：非法格式 `invalid cursor`；过期 `cursor expired; rerun the query`；
-   SQL 不一致 `cursor does not match the sql; resend the original statement`；数据源不一致 `cursor does not belong to this datasource`；
+   查询不一致 `cursor does not match the query; resend the original request`（`execute_query` 与 `search_schema_page` 共用同一文案，不再出现 `sql`）；数据源不一致 `cursor does not belong to this datasource`；
    语句不可分页 `cursor cannot be applied to this statement`；预算越界 `max_bytes_exceeds_limit`。
 7. **结果稳定性**：续取依赖原 SQL 的确定性排序。无 `ORDER BY`、或两次调用之间数据变化时，可能重复 / 漏行；平台**不做结果快照**。
    同一 `cursor` + 同一 `sql` 可以重试，但每次重新执行查询、消耗数据库资源；数据变化时结果不保证幂等。
