@@ -80,6 +80,7 @@ fn gateway_status_descriptor() -> ToolDescriptor {
             "tenant_id": { "type": "string" },
             "build_version": { "type": "string" },
             "features": { "type": "array", "items": { "type": "string" } },
+            "scope": { "type": "string", "enum": ["key", "tenant"] },
             "datasource_total": { "type": "integer" },
             "datasource_visible": { "type": "integer" },
             "tool_total": { "type": "integer" },

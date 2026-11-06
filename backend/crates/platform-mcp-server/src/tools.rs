@@ -404,7 +404,26 @@ impl DatabaseTools {
             return Err(PlatformError::Forbidden);
         }
 
-        let ids = self.registry.ids_for_tenant(&ctx.tenant_id);
+        // §8.5 (2026-11-06 v2): counts are scoped to the credential. A key bound
+        // to specific data sources must never learn how many other sources exist
+        // in the tenant; an unbound credential (JWT or all-tenant key) keeps the
+        // tenant-wide view.
+        let tenant_ids = self.registry.ids_for_tenant(&ctx.tenant_id);
+        let ids: Vec<String> = if ctx.datasource_ids.is_empty() {
+            tenant_ids
+        } else {
+            ctx.datasource_ids
+                .iter()
+                .filter(|id| tenant_ids.contains(id))
+                .cloned()
+                .collect()
+        };
+        let scope = if ctx.datasource_ids.is_empty() {
+            "tenant"
+        } else {
+            "key"
+        };
+        let bound_ids_missing = !ctx.datasource_ids.is_empty() && ids.is_empty();
         let mut datasource_visible = 0usize;
         let mut tool_total = 0usize;
         let mut tool_disabled = 0usize;
@@ -429,12 +448,10 @@ impl DatabaseTools {
         }
 
         let candidates = ids.len() * BASE_TOOLS.len();
-        let reason = if ids.is_empty() {
-            "no_datasource"
-        } else if !ctx.datasource_ids.is_empty()
-            && !ctx.datasource_ids.iter().any(|id| ids.contains(id))
-        {
+        let reason = if bound_ids_missing {
             "datasource_not_found"
+        } else if ids.is_empty() {
+            "no_datasource"
         } else if tool_total == 0 {
             if candidates > 0 && tool_disabled == candidates {
                 "all_tools_disabled"
@@ -451,6 +468,7 @@ impl DatabaseTools {
             // max_bytes is added once PR3 lands; the name is frozen and will not
             // change, but we must not advertise an unimplemented capability.
             "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
+            "scope": scope,
             "datasource_total": ids.len(),
             "datasource_visible": datasource_visible,
             "tool_total": tool_total,
@@ -1417,6 +1435,65 @@ mod tests {
             .any(|f| f == "gateway_status"));
     }
 
+    /// Two sources in one tenant, for scope tests (§8.5 v2).
+    async fn sqlite_two_sources() -> (DatabaseTools, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Arc::new(platform_datasource::DataSourceRegistry::new());
+        for id in ["ds-a", "ds-b"] {
+            let path = dir
+                .path()
+                .join(format!("{id}.db"))
+                .to_string_lossy()
+                .to_string();
+            let mut spec = platform_datasource::DataSourceSpec::new(
+                id,
+                "t1",
+                platform_core::DatabaseType::Sqlite,
+                platform_datasource::CredentialRef::Env {
+                    var: "UNUSED".into(),
+                },
+            );
+            spec.database = Some(path);
+            spec.readonly = false;
+            registry
+                .register_from_spec(&spec, &platform_datasource::EnvResolver)
+                .await
+                .unwrap();
+        }
+        (DatabaseTools::new(registry, Limits::default()), dir)
+    }
+
+    /// §8.5 v2: a data-source-scoped key only sees its own counts; a missing
+    /// binding is `datasource_not_found`, never a tenant-wide `no_datasource`.
+    #[tokio::test]
+    async fn status_counts_are_scoped_to_the_key() {
+        let (tools, _dir) = sqlite_two_sources().await;
+
+        let mut key = TenantContext::new("t1", Role::Viewer);
+        key.datasource_ids = vec!["ds-a".into()];
+        let status = tools.status(&key).unwrap();
+        assert_eq!(status["scope"], "key");
+        assert_eq!(status["datasource_total"], 1);
+        assert_eq!(status["datasource_visible"], 1);
+        assert_eq!(status["tool_total"], BASE_TOOLS.len());
+        assert_eq!(status["tool_denied"], 0, "must not count invisible sources");
+        assert_eq!(status["reason"], "ok");
+
+        // A tenant-wide credential keeps the full view.
+        let tenant = TenantContext::new("t1", Role::Viewer);
+        let status = tools.status(&tenant).unwrap();
+        assert_eq!(status["scope"], "tenant");
+        assert_eq!(status["datasource_total"], 2);
+
+        // Bound ids that no longer exist must not fall back to tenant stats.
+        let mut missing = TenantContext::new("t1", Role::Viewer);
+        missing.datasource_ids = vec!["gone".into()];
+        let status = tools.status(&missing).unwrap();
+        assert_eq!(status["scope"], "key");
+        assert_eq!(status["datasource_total"], 0);
+        assert_eq!(status["tool_denied"], 0);
+        assert_eq!(status["reason"], "datasource_not_found");
+    }
     #[tokio::test]
     async fn status_reports_all_tools_disabled() {
         let (tools, _dir) = sqlite_tools().await;
