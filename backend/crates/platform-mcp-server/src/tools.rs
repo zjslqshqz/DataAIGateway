@@ -56,13 +56,14 @@ pub struct ToolSpec {
 }
 
 /// Base tool names (without the data source prefix).
-pub const BASE_TOOLS: [&str; 6] = [
+pub const BASE_TOOLS: [&str; 7] = [
     "list_schemas",
     "list_tables",
     "describe_table",
     "execute_query",
     "sample_data",
     "search_schema",
+    "search_schema_page",
 ];
 
 /// The global diagnostics tool (interfaces.md §8.5). It has no `<ds>_`
@@ -149,6 +150,16 @@ fn schema_for(base: &str) -> Value {
             "required": ["keyword"],
             "additionalProperties": false
         }),
+        "search_schema_page" => json!({
+            "type": "object",
+            "properties": {
+                "keyword": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1 },
+                "cursor": { "type": "string" }
+            },
+            "required": ["keyword"],
+            "additionalProperties": false
+        }),
         "execute_statement" => json!({
             "type": "object",
             "properties": {
@@ -204,6 +215,20 @@ fn output_schema_for(base: &str) -> Option<Value> {
             "items": {
                 "type": "object",
                 "properties": { "schema": {}, "table": {}, "column": {}, "match_type": {} }
+            }
+        }),
+        "search_schema_page" => json!({
+            "type": "object",
+            "properties": {
+                "matches": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": { "schema": {}, "table": {}, "column": {}, "match_type": {} }
+                    }
+                },
+                "truncated": { "type": "boolean" },
+                "next_cursor": { "type": ["string", "null"] }
             }
         }),
         "describe_table" => json!({
@@ -425,7 +450,7 @@ impl DatabaseTools {
             "build_version": env!("CARGO_PKG_VERSION"),
             // max_bytes is added once PR3 lands; the name is frozen and will not
             // change, but we must not advertise an unimplemented capability.
-            "features": ["next_cursor", "default_schema", "gateway_status"],
+            "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
             "datasource_total": ids.len(),
             "datasource_visible": datasource_visible,
             "tool_total": tool_total,
@@ -559,6 +584,34 @@ impl DatabaseTools {
                 "search_schema" => {
                     let keyword = req_str(args, "keyword")?;
                     json!(adapter.search_schema(&keyword).await?)
+                }
+                "search_schema_page" => {
+                    let keyword = req_str(args, "keyword")?;
+                    let cap = policy.rows_limit(self.limits.max_rows).clamp(1, 1000);
+                    let limit = args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|v| v as usize)
+                        .unwrap_or(200)
+                        .clamp(1, cap);
+                    let cursor_key = format!("search_schema_page:{keyword}");
+                    let offset = match opt_str(args, "cursor") {
+                        Some(raw) => decode_cursor(&raw, datasource_id, &cursor_key, now_secs())?,
+                        None => 0,
+                    };
+                    let (matches, truncated) =
+                        adapter.search_schema_page(&keyword, limit, offset).await?;
+                    let count = matches.len();
+                    let mut value = json!({ "matches": matches, "truncated": truncated });
+                    let next = if truncated {
+                        json!(encode_cursor(datasource_id, &cursor_key, offset + count))
+                    } else {
+                        Value::Null
+                    };
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("next_cursor".into(), next);
+                    }
+                    value
                 }
                 other => return Err(PlatformError::ToolNotFound(other.to_string())),
             };
@@ -1574,6 +1627,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn search_schema_page_tool_pages_and_dedups() {
+        let (tools, dir) = sqlite_tools().await;
+        let path = dir.path().join("tools.db");
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite:{}", path.display()))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let first = tools
+            .call(
+                &ctx,
+                "prod-pg_search_schema_page",
+                &json!({ "keyword": "user", "limit": 1 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(first["truncated"], json!(true));
+        let cursor = first["next_cursor"].as_str().unwrap().to_string();
+
+        let second = tools
+            .call(
+                &ctx,
+                "prod-pg_search_schema_page",
+                &json!({ "keyword": "user", "limit": 1, "cursor": cursor }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(second["truncated"], json!(false));
+        assert_eq!(second["next_cursor"], Value::Null);
+
+        let all = tools
+            .call(&ctx, "prod-pg_search_schema", &json!({ "keyword": "user" }))
+            .await
+            .unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn cursor_is_bound_to_the_original_sql() {
         let (tools, _dir) = sqlite_tools().await;
         let ctx = TenantContext::new("t1", Role::Viewer);
@@ -1617,7 +1717,7 @@ mod tests {
 
         // The owner still sees and reaches it.
         let owner = TenantContext::new("t1", Role::Viewer);
-        assert_eq!(tools.list(&owner).len(), 6);
+        assert_eq!(tools.list(&owner).len(), 7);
         assert!(
             tools
                 .call(&owner, "prod-pg_list_tables", &json!({}))
