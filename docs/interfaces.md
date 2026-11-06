@@ -247,22 +247,26 @@
 - `127.0.0.1:15020` Prometheus `/metrics`，指标前缀 `platform_`
 - `8080` 容器内 nginx（单镜像部署）：SPA + `/api`、`/mcp` 反向代理。**2026-10-27（CI5b-1a）起**镜像以非 root（UID/GID 10001）运行，故由 `80` 改为非特权端口 `8080`；宿主/compose 仍映射 `8080`，k8s Service 仍为 `app:80` → `targetPort: 8080`。进程自身的监听端口（3000 / 3001 / 15020）不变。
 
-## 6.1 MCP 协议版本限制（2026-10-15 订正，重要）
+## 6.1 MCP 协议版本（2026-11-04 收口，重要）
 
-`rust-mcp-sdk` 2.0 **只支持协议 `2026-07-28`**，实测：
-- 协议版本 `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25` → `400 -32022 Unsupported protocol version`，`supported` 只有 `["2026-07-28"]`。
-- 该版本**没有 `initialize`**：用 `initialize` 会得到 `404 -32601 No handler is implemented for custom requests`；握手方法是 **`server/discover`**（返回 `capabilities` + `serverInfo` + `supportedVersions`）。
-- 每个请求必须带 `Mcp-Method: <method>` 头，且 `params._meta` 必须含 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities`，否则 `400 -32602`。
+> **兼容性说明（2026-11-04，仅文案订正）**：本次修订只把本节同步到**已落地**的实现，不改 wire 形状、错误码或端点；`2026-07-28` 客户端的请求/响应字段与补头行为不变。
 
-> **口径订正（2026-10-15）**：`2026-07-28` **不是草稿**——它是 MCP **当前稳定规范**（第 5 版；**无状态**：移除协议级会话与 `Mcp-Session-Id`、HTTP 侧 POST-only）；**上一稳定版是 `2025-11-25`**（有状态、`initialize` 握手），`2025-06-18` 已落后两代。此前「草稿协议 / 主流客户端用 2025-06-18」的措辞**已过时**。依据见 `docs/f1-protocol-options.md`（含联网核实）。
-（`platform-server/tests/mcp_transport.rs` 以 `server/discover` 作为握手用例覆盖此行为。）
+**当前实现**：`3001` 由官方 `rmcp` 3.8 提供，连接时**自动协商**；`KNOWN_VERSIONS` = `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28`。`rust-mcp-sdk` / `rust-mcp-axum` 已整体移除，服务端与联邦客户端均走 `rmcp`（见本节末「旧实现下线」）。**本仓实测覆盖 `2025-06-18` 与 `2026-07-28` 两版**；其余三版来自 rmcp 的 `KNOWN_VERSIONS`，未在本仓单独跑用例。
 
-**影响**：**停留在旧协议版本且无法切换**的客户端会被判为不支持版本而拒连；能升级或能探测 `2026-07-28` 的客户端（部分客户端提供协商开关）可直接连。
+两种线上形态：
+- **`2026-07-28`（当前稳定规范，无状态）**：握手为 **`server/discover`**（返回 `capabilities` + `serverInfo` + `supportedVersions`），**没有 `initialize`**；每个请求必须带 `Mcp-Method: <method>` 头，`params._meta` 必须含 `io.modelcontextprotocol/protocolVersion` 与 `io.modelcontextprotocol/clientCapabilities`；rmcp 另要求 `MCP-Protocol-Version` 头，网关已按 `_meta` **自动补头**，客户端零改动。
+- **`2025-06-18` 及更早（有状态）**：`initialize` → `mcp-session-id` → `notifications/initialized`（202），后续请求带会话 id；网关在会话建立时**钉住凭据**，换 token 即 403（第 2 条）。
 
-**决策（2026-11-04 更新，取代 2026-10-14 的选项 A）**：为兼容仍停留在 `2025-06-18` 的客户端，**迁移官方 `rmcp` 3.x**——`KNOWN_VERSIONS` = `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28`，连接时**自动协商**。迁移完成前，`3001` 维持现状与 `2026-07-28`；自研 JSON-RPC 薄层（原选项 C）仍不排期。
+> **口径（不变）**：`2026-07-28` 是 MCP **当前稳定规范**（第 5 版，无状态），**上一稳定版是 `2025-11-25`**；旧口径「草稿协议」「主流客户端只用 2025-06-18」均已过时。
 
-- **兼容性说明（迁移前冻结）**：
-  1. `2026-07-28` 在 rmcp 下要求 **`MCP-Protocol-Version` 头与 `_meta.protocolVersion` 同时存在**，比现状（只要求 `Mcp-Method` + `_meta`）严格 —— 网关入口须按 `_meta` **自动补头**，保证既有客户端零改动；否则现网 2026 客户端会 400。
+**历史（2026-10-15，已作废）**：迁移前的 `rust-mcp-sdk` 2.0 **只支持 `2026-07-28`**，其它版本返回 `400 -32022 Unsupported protocol version`（`supported` 只有 `["2026-07-28"]`）；该限制随 2026-11-04 迁移 `rmcp` 消失，此段仅作背景保留。
+
+**影响**：旧协议客户端不再被拒连——`2025-06-18` 走有状态会话，`2026-07-28` 走无状态请求；两类的请求头要求见上。
+
+**决策（2026-11-04 更新，取代 2026-10-14 的选项 A；迁移已完成）**：为兼容仍停留在 `2025-06-18` 的客户端，**迁移官方 `rmcp` 3.x**——`KNOWN_VERSIONS` = `2024-11-05 / 2025-03-26 / 2025-06-18 / 2025-11-25 / 2026-07-28`，连接时**自动协商**。迁移已于 2026-11-04 完成（`progress.md` §7 #67–#79），`3001` 现由 rmcp 提供；自研 JSON-RPC 薄层（原选项 C）仍不排期。
+
+- **兼容性说明（迁移前冻结，现行有效）**：
+  1. `2026-07-28` 在 rmcp 下要求 **`MCP-Protocol-Version` 头与 `_meta.protocolVersion` 同时存在**，比迁移前实现（只要求 `Mcp-Method` + `_meta`）严格 —— 网关入口须按 `_meta` **自动补头**，保证既有客户端零改动；否则现网 2026 客户端会 400。
   2. `2025-06-18` 为**有状态会话**（`initialize` → `mcp-session-id` → `notifications/initialized`）。身份在 rmcp 中是**逐请求**读取的，网关必须在会话建立时钉住 `TenantContext`，后续凭据不一致即拒绝，禁止跨租户复用会话 id。
   3. 迁移后不再返回 `-32022 Unsupported protocol version`；未知版本由 rmcp 协商失败处理。
   4. **入口 `Host` 白名单（2026-11-04 冻结）**：rmcp 默认只接受 loopback `Host`（`localhost` / `127.0.0.1` / `::1`），其它 `Host` 一律返回 **403**（`Forbidden: Host header is not allowed`，防 DNS rebinding）——**与令牌无关**。经反向代理 / 自定义域名（如 `ai.scduan.com`）部署时，必须用 `PLATFORM_MCP_ALLOWED_HOSTS`（§7）把实际 `Host` 加入白名单；**不支持关闭校验**。`Origin` 白名单默认空（不做 Origin 校验）。
@@ -599,7 +603,7 @@ CREATE TABLE tool_usage_daily (
 - `GET /api/v1/mcp/resources`、`POST /api/v1/mcp/resources/read`（body `{"uri": "..."}`）
 - `GET /api/v1/mcp/prompts`、`POST /api/v1/mcp/prompts/{name}/render`（body `{"arguments": {...}}`）
 
-MCP 侧需支持（协议 `2026-07-28`）：`resources/list`、`resources/read`、`prompts/list`、`prompts/get`。
+MCP 侧需支持（`rmcp` 自动协商；`2026-07-28` 走 `server/discover`，`2025-06-18` 走 `initialize` 会话，见 §6.1）：`resources/list`、`resources/read`、`prompts/list`、`prompts/get`。
 
 资源最小集（每个数据源的数据字典）：
 - `db://<datasource_id>/schemas`
@@ -870,7 +874,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
   若将来需要团队共享，再按新表方案升级（届时补 15.4）。
 - **预检调用**：仅当 `sql` **非空**时才打 `POST /mcp/sql/precheck`（§15.1 已说明空串会返回裁决式
   的 `allowed:false`，前端跳过可避免空输入就标红）；输入防抖 ≥300ms，网络错误不阻塞输入。
-- 「生成客户端配置片段」必须提示协议版本约束（`2026-07-28`，见 §6.1）与
+- 「生成客户端配置片段」必须提示协议版本（`rmcp` 自动协商五版；`2026-07-28` 需 `server/discover` + `Mcp-Method` + `_meta`，见 §6.1）与
   `resources/read` / `prompts/get` 需要 `Mcp-Name` 头（§12.2）。
 - 2.3 的「错误分类展示」按 HTTP 码分类：400 参数/SQL 拒绝、403 授权、404 不存在、
   429 限流、5xx 服务端；每类给处置建议。
@@ -1342,7 +1346,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ### 20.5 事务（P2b，独立 PR；2026-10-28 订正后冻结）
 
-> **订正（2026-10-28）**：本节初稿写「依赖 MCP 会话（`Mcp-Session-Id`）+ `(tenant, user, datasource)` 三维键钉住一条连接」。该前提在本仓库**不成立**：采用的 `2026-07-28` 规范已**移除协议级会话与 `Mcp-Session-Id`**（§6.1，`docs/f1-protocol-options.md`），`rust-mcp-sdk` 2.0 无此能力，网关侧 `RequestContext` 也不提供会话标识（代码内 `Mcp-Session-Id` 零命中）。若退化为三维键，**同一用户的两个并发会话会串进同一条事务**——这是数据正确性事故，不接受。故改为**平台签发显式句柄**，对协议零依赖。
+> **订正（2026-10-28，2026-11-04 补注）**：本节初稿写「依赖 MCP 会话（`Mcp-Session-Id`）+ `(tenant, user, datasource)` 三维键钉住一条连接」。该前提对当时采用的 `2026-07-28`（**无状态**，已移除协议级会话与 `Mcp-Session-Id`，§6.1）**不成立**；即便 2026-11-04 起 rmcp 也支持 `2025-06-18` 的有状态会话，MCP 会话仍是**传输层**标识，网关只在会话建立时钉租户、不做事务绑定。若退化为三维键，**同一用户的两个并发会话会串进同一条事务**——这是数据正确性事故，不接受。故改为**平台签发显式句柄**，对协议零依赖。
 
 #### 20.5.1 句柄与开关
 
@@ -1435,8 +1439,8 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 - 破坏性：`Permission::ALL` 由 6 变 7（穷举测试需同步）；新增列有默认值，无需回填。
 - 回滚：置 `mcp.privileged_write_enabled=false` 即整体关闭，无需回滚迁移。
 - 与 §19 的关系：B2 的 `QueryLimits` 只服务只读路径；写路径复用同一 `max_bytes` 口径，不复用只读守卫。
-- **P2b 订正（2026-10-28，加法）**：① 入参新增可选 `transaction_id`，出参新增可选顶层 `transaction`；② `committed` 新增取值 `pending`——**只在开关打开且确实使用事务时出现**，P1 行为下旧客户端永远看不到，故不构成行为变更；③ 新增 4 个配置键（§20.5.5）与 1 个指标 `platform_privileged_transactions_total`；④ 写工具 description 在开关打开时追加事务用法（关闭时与 P1 逐字节一致）；⑤ **协议侧零依赖**：不要求客户端支持任何会话头，握手仍为 `server/discover`。
-- **偏离原设计的说明**：初稿的事务依赖 `Mcp-Session-Id`，与 §6.1 采用的 `2026-07-28`（无状态、无协议级会话）冲突，无法实现；改显式句柄后，原「多副本需会话粘性」的要求降级为「多副本必须保持开关关闭」，失效模式从**静默串事务**变成**显式 404**。
+- **P2b 订正（2026-10-28，加法）**：① 入参新增可选 `transaction_id`，出参新增可选顶层 `transaction`；② `committed` 新增取值 `pending`——**只在开关打开且确实使用事务时出现**，P1 行为下旧客户端永远看不到，故不构成行为变更；③ 新增 4 个配置键（§20.5.5）与 1 个指标 `platform_privileged_transactions_total`；④ 写工具 description 在开关打开时追加事务用法（关闭时与 P1 逐字节一致）；⑤ **协议侧零依赖**：不要求客户端为事务提供任何会话头；`2026-07-28` 握手仍为 `server/discover`，`2025-06-18` 走 `initialize` 会话，两者的事务都不绑定会话。
+- **偏离原设计的说明**：初稿的事务依赖 `Mcp-Session-Id`，与 `2026-07-28`（无状态、无协议级会话）冲突；`2025-06-18` 虽带会话，但会话是传输层标识、网关不做事务绑定。改显式句柄后，原「多副本需会话粘性」的要求降级为「多副本必须保持开关关闭」，失效模式从**静默串事务**变成**显式 404**。
 - 回滚（P2b）：置 `mcp.session_transactions_enabled=false` 并重启即回到 P1；已打开的事务随进程重启丢弃，无需回滚迁移、无库表变更。
 
 ### 20.9 反向用例（去掉改动就变红）
