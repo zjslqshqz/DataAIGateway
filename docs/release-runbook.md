@@ -1,6 +1,6 @@
-# 发布链路验证 runbook（tag → 多架构镜像 → manifest → SBOM；版本对齐手工）
+# 发布链路验证 runbook（tag → 多架构镜像 → manifest → SBOM；版本对齐自动化）
 
-> 适用：`.cnb.yml` 的 `tag_push` 流水线（3 条作业）。版本对齐不在流水线里，按第 4 节手工走 PR。
+> 适用：`.cnb.yml` 的 `tag_push` 流水线（3 条作业）。版本对齐由页面按钮 + release PR 完成（§3），手工兜底见 §4；CI 条件细节见 `docs/ci-playbook.md`。
 > 背景与两次首跑红（v0.1.0 的 trivy 凭据、v0.0.2 的 SBOM `--platform`）见 `progress.md §7 #57`。
 > **2026-11-01**：`auto_tag/sync-version` 已移除——它挂在独立事件下，手动推 tag 永不触发（`progress.md §7 #60`）。
 

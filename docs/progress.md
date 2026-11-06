@@ -1051,6 +1051,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **实测结论**：Job 级 `if` 在本仓 CNB 版本上不生效（`CNB_PULL_REQUEST_TITLE` / diff 均取不到，作业照跑），因此回滚为 `ifModify` 排除法；最终 frontend/e2e/coverage 由 `ifModify` 排除，backend 由 stage 标记秒退，security 保留依赖审计。
     - **验证**：`release-check.sh` 在 `rust:1.94-slim` 输出 `release versions OK: 0.0.8`；临时 PR #277（版本-only，标题 `chore(release): v9.9.9`）实测 **backend-ci 15.2s / release-ci 4.2s / security-ci 27.3s**，frontend/e2e/coverage **skipped**；`sh -n` / PyYAML 通过。
     - **未验证**：无（发布 PR 路径已实测）；`security-ci` 的 27s 为依赖审计保留。
+    - **经验沉淀**：`docs/ci-playbook.md`（条件机制、发布链、排查命令、踩坑清单）。
 
 ---
 
