@@ -68,6 +68,7 @@ pub async fn add(storage: &Storage, args: DatasourceAddArgs) -> anyhow::Result<E
         readonly: !args.allow_write,
         write_enabled: false,
         allowed_schemas,
+        tags: Vec::new(),
         status: DataSourceStatus::Enabled,
         created_at: now,
         updated_at: now,

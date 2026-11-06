@@ -297,6 +297,9 @@ pub struct DataSourceListQuery {
     pub status: Option<DataSourceStatus>,
     #[serde(default)]
     pub keyword: Option<String>,
+    /// Comma-separated tags; all must match (AND, §36.2).
+    #[serde(default)]
+    pub tags: Option<String>,
     #[serde(default)]
     pub page: Option<u32>,
     #[serde(default)]
@@ -344,6 +347,9 @@ pub struct DataSourceUpsertRequest {
     pub write_enabled: bool,
     #[serde(default)]
     pub allowed_schemas: Vec<String>,
+    /// Free-text tags (§36); normalised to lowercase, deduplicated.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 impl DataSourceUpsertRequest {
@@ -459,6 +465,7 @@ pub struct DataSourceDto {
     /// Whether the privileged write tool may target this source (§20.2).
     pub write_enabled: bool,
     pub allowed_schemas: Vec<String>,
+    pub tags: Vec<String>,
     pub status: DataSourceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -485,6 +492,7 @@ impl DataSourceDto {
             readonly: record.readonly,
             write_enabled: record.write_enabled,
             allowed_schemas: record.allowed_schemas,
+            tags: record.tags,
             status: record.status,
             created_at: record.created_at,
             updated_at: record.updated_at,
@@ -1299,6 +1307,7 @@ mod tests {
             readonly: true,
             write_enabled: false,
             allowed_schemas: vec![],
+            tags: Vec::new(),
         };
         assert!(req.validate_credential_ref(false).is_err());
     }
@@ -1319,6 +1328,7 @@ mod tests {
             readonly: true,
             write_enabled: false,
             allowed_schemas: vec![],
+            tags: Vec::new(),
         };
         assert!(req.validate_credential_ref(false).is_ok());
     }
@@ -1339,6 +1349,7 @@ mod tests {
             readonly: true,
             write_enabled: false,
             allowed_schemas: vec![],
+            tags: Vec::new(),
         };
         assert_eq!(req.password(), None);
         req.password = Some(String::new());
@@ -1363,6 +1374,7 @@ mod tests {
             readonly: true,
             write_enabled: false,
             allowed_schemas: vec![],
+            tags: Vec::new(),
         };
         assert!(req.validate_credential_ref(false).is_ok());
     }
@@ -1387,6 +1399,7 @@ mod tests {
             status: DataSourceStatus::Enabled,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            tags: Vec::new(),
         }
     }
 
@@ -1507,5 +1520,111 @@ mod tests {
 
         req.auth_ref = Some(serde_json::json!({"type": "env", "var": "EXT_MCP_TOKEN"}));
         assert!(req.validate(false).is_ok());
+    }
+}
+
+/// Upper bounds for tags (§36.1).
+pub const MAX_TAGS_PER_SOURCE: usize = 20;
+pub const MAX_TAG_CHARS: usize = 32;
+
+/// Normalise a tag list: trim, lowercase, reject empties / commas / duplicates.
+pub fn normalize_tags(raw: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut out: Vec<String> = Vec::with_capacity(raw.len());
+    for raw_tag in raw {
+        let tag = raw_tag.trim().to_lowercase();
+        if tag.is_empty() {
+            return Err(ApiError::bad_request("tag must not be empty"));
+        }
+        if tag.chars().count() > MAX_TAG_CHARS {
+            return Err(ApiError::bad_request(format!(
+                "tag `{tag}` exceeds {MAX_TAG_CHARS} characters"
+            )));
+        }
+        if tag.contains(',') || tag.contains('\n') || tag.contains('\r') {
+            return Err(ApiError::bad_request(format!(
+                "tag `{tag}` must not contain commas or newlines"
+            )));
+        }
+        if out.contains(&tag) {
+            return Err(ApiError::bad_request(format!("duplicate tag `{tag}`")));
+        }
+        out.push(tag);
+    }
+    if out.len() > MAX_TAGS_PER_SOURCE {
+        return Err(ApiError::bad_request(format!(
+            "at most {MAX_TAGS_PER_SOURCE} tags per data source"
+        )));
+    }
+    Ok(out)
+}
+
+/// Parse the `?tags=a,b` filter (§36.2). Missing or empty means "no filter".
+pub fn parse_tag_filter(raw: Option<&str>) -> Result<Vec<String>, ApiError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let parts: Vec<String> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    normalize_tags(&parts)
+}
+
+/// One entry of `GET /api/v1/tags` (§36.2).
+#[derive(Debug, Serialize)]
+pub struct TagDto {
+    pub name: String,
+    pub datasource_count: i64,
+}
+
+/// `GET /api/v1/tags` body.
+#[derive(Debug, Serialize)]
+pub struct TagListDto {
+    pub items: Vec<TagDto>,
+}
+
+/// `PUT /api/v1/tags/{name}` body.
+#[derive(Debug, Deserialize)]
+pub struct RenameTagRequest {
+    pub new_name: String,
+}
+
+/// `DELETE /api/v1/tags/{name}` query.
+#[derive(Debug, Deserialize)]
+pub struct DeleteTagQuery {
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[cfg(test)]
+mod tag_normalisation_tests {
+    use super::*;
+
+    #[test]
+    fn normalises_trim_and_lowercase() {
+        let out = normalize_tags(&["  Prod ".into(), "CORE".into()]).unwrap();
+        assert_eq!(out, vec!["prod".to_string(), "core".to_string()]);
+    }
+
+    #[test]
+    fn rejects_empty_duplicate_and_oversized() {
+        assert!(normalize_tags(&["   ".into()]).is_err());
+        assert!(normalize_tags(&["a".into(), "A".into()]).is_err());
+        assert!(normalize_tags(&["x".repeat(33)]).is_err());
+        let many: Vec<String> = (0..21).map(|i| format!("t{i}")).collect();
+        assert!(normalize_tags(&many).is_err());
+    }
+
+    #[test]
+    fn parses_and_filter() {
+        assert!(parse_tag_filter(None).unwrap().is_empty());
+        assert!(parse_tag_filter(Some("   ")).unwrap().is_empty());
+        assert_eq!(
+            parse_tag_filter(Some("Prod, core")).unwrap(),
+            vec!["prod".to_string(), "core".to_string()]
+        );
+        assert!(parse_tag_filter(Some("a,a")).is_err());
     }
 }

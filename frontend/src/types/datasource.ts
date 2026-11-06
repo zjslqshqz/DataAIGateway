@@ -35,6 +35,8 @@ export interface DataSource {
   /** 允许特权写工具 `execute_statement`（interfaces.md §20.2；要求 `readonly = false`）。 */
   write_enabled?: boolean
   allowed_schemas: string[]
+  /** 自由文本标签，统一小写存储（interfaces.md §36）。 */
+  tags?: string[]
   status: DataSourceStatus
   /** 见 v2 §9.3：响应永不回传明文密码，仅标识是否已设置 */
   has_password?: boolean

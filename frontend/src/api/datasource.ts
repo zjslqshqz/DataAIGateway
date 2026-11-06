@@ -13,6 +13,8 @@ export interface DataSourceQuery {
   type?: DataSourceType
   status?: DataSourceStatus
   keyword?: string
+  /** 逗号分隔，AND 语义（§36.2）。 */
+  tags?: string
   page?: number
   page_size?: number
   sort_by?: string

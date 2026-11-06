@@ -21,8 +21,8 @@ use platform_storage::{
     AuditQuery, AuditRepo, AuditSort, DataSourceFilter, DataSourceRecord, DataSourceRepo,
     DataSourceSort, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
     NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo,
-    SortDirection, SortSpec, TenantCascadeCounts, TenantRepo, TenantSort, ToolPolicyRepo, UserRepo,
-    UserSort, CSV_HEADER,
+    SortDirection, SortSpec, TagDeleteOutcome, TagRenameOutcome, TagRepo, TenantCascadeCounts,
+    TenantRepo, TenantSort, ToolPolicyRepo, UserRepo, UserSort, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -234,6 +234,7 @@ async fn datasource_crud_filter_and_status() {
         status: DataSourceStatus::Enabled,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
+        tags: Vec::new(),
     };
     repo.save(&ds).await.unwrap();
 
@@ -301,6 +302,7 @@ async fn list_all_enabled_spans_tenants_and_skips_disabled() {
             status,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            tags: Vec::new(),
         }
     }
 
@@ -600,6 +602,7 @@ async fn datasource_encrypted_credential_roundtrip() {
         status: DataSourceStatus::Enabled,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
+        tags: Vec::new(),
     };
     assert!(ds.has_password());
     repo.save(&ds).await.unwrap();
@@ -810,6 +813,7 @@ fn sample_source(id: &str, tenant: &str, name: &str) -> DataSourceRecord {
         status: DataSourceStatus::Enabled,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
+        tags: Vec::new(),
     }
 }
 
@@ -1473,6 +1477,7 @@ async fn datasource_and_audit_list_apply_whitelisted_sort() {
             status,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            tags: Vec::new(),
         })
         .await
         .unwrap();
@@ -1745,4 +1750,88 @@ async fn tenant_isolation_hides_other_tenants_sources_policies_and_grants() {
         !store.authorize_operation(&viewer_b, Permission::AuditRead),
         "tenant A's explicit allow must not leak into tenant B"
     );
+}
+
+/// §36: tags are per-tenant, AND-filtered, and rename/delete fan out through the
+/// registry in one transaction.
+#[tokio::test]
+async fn datasource_tags_filter_and_registry_rename_delete() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "tag-tenant"))
+        .await
+        .unwrap();
+    let other = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "tag-other"))
+        .await
+        .unwrap();
+    let repo = DataSourceRepo::new(pool.clone());
+    let tags = TagRepo::new(pool.clone());
+
+    let mut a = sample_source(&uid(), &tenant.id, "tag-a");
+    a.tags = vec!["prod".into(), "core".into()];
+    repo.save(&a).await.unwrap();
+    let mut b = sample_source(&uid(), &tenant.id, "tag-b");
+    b.tags = vec!["prod".into()];
+    repo.save(&b).await.unwrap();
+    let mut foreign = sample_source(&uid(), &other.id, "tag-c");
+    foreign.tags = vec!["prod".into()];
+    repo.save(&foreign).await.unwrap();
+
+    // Registry is filled by the write path and counted per tenant.
+    let listed = tags.list(&tenant.id).await.unwrap();
+    let prod = listed.iter().find(|tag| tag.name == "prod").expect("prod");
+    assert_eq!(prod.datasource_count, 2);
+    assert!(tags
+        .list(&other.id)
+        .await
+        .unwrap()
+        .iter()
+        .all(|tag| tag.name != "core"));
+
+    // AND semantics: only the source carrying both tags matches.
+    let both = repo
+        .list_by_tenant(
+            &tenant.id,
+            &DataSourceFilter {
+                tags: vec!["prod".into(), "core".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(both.len(), 1);
+    assert_eq!(both[0].id, a.id);
+
+    let prod_only = repo
+        .list_by_tenant(
+            &tenant.id,
+            &DataSourceFilter {
+                tags: vec!["prod".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(prod_only.len(), 2, "other tenant's source must not leak");
+
+    // Rename fans out to every bound source.
+    assert_eq!(
+        tags.rename(&tenant.id, "prod", "production").await.unwrap(),
+        TagRenameOutcome::Renamed
+    );
+    let renamed = repo.get(&a.id).await.unwrap().unwrap();
+    assert!(renamed.tags.contains(&"production".to_string()));
+
+    // A referenced tag cannot be deleted without force.
+    assert_eq!(
+        tags.delete(&tenant.id, "production", false).await.unwrap(),
+        TagDeleteOutcome::InUse(2)
+    );
+    assert_eq!(
+        tags.delete(&tenant.id, "production", true).await.unwrap(),
+        TagDeleteOutcome::Deleted(2)
+    );
+    let unbound = repo.get(&b.id).await.unwrap().unwrap();
+    assert!(unbound.tags.is_empty(), "force delete unbinds every source");
 }

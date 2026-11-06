@@ -989,6 +989,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未验证**：arm64 原生构建与扫描（按 `docs/progress.md §5.3` 注，amd64 runner 无 QEMU 不扫 arm64，属既有设计，非本次引入）。
     - **生效条件**：需下一次 tag 发布；已失败的 `v0.0.5` 发布不会自愈，需在 `main` 上重新打 tag 触发发布。
 
+87. **数据源标签（2026-11-06，§36）**：`datasources.tags TEXT[]` + `tenant_tags` 登记表；写数据源时在同一事务自动登记未知标签；列表 `?tags=a,b` 为 **AND**（`@>`）；`/api/v1/tags` 提供列表 / 改名（全租户级联）/ 删除（引用中 409，`force=true` 级联解绑）。
+    - 迁移 `017_datasource_tags.sql`；`change_snapshot` 增加 `tags`（§22.7），回滚按 `before.tags` 恢复。
+    - 前端：数据源抽屉标签输入（可选已有标签）、列表标签列与多选筛选、设置页「标签管理」（改名 / 删除，删除前显示引用数）。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **320 passed / 0 failed**；真 PG16 `platform-storage --test repos` **28 passed**（新增 `datasource_tags_filter_and_registry_rename_delete`）。**反向**：把 `tags @>` 改成 `tags &&` ⇒ 该用例 FAILED（left 2 / right 1），恢复后转绿。`pnpm --dir frontend verify` 全绿。
+    - **未验证**：e2e 未实跑（本地无完整栈）；多副本下并发改名冲突未压测（409/唯一约束兜底）。
+
 ---
 
 ## 8. 配置与环境变量

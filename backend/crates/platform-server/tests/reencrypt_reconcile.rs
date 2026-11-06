@@ -177,6 +177,7 @@ async fn scenario() -> Result<(), String> {
         status: DataSourceStatus::Enabled,
         created_at: now,
         updated_at: now,
+        tags: Vec::new(),
     };
     let repo = DataSourceRepo::new(meta.clone());
     repo.save(&record)
