@@ -5,6 +5,7 @@
 - 规格书：[`docs/dev-spec-v1.1.md`](docs/dev-spec-v1.1.md)
 - 跨模块接口约定：[`docs/interfaces.md`](docs/interfaces.md)
 - 本地开发运行手册（从零跑起前后端）：[`docs/local-dev.md`](docs/local-dev.md)
+- 升级与数据迁移（已上线客户）：[`docs/upgrade-data-migration.md`](docs/upgrade-data-migration.md)
 
 ## 目录
 

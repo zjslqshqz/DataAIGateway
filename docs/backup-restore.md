@@ -2,6 +2,7 @@
 
 > 适用范围：平台元数据库（PostgreSQL）。**不含**被治理的业务库，也不做 PITR / WAL 归档。
 > 命令一律通过 `platform-cli`（镜像内置，k8s 里用 `kubectl exec`）。
+> 升级场景的表变更顺序、回滚边界与评审清单见 [`upgrade-data-migration.md`](./upgrade-data-migration.md)。
 
 ## 1. 前置检查
 
