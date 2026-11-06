@@ -32,10 +32,10 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 
 | ID | 事项 | 优先级 | 目标版本 | 依赖 | 状态 |
 |---|---|---|---|---|---|
-| REL-01 | 0.0.8 发布后验证（流水线、`build_version`、TC-11 复测） | P0 | v0.0.8 | tag 已推 | 进行中 |
+| REL-01 | 0.0.8 发布后验证（流水线、`build_version`、TC-11 复测） | P0 | v0.0.8 | tag 已推 | **已发布（2026-11-06）；线上核对待客户复测** |
 | T-01 | 429 / `Retry-After` 端到端用例（F-05） | P1 | v0.0.9 | 无 | **已完成（#255）** |
 | T-02 | 新功能 e2e（标签/轮换/策略绑定/时间展示） | P1 | v0.0.9 | 无 | 未开工 |
-| T-03 | PG / MySQL 显式非法 schema 容器用例 | P1 | v0.0.9 | Docker | 未开工 |
+| T-03 | PG / MySQL 显式非法 schema 容器用例 | P1 | v0.0.9 | Docker | **已完成（#258）** |
 | T-04 | API Key PATCH / rotate / 过期 HTTP 用例 | P1 | v0.0.9 | 真 PG16 | **已完成（#256）** |
 | B2-01 | `inspect_metadata` 工具 | P2 | v0.1.0 | 契约 §40 | 未开工 |
 | B2-02 | 批量 `sample_data` | P2 | v0.1.0 | 契约 §41、B2-01 的部分元数据能力 | 未开工 |
@@ -47,6 +47,8 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 | DOC-02 | 评审稿归档 | P4 | — | — | 已关闭（2026-11-06：不归档） |
 
 ## 4. REL-01：0.0.8 发布后验证
+
+> 2026-11-06：`v0.0.8` tag 流水线成功（发布完成）。线上 `build_version` 与客户 TC-11 复测仍待客户侧确认，确认后把 REL-01 置为「已完成」。
 
 1. tag 流水线：`release-amd64` / `release-arm64` / `release-manifest` 全绿；`latest` 指向新 digest；SBOM 两份非空。
 2. 线上 `gateway_status.build_version` 必须是 `0.0.8`（命令见 `docs/release-runbook.md §4`）。
@@ -78,7 +80,7 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 - **文件**：上述 spec；必要时补 `data-testid`。
 - **验收**：`pnpm --dir frontend e2e` 与 CI `e2e-ci` 全绿；**反向**：去掉标签筛选绑定 → 用例变红。
 
-### T-03 PG / MySQL 显式非法 schema 容器用例
+### T-03 PG / MySQL 显式非法 schema 容器用例（已完成，#258）
 
 - **现状**：F-01 只有 SQLite 单测；三方言逻辑同一份，但 PG/MySQL 的 `schema_exists` 未在容器里验证。
 - **做法**：在 `backend/crates/platform-datasource/tests/describe_table_containers.rs` 增加：显式 `schema = "nope"` 的 `list_tables` / `describe_table` / `sample_data` → `missing_schema`。
