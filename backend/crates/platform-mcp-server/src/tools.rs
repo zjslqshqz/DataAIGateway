@@ -1233,7 +1233,7 @@ fn decode_cursor(
     }
     if payload.q != sql_digest(sql) {
         return Err(PlatformError::BadRequest(
-            "cursor does not match the sql; resend the original statement".into(),
+            "cursor does not match the query; resend the original request".into(),
         ));
     }
     if payload.o == 0 {
@@ -1698,6 +1698,50 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, PlatformError::BadRequest(_)));
         assert!(err.to_string().contains("cursor does not match"), "{err}");
+    }
+
+    /// §19.1.1 #6: the cursor mismatch message is shared with the paginated
+    /// search tool, so it must not claim the request was SQL.
+    #[tokio::test]
+    async fn search_schema_page_cursor_is_bound_to_the_keyword() {
+        let (tools, dir) = sqlite_tools().await;
+        let pool =
+            sqlx::SqlitePool::connect(&format!("sqlite:{}", dir.path().join("tools.db").display()))
+                .await
+                .unwrap();
+        sqlx::query("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let first = tools
+            .call(
+                &ctx,
+                "prod-pg_search_schema_page",
+                &json!({ "keyword": "user", "limit": 1 }),
+            )
+            .await
+            .unwrap();
+        let cursor = first["next_cursor"].as_str().unwrap().to_string();
+
+        let err = tools
+            .call(
+                &ctx,
+                "prod-pg_search_schema_page",
+                &json!({ "keyword": "orders", "limit": 1, "cursor": cursor }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)));
+        assert!(
+            err.to_string().contains("cursor does not match the query"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("sql"), "{err}");
     }
 
     /// §18.1: another tenant's data source is invisible (list) and absent (call).

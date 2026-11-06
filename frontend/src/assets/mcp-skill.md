@@ -1,14 +1,14 @@
 ---
 name: dataaigateway-mcp
 description: 通过 DataAIGateway MCP 网关读取数据库元数据并执行只读 SQL（列 schema、表、表结构、示例数据、schema 搜索）。适用于需要真实数据库读数的查询与分析；调用受租户隔离、只读守卫、结果上限、限流配额与审计约束。
-version: 1.1.0
+version: 1.1.1
 backend: "DataAIGateway >= 0.0.6"
 ---
 
 # DataAIGateway MCP
 
-> **Skill 版本 1.1.0**（2026-11-06）
-> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（下一个发布 tag）。
+> **Skill 版本 1.1.1**（2026-11-06）
+> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（v0.0.7 起）；「显式传入不存在的 schema 也报 `missing_schema`」要求 **v0.0.8 及以上**。
 > 旧构建没有 `gateway_status` 时：按原有 6 个工具使用，不要传 `cursor` / `max_bytes`；`truncated: true` 仅表示被截断，没有 `next_cursor`。
 
 DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数据源id>_<工具名>`**（例如数据源 id 为 `orders_db` 时是 `orders_db_list_tables`）。外部联邦目标为 `<目标名>_<远端工具>`。`tools/list` 只返回当前租户可见、且未被策略禁用的工具。
@@ -50,14 +50,14 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 参数说明：
 
 - `schema` 可省略：优先取数据源 `allowed_schemas` 的第一个；未配置时 MySQL 用当前连接默认库，PostgreSQL 用 `search_path`，SQLite 用 `main`。**不要假设 schema 叫 `public`**——那是 PG 习惯，MySQL 里是库名。
-- 省略 schema 但默认 schema 不存在时，`list_tables` / `describe_table` / `sample_data` 返回错误，消息以 `missing_schema` 开头；schema 存在但为空则正常返回空结果。
+- schema（省略时的默认值，或显式传入值）不存在时，`list_tables` / `describe_table` / `sample_data` 返回错误，消息以 `missing_schema` 开头；schema 存在但为空则正常返回空结果。显式值仍须在 `allowed_schemas` 白名单内，否则先返回 `Forbidden`。
 - `execute_query` 的结果被截断时：
   - `truncated: true`；
   - `next_cursor`（字符串或 `null`）；有游标时带原 `sql` 和该 cursor 再调一次即可续取；
   - `truncation_reason`：`row_limit` / `byte_budget`；
   - 无游标时 `no_cursor_reason`：`statement_not_paginable`（SHOW/EXPLAIN）、`byte_budget_zero_rows`、`cursor_disabled`；
   - `effective_max_bytes` / `response_bytes` / `largest_row_bytes` 用于控制输出大小。
-- `max_bytes` 必须在 `[1024, 策略上限]` 内；超过策略上限报 `max_bytes_exceeds_limit`，不会静默截断到上限。
+- `max_bytes` 必须在 `[1024, 策略上限]` 内；超过策略上限报 `max_bytes_exceeds_limit`，不会静默截断到上限。工具参数 schema 也声明了 `minimum: 1024`，客户端会先拦，服务端仍会兜底。
 - `search_schema` 返回数组；`search_schema_page` 返回对象并支持 `cursor`。
 - 工具策略要求确认时，首次调用返回 `409`，带 `{"confirm": true}`（与业务参数同层）重试即可。
 
