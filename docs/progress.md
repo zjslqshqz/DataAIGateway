@@ -1036,6 +1036,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - 顺带给数据源列表搜索按钮加 `ds-search` testid（原 `getByRole` 在 CI 上无法命中）。
     - **验证**：`playwright test --list` 54 tests；CI `e2e-ci` **success [2m38s]**。首跑经历三次修正（Escape 关抽屉、筛选需点搜索、按钮 testid），最终全绿。
 
+97. **特权写 / 会话事务环境变量覆盖（2026-11-06，§7）**：新增 `PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED` 与 `PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED`；`1`/`true` 开、`0`/`false` 关（大小写不敏感），空值不改，**其他值启动失败**。缺省仍 `false`，§20 四道门其余条件不变。
+    - **验证**：`cargo test -p platform-server --bins config::tests` 1 passed；clippy 全绿；`docker compose config` 实测两个变量经 `env_file` 注入。**反向**：删掉 `apply_bool` 调用 ⇒ 非法值用例 FAILED。
+
 ---
 
 ## 8. 配置与环境变量

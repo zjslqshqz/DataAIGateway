@@ -32,6 +32,16 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     apply("PLATFORM_MCP_HTTP_ADDR", &mut cfg.mcp.http_addr);
     // §39（2026-11-06）：唯一时区来源；非法名称在 cfg.validate() 里 fail-fast。
     apply("PLATFORM_TIMEZONE", &mut cfg.platform.timezone);
+    // §7 / §20（2026-11-06）：两个危险开关走显式布尔解析，拼错即拒绝启动，
+    // 避免 "yes"/"on" 这类写法造成「以为开了其实没开」。
+    apply_bool(
+        "PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED",
+        &mut cfg.mcp.privileged_write_enabled,
+    )?;
+    apply_bool(
+        "PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED",
+        &mut cfg.mcp.session_transactions_enabled,
+    )?;
 
     // §6.1/§7（2026-11-04）：反代 / 自定义域名部署需把真实 Host 加入白名单，
     // 否则 rmcp 的 DNS-rebinding 防护会返回 403（与令牌无关）。
@@ -60,6 +70,28 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+/// Apply a boolean override: `1` / `true` / `0` / `false` (case-insensitive);
+/// empty means "leave unchanged"; anything else fails startup (§7).
+fn apply_bool(var: &str, target: &mut bool) -> anyhow::Result<()> {
+    let Ok(value) = std::env::var(var) else {
+        return Ok(());
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "" => Ok(()),
+        "1" | "true" => {
+            *target = true;
+            Ok(())
+        }
+        "0" | "false" => {
+            *target = false;
+            Ok(())
+        }
+        other => Err(anyhow::anyhow!(
+            "{var}: expected 1/true/0/false, got `{other}`"
+        )),
+    }
 }
 
 /// Overwrite `target` when `var` is set to a non-empty value.
@@ -148,6 +180,31 @@ mod tests {
             "empty/blank list must keep the loopback default"
         );
         std::env::remove_var("PLATFORM_MCP_ALLOWED_HOSTS");
+
+        // §7 / §20：两个危险开关的布尔覆盖；拼错必须拒绝启动。
+        assert!(!cfg.mcp.privileged_write_enabled);
+        assert!(!cfg.mcp.session_transactions_enabled);
+
+        std::env::set_var("PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED", "TRUE");
+        std::env::set_var("PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED", "1");
+        let cfg = load(&path).unwrap();
+        assert!(cfg.mcp.privileged_write_enabled);
+        assert!(cfg.mcp.session_transactions_enabled);
+
+        std::env::set_var("PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED", "0");
+        std::env::set_var("PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED", "false");
+        let cfg = load(&path).unwrap();
+        assert!(!cfg.mcp.privileged_write_enabled);
+        assert!(!cfg.mcp.session_transactions_enabled);
+
+        std::env::set_var("PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED", "yes");
+        let err = format!("{:#}", load(&path).unwrap_err());
+        assert!(
+            err.contains("PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED"),
+            "拼错必须 fail-fast: {err}"
+        );
+        std::env::remove_var("PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED");
+        std::env::remove_var("PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED");
 
         std::env::remove_var(JWT_VAR);
     }
