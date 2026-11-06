@@ -28,8 +28,8 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 
 use support::{
-    build_state, delete_json, get_json, lazy_pool, live_pool, post_json, token, Harness,
-    TEST_TENANT,
+    build_state, delete_json, get_json, lazy_pool, live_pool, patch_json, post_json, token,
+    Harness, TEST_TENANT,
 };
 
 const KEYS_PATH: &str = "/api/v1/api-keys";
@@ -401,6 +401,240 @@ async fn revoking_an_own_key_is_204_and_flips_it_to_disabled() {
     );
 }
 
+fn tenant_token(harness: &Harness, tenant: &str, role: Role) -> String {
+    harness
+        .auth
+        .issue_token("m10-user", tenant, role, Vec::new())
+        .expect("token should sign")
+}
+
+/// §38.2: PATCH changes metadata only; the plaintext keeps working and an
+/// explicit `null` clears the expiry.
+#[tokio::test]
+async fn patch_updates_metadata_and_keeps_the_secret_working() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "m10-key-patch").await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let bearer = admin_token(&harness, &tenant);
+
+    let ds_id = format!("ds-{}", uuid::Uuid::new_v4());
+    DataSourceRepo::new(pool.clone())
+        .save(&sample_source(&ds_id, &tenant))
+        .await
+        .expect("data source should be saved");
+
+    let (status, created) = post_json(
+        &harness.app,
+        KEYS_PATH,
+        Some(&bearer),
+        json!({ "name": "agent", "role": "viewer" }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "envelope: {created}");
+    let raw = created["data"]["raw_key"]
+        .as_str()
+        .expect("raw_key")
+        .to_string();
+    let id = created["data"]["key"]["id"]
+        .as_str()
+        .expect("key id")
+        .to_string();
+
+    let expiry = (Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+    let path = format!("{KEYS_PATH}/{id}");
+    let (status, updated) = patch_json(
+        &harness.app,
+        &path,
+        Some(&bearer),
+        json!({
+            "name": "renamed",
+            "role": "operator",
+            "datasource_ids": [ds_id.clone()],
+            "expires_at": expiry,
+        }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {updated}");
+    assert_eq!(updated["data"]["name"], "renamed");
+    assert_eq!(updated["data"]["role"], "operator");
+    assert_eq!(updated["data"]["datasource_ids"], json!([ds_id]));
+    assert!(
+        updated["data"]["expires_at"].is_string(),
+        "expiry is echoed: {updated}"
+    );
+
+    let repo = ApiKeyRepo::new(pool.clone());
+    assert!(
+        repo.verify(&raw).await.unwrap().is_some(),
+        "PATCH must not rotate the secret"
+    );
+
+    // Explicit null = never expires.
+    let (status, cleared) = patch_json(
+        &harness.app,
+        &path,
+        Some(&bearer),
+        json!({ "expires_at": null }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {cleared}");
+    assert!(cleared["data"]["expires_at"].is_null());
+}
+
+/// §18.2 / §38.2: another tenant sees 404; a weaker role cannot promote a key
+/// above itself.
+#[tokio::test]
+async fn patch_is_tenant_scoped_and_respects_the_role_ceiling() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "m10-key-patch-scope").await;
+    let other = fresh_tenant(&pool, "m10-key-patch-other").await;
+    // Operator normally lacks settings:manage; grant it explicitly so the 403
+    // below can only come from the role ceiling, not from the permission gate.
+    let mut table = GrantTable::new();
+    table.insert(
+        tenant.clone(),
+        Role::Operator,
+        Grant::new(GrantKind::Operation, "settings:manage", true),
+    );
+    let grants = GrantStore::new();
+    grants.replace(table);
+    let harness = build_state(pool.clone(), grants);
+    let bearer = admin_token(&harness, &tenant);
+
+    let (_, created) = post_json(
+        &harness.app,
+        KEYS_PATH,
+        Some(&bearer),
+        json!({ "name": "scoped" }),
+    )
+    .await;
+    let id = created["data"]["key"]["id"]
+        .as_str()
+        .expect("key id")
+        .to_string();
+    let path = format!("{KEYS_PATH}/{id}");
+
+    let other_bearer = admin_token(&harness, &other);
+    let (status, _) = patch_json(
+        &harness.app,
+        &path,
+        Some(&other_bearer),
+        json!({ "name": "hijacked" }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404, "cross-tenant must be invisible");
+
+    let operator = tenant_token(&harness, &tenant, Role::Operator);
+    let (status, body) = patch_json(
+        &harness.app,
+        &path,
+        Some(&operator),
+        json!({ "role": "admin" }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 403, "envelope: {body}");
+}
+
+/// §38.2: rotate replaces the hash atomically; the old plaintext dies and the
+/// new one is only in this response.
+#[tokio::test]
+async fn rotate_invalidates_the_old_plaintext_and_returns_the_new_one_once() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "m10-key-rotate").await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let bearer = admin_token(&harness, &tenant);
+
+    let (_, created) = post_json(
+        &harness.app,
+        KEYS_PATH,
+        Some(&bearer),
+        json!({ "name": "rotating" }),
+    )
+    .await;
+    let old_raw = created["data"]["raw_key"]
+        .as_str()
+        .expect("raw_key")
+        .to_string();
+    let id = created["data"]["key"]["id"]
+        .as_str()
+        .expect("key id")
+        .to_string();
+
+    let (status, rotated) = post_json(
+        &harness.app,
+        &format!("{KEYS_PATH}/{id}/rotate"),
+        Some(&bearer),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {rotated}");
+    assert_eq!(rotated["data"]["key"]["id"], json!(id.clone()));
+    let new_raw = rotated["data"]["raw_key"]
+        .as_str()
+        .expect("new raw_key")
+        .to_string();
+    assert_ne!(new_raw, old_raw);
+
+    let repo = ApiKeyRepo::new(pool.clone());
+    assert!(
+        repo.verify(&old_raw).await.unwrap().is_none(),
+        "old plaintext must stop working immediately"
+    );
+    assert_eq!(
+        repo.verify(&new_raw).await.unwrap().map(|key| key.id),
+        Some(id)
+    );
+
+    let (_, listed) = get_json(&harness.app, KEYS_PATH, Some(&bearer)).await;
+    assert!(!listed.to_string().contains(&new_raw));
+}
+
+/// §38.2: an expiry in the past is a 400 on both create and patch.
+#[tokio::test]
+async fn past_expiry_is_rejected_on_create_and_patch() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "m10-key-expiry").await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let bearer = admin_token(&harness, &tenant);
+    let past = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+
+    let (status, body) = post_json(
+        &harness.app,
+        KEYS_PATH,
+        Some(&bearer),
+        json!({ "name": "expired", "expires_at": past.clone() }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 400, "envelope: {body}");
+
+    let (_, created) = post_json(
+        &harness.app,
+        KEYS_PATH,
+        Some(&bearer),
+        json!({ "name": "live" }),
+    )
+    .await;
+    let id = created["data"]["key"]["id"]
+        .as_str()
+        .expect("key id")
+        .to_string();
+    let (status, body) = patch_json(
+        &harness.app,
+        &format!("{KEYS_PATH}/{id}"),
+        Some(&bearer),
+        json!({ "expires_at": past.clone() }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 400, "envelope: {body}");
+}
 /// A minimal enabled Postgres source owned by `tenant`.
 fn sample_source(id: &str, tenant: &str) -> DataSourceRecord {
     DataSourceRecord {
