@@ -260,7 +260,18 @@ pub async fn post_json(
     send_json_with_body(app, Method::POST, path, bearer, body).await
 }
 
-/// Shared builder for the body-carrying helpers (`POST` / `PUT`).
+/// PATCH `body` as JSON, optionally authenticated, and return the status plus
+/// the decoded `{ code, data, message }` envelope.
+pub async fn patch_json(
+    app: &Router,
+    path: &str,
+    bearer: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    send_json_with_body(app, Method::PATCH, path, bearer, body).await
+}
+
+/// Shared builder for the body-carrying helpers (`POST` / `PUT` / `PATCH`).
 async fn send_json_with_body(
     app: &Router,
     method: Method,
