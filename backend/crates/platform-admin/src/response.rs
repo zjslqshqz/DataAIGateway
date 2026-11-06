@@ -206,6 +206,49 @@ mod tests {
         assert_eq!(body["data"]["quota_remaining"], serde_json::Value::Null);
     }
 
+    /// T-01: the same rate-limit event must produce identical numeric fields on
+    /// both surfaces, so clients can use one backoff implementation.
+    #[tokio::test]
+    async fn rate_limit_payload_matches_between_rest_and_mcp() {
+        let err = || platform_gateway::GatewayError::RateLimited {
+            target: "ds-a".into(),
+            retry_after_secs: 5,
+        };
+        let response = ApiError::from(err()).into_response();
+        assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "5");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let mcp = err().rate_limit_data().expect("429 carries data");
+
+        assert_eq!(body["data"]["retry_after_secs"], mcp["retry_after_secs"]);
+        assert_eq!(body["data"]["quota_remaining"], mcp["quota_remaining"]);
+        assert_eq!(body["data"]["reset_at"], mcp["reset_at"]);
+    }
+
+    /// T-01: quota exhaustion has no Retry-After (the reset instant carries the
+    /// timing), but both surfaces must still agree on quota fields.
+    #[tokio::test]
+    async fn quota_payload_matches_between_rest_and_mcp() {
+        let err = || platform_gateway::GatewayError::QuotaExceeded {
+            message: "daily quota exceeded".into(),
+            quota_remaining: 0,
+            reset_at: "2026-11-07T00:00:00+00:00".into(),
+        };
+        let response = ApiError::from(err()).into_response();
+        assert!(response.headers().get(RETRY_AFTER).is_none());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let mcp = err().rate_limit_data().expect("429 carries data");
+
+        assert_eq!(body["data"]["quota_remaining"], mcp["quota_remaining"]);
+        assert_eq!(body["data"]["reset_at"], mcp["reset_at"]);
+        assert_eq!(body["data"]["retry_after_secs"], mcp["retry_after_secs"]);
+    }
+
     #[test]
     fn platform_error_maps_to_status() {
         let err = ApiError::from(PlatformError::Unauthorized);

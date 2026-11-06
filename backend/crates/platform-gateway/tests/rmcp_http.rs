@@ -39,7 +39,14 @@ async fn start() -> (String, tokio::task::JoinHandle<()>) {
 }
 
 async fn start_with_hosts(hosts: Vec<String>) -> (String, tokio::task::JoinHandle<()>) {
-    let router = McpRouter::with_backend(vec!["ds".into()], Arc::new(EchoBackend));
+    start_with_backend(Arc::new(EchoBackend), hosts).await
+}
+
+async fn start_with_backend(
+    backend: Arc<dyn ToolBackend>,
+    hosts: Vec<String>,
+) -> (String, tokio::task::JoinHandle<()>) {
+    let router = McpRouter::with_backend(vec!["ds".into()], backend);
     let server = RmcpServer::new(Arc::new(router), Arc::new(PartsIdentity));
     struct MapResolver;
 
@@ -62,6 +69,73 @@ async fn start_with_hosts(hosts: Vec<String>) -> (String, tokio::task::JoinHandl
         let _ = axum::serve(listener, app).await;
     });
     (format!("http://{addr}/mcp"), handle)
+}
+
+/// Returns a 429-shaped error for every call, so the HTTP transport mapping
+/// (JSON-RPC error `data`) is exercised for real.
+struct LimitedBackend;
+
+#[async_trait]
+impl ToolBackend for LimitedBackend {
+    fn targets(&self) -> Vec<String> {
+        vec!["ds".into()]
+    }
+
+    fn list_tools(&self, _ctx: &TenantContext) -> Vec<ToolDescriptor> {
+        vec![ToolDescriptor::new(
+            "ds_limited",
+            "always rate limited",
+            json!({"type":"object"}),
+        )]
+    }
+
+    async fn call(
+        &self,
+        _ctx: &TenantContext,
+        _tool: &str,
+        _args: Value,
+    ) -> Result<Value, GatewayError> {
+        Err(GatewayError::RateLimited {
+            target: "ds".into(),
+            retry_after_secs: 5,
+        })
+    }
+}
+
+/// §10.3 / T-01: the MCP transport must carry `retry_after_secs` in the
+/// JSON-RPC error `data`, not just in the Rust error type.
+#[tokio::test]
+async fn rate_limited_tool_call_carries_retry_after_in_mcp_error_data() {
+    let (url, h) = start_with_backend(
+        Arc::new(LimitedBackend),
+        vec!["localhost".into(), "127.0.0.1".into(), "::1".into()],
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let (status, body, _) = post(
+        &client,
+        &url,
+        Some("token-a"),
+        None,
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"ds_limited","arguments":{},
+            "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+        }}),
+    )
+    .await;
+    assert_eq!(status, 200, "body={body}");
+    // Streamable HTTP answers over SSE: one `data: {json}` line.
+    let payload = body
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or(&body);
+    let value: Value =
+        serde_json::from_str(payload).unwrap_or_else(|e| panic!("parse {e}: body={body}"));
+    assert_eq!(value["error"]["code"], json!(-32000), "body={body}");
+    assert_eq!(value["error"]["data"]["code"], json!("rate_limited"));
+    assert_eq!(value["error"]["data"]["retry_after_secs"], json!(5));
+    assert_eq!(value["error"]["data"]["quota_remaining"], Value::Null);
+    h.abort();
 }
 
 async fn post(
