@@ -17,6 +17,7 @@ fn not_found(id: &str) -> ApiError {
         status: 404,
         code: 404,
         message: format!("user `{id}` not found"),
+        ..ApiError::default()
     }
 }
 

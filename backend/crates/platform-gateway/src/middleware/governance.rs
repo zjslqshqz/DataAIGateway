@@ -106,10 +106,17 @@ impl ToolGovernor {
         let used = quota.used(&ctx.tenant_id, datasource_id, tool, day).await?;
         if !daily_quota_allows(Some(limit), used) {
             let (_, label) = tool_scope(datasource_id, tool);
-            return Err(PlatformError::QuotaExceeded(format!(
-                "daily quota exceeded for {label}: {used}/{limit} on {day}"
-            ))
-            .into());
+            let reset_at = chrono::Utc::now()
+                .date_naive()
+                .succ_opt()
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+                .map(|naive| naive.and_utc().to_rfc3339())
+                .unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            return Err(GatewayError::QuotaExceeded {
+                message: format!("daily quota exceeded for {label}: {used}/{limit} on {day}"),
+                quota_remaining: 0,
+                reset_at,
+            });
         }
         Ok(())
     }
@@ -238,7 +245,8 @@ impl ToolGovernor {
 fn is_rejection(err: &GatewayError) -> bool {
     matches!(
         err,
-        GatewayError::RateLimited(_)
+        GatewayError::RateLimited { .. }
+            | GatewayError::QuotaExceeded { .. }
             | GatewayError::Forbidden
             | GatewayError::Unauthorized
             | GatewayError::Platform(PlatformError::SqlRejected(_))
@@ -403,7 +411,10 @@ audit:
     #[tokio::test]
     async fn marks_rate_limit_as_rejected_and_backend_errors_as_error() {
         let (gov, sink) = governor(true);
-        let limited: Result<Value, GatewayError> = Err(GatewayError::RateLimited("prod-pg".into()));
+        let limited: Result<Value, GatewayError> = Err(GatewayError::RateLimited {
+            target: "prod-pg".into(),
+            retry_after_secs: 1,
+        });
         gov.record(
             &ctx(),
             "prod-pg_list_tables",
@@ -484,7 +495,7 @@ audit:
             .is_ok());
         assert!(matches!(
             gov.check(&ctx, Some("prod-pg"), Some("execute_query")),
-            Err(GatewayError::RateLimited(_))
+            Err(GatewayError::RateLimited { .. })
         ));
         // A neighbouring tool on the same data source has its own bucket.
         assert!(gov
@@ -563,6 +574,68 @@ rate_limit:
             _day: NaiveDate,
         ) -> Result<u64, PlatformError> {
             Ok(self.bumps.fetch_add(1, Ordering::SeqCst) + 1)
+        }
+    }
+
+    struct ExhaustedQuotaSink;
+
+    #[async_trait::async_trait]
+    impl QuotaSink for ExhaustedQuotaSink {
+        async fn used(
+            &self,
+            _tenant_id: &str,
+            _datasource_id: &str,
+            _tool_name: &str,
+            _day: NaiveDate,
+        ) -> Result<u64, PlatformError> {
+            Ok(1)
+        }
+
+        async fn bump(
+            &self,
+            _tenant_id: &str,
+            _datasource_id: &str,
+            _tool_name: &str,
+            _day: NaiveDate,
+        ) -> Result<u64, PlatformError> {
+            Ok(1)
+        }
+    }
+
+    #[tokio::test]
+    async fn daily_quota_rejection_carries_reset_time() {
+        let mut table = platform_core::PolicyTable::new();
+        table.insert(
+            "t1",
+            "prod-pg",
+            "execute_query",
+            platform_core::ToolPolicy {
+                daily_quota: Some(1),
+                ..Default::default()
+            },
+        );
+        let policies = PolicyStore::new();
+        policies.replace(table);
+        let gov = ToolGovernor::new(
+            HotReloadConfig::new(config(true)),
+            Arc::new(RecordingSink::default()) as Arc<dyn AuditSink>,
+            policies,
+        )
+        .with_quota(Arc::new(ExhaustedQuotaSink));
+
+        match gov
+            .check_daily_quota(&ctx(), "prod-pg", "execute_query")
+            .await
+        {
+            Err(GatewayError::QuotaExceeded {
+                quota_remaining,
+                reset_at,
+                ..
+            }) => {
+                assert_eq!(quota_remaining, 0);
+                assert!(reset_at.contains("T00:00:00"), "{reset_at}");
+            }
+            other => panic!("expected quota exceeded, got {other:?}"),
         }
     }
 

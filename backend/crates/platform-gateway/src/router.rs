@@ -799,7 +799,7 @@ rate_limit:
             router
                 .dispatch("prod-pg_list_tables", serde_json::json!({}), &ctx)
                 .await,
-            Err(GatewayError::RateLimited(_))
+            Err(GatewayError::RateLimited { .. })
         ));
     }
 

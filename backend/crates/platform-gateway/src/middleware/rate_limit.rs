@@ -57,6 +57,15 @@ impl TokenBucket {
     }
 
     /// Consume one token if available. `now` is injected for deterministic tests.
+    /// Seconds until one token is available again; at least 1 so callers
+    /// never busy-loop on a fractional refill.
+    fn retry_after_secs(&self) -> u64 {
+        if self.refill_per_sec <= 0.0 {
+            return 1;
+        }
+        (((1.0 - self.tokens) / self.refill_per_sec).ceil() as u64).max(1)
+    }
+
     fn try_acquire(&mut self, now: Instant) -> bool {
         let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
         self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
@@ -165,7 +174,10 @@ impl RateLimiter {
         if bucket.try_acquire(now) {
             Ok(())
         } else {
-            Err(GatewayError::RateLimited(label.to_string()))
+            Err(GatewayError::RateLimited {
+                target: label.to_string(),
+                retry_after_secs: bucket.retry_after_secs(),
+            })
         }
     }
 
@@ -215,8 +227,21 @@ rate_limit:
         assert!(limiter.check_at(Some("ds"), t0).is_ok());
         assert!(matches!(
             limiter.check_at(Some("ds"), t0),
-            Err(GatewayError::RateLimited(_))
+            Err(GatewayError::RateLimited { .. })
         ));
+    }
+
+    #[test]
+    fn rate_limit_carries_a_retry_after_second() {
+        let limiter = limiter(1000, 1);
+        let t0 = Instant::now();
+        assert!(limiter.check_at(Some("ds"), t0).is_ok());
+        match limiter.check_at(Some("ds"), t0) {
+            Err(GatewayError::RateLimited {
+                retry_after_secs, ..
+            }) => assert!(retry_after_secs >= 1),
+            other => panic!("expected a rate limit, got {other:?}"),
+        }
     }
 
     #[test]
@@ -241,7 +266,7 @@ rate_limit:
         // limit, so this can only be the global bucket rejecting.
         assert!(matches!(
             limiter.check_at(Some("ds-c"), t0),
-            Err(GatewayError::RateLimited(key)) if key == GLOBAL_KEY
+            Err(GatewayError::RateLimited { target: key, .. }) if key == GLOBAL_KEY
         ));
     }
 
@@ -293,7 +318,7 @@ rate_limit:
         assert!(limiter.check_at(None, t0).is_ok());
         assert!(matches!(
             limiter.check_at(None, t0),
-            Err(GatewayError::RateLimited(_))
+            Err(GatewayError::RateLimited { .. })
         ));
         assert_eq!(limiter.tracked(), 1);
     }
@@ -311,7 +336,9 @@ rate_limit:
             .is_ok());
         // The rejection names the tool readably, not the internal bucket key.
         match limiter.check_scoped_at(&query_key, &query_label, Some(1), t0) {
-            Err(GatewayError::RateLimited(label)) => assert_eq!(label, "prod-pg/execute_query"),
+            Err(GatewayError::RateLimited { target: label, .. }) => {
+                assert_eq!(label, "prod-pg/execute_query")
+            }
             other => panic!("expected a rate limit, got {other:?}"),
         }
 

@@ -35,6 +35,7 @@ fn repo(state: &AdminState) -> Result<&SupportSessionRepo, ApiError> {
         status: 500,
         code: 500,
         message: "support sessions are not configured on this server".to_string(),
+        ..ApiError::default()
     })
 }
 
@@ -139,6 +140,7 @@ pub async fn close(
             status: 404,
             code: 404,
             message: format!("support session `{id}` not found"),
+            ..ApiError::default()
         });
     };
 

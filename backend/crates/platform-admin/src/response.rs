@@ -6,7 +6,8 @@
 //! error (e.g. a `400` for a request-validation failure that platform-core can
 //! only express as `Config`, which maps to `500`).
 
-use axum::http::StatusCode;
+use axum::http::header::RETRY_AFTER;
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use platform_core::PlatformError;
@@ -63,11 +64,15 @@ impl<T> PageResult<T> {
 }
 
 /// An error rendered as the JSON envelope with an explicit HTTP status.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ApiError {
     pub status: u16,
     pub code: i64,
     pub message: String,
+    /// §10.3: 429-only fields. Non-429 errors leave them `None`.
+    pub retry_after_secs: Option<u64>,
+    pub quota_remaining: Option<u64>,
+    pub reset_at: Option<String>,
 }
 
 impl ApiError {
@@ -77,6 +82,7 @@ impl ApiError {
             status: 400,
             code: 400,
             message: message.into(),
+            ..Self::default()
         }
     }
 }
@@ -87,25 +93,64 @@ impl From<PlatformError> for ApiError {
             status: err.http_status(),
             code: err.api_code(),
             message: err.to_string(),
+            ..Self::default()
         }
     }
 }
 
 impl From<platform_gateway::GatewayError> for ApiError {
     fn from(err: platform_gateway::GatewayError) -> Self {
-        Self {
+        let mut api = Self {
             status: err.http_status(),
             code: err.api_code(),
             message: err.to_string(),
+            ..Self::default()
+        };
+        match &err {
+            platform_gateway::GatewayError::RateLimited {
+                retry_after_secs, ..
+            } => api.retry_after_secs = Some(*retry_after_secs),
+            platform_gateway::GatewayError::QuotaExceeded {
+                quota_remaining,
+                reset_at,
+                ..
+            } => {
+                api.quota_remaining = Some(*quota_remaining);
+                api.reset_at = Some(reset_at.clone());
+            }
+            _ => {}
         }
+        api
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let body = ApiResponse::<()>::error(self.code, self.message);
-        (status, Json(body)).into_response()
+        let meta = if self.retry_after_secs.is_some()
+            || self.quota_remaining.is_some()
+            || self.reset_at.is_some()
+        {
+            Some(serde_json::json!({
+                "retry_after_secs": self.retry_after_secs,
+                "quota_remaining": self.quota_remaining,
+                "reset_at": self.reset_at,
+            }))
+        } else {
+            None
+        };
+        let body = ApiResponse::<serde_json::Value> {
+            code: self.code,
+            data: meta,
+            message: self.message,
+        };
+        let mut response = (status, Json(body)).into_response();
+        if let Some(secs) = self.retry_after_secs {
+            if let Ok(value) = HeaderValue::from_str(&secs.to_string()) {
+                response.headers_mut().insert(RETRY_AFTER, value);
+            }
+        }
+        response
     }
 }
 
@@ -122,6 +167,33 @@ mod tests {
         assert_eq!(body.code, 0);
         assert_eq!(body.message, "ok");
         assert_eq!(body.data.unwrap().total, 3);
+    }
+
+    #[test]
+    fn rate_limit_error_carries_retry_after() {
+        let api = ApiError::from(platform_gateway::GatewayError::RateLimited {
+            target: "ds-a".into(),
+            retry_after_secs: 3,
+        });
+        assert_eq!(api.status, 429);
+        assert_eq!(api.retry_after_secs, Some(3));
+        assert_eq!(api.quota_remaining, None);
+    }
+
+    #[tokio::test]
+    async fn rate_limit_response_sets_retry_after_and_data() {
+        let api = ApiError::from(platform_gateway::GatewayError::RateLimited {
+            target: "ds-a".into(),
+            retry_after_secs: 3,
+        });
+        let response = api.into_response();
+        assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "3");
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"]["retry_after_secs"], 3);
+        assert_eq!(body["data"]["quota_remaining"], serde_json::Value::Null);
     }
 
     #[test]
@@ -145,7 +217,10 @@ mod tests {
 
     #[test]
     fn gateway_error_maps_to_status() {
-        let err = ApiError::from(platform_gateway::GatewayError::RateLimited("ds-a".into()));
+        let err = ApiError::from(platform_gateway::GatewayError::RateLimited {
+            target: "ds-a".into(),
+            retry_after_secs: 1,
+        });
         assert_eq!(err.status, 429);
         assert_eq!(err.code, 429);
         assert_eq!(
