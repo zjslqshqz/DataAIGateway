@@ -18,7 +18,7 @@
 ## 2. 分页约定（BE-10 / 所有列表端点）
 
 - 请求 query：`page`（1 基，默认 1）、`page_size`（默认 20，上限 100），再加上各端点自己的筛选参数。
-  - `GET /api/v1/datasources?type=&status=&keyword=`
+  - `GET /api/v1/datasources?type=&status=&keyword=&tags=`（`tags` 为逗号分隔、**AND** 语义，§36.2）
   - `GET /api/v1/audit/logs?page=&page_size=&from=&to=&tool=&status=`
 - 响应 `data` 形状统一为：
   ```json
@@ -289,6 +289,7 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 | `PLATFORM_MCP_HTTP_ADDR` | `mcp.http_addr` | 可选 |
 | `PLATFORM_MCP_ALLOWED_HOSTS` | `mcp.allowed_hosts` | **2026-11-04 新增**：逗号分隔的 `Host` 白名单（缺省 `localhost,127.0.0.1,::1`；可写 `host:port`）。反代 / 自定义域名部署必须加入实际 `Host`，否则 MCP 返回 **403**（与令牌无关）；空值视为未设置。 |
 | `PLATFORM_RUNTIME_ROLE` | `runtime.role` | **2026-10-30 新增（P2b）**：`all` / `control` / `data`（大小写不敏感）；非法值启动即失败，不静默回退 `all`。用于让同一个镜像按 Deployment 切角色，无需为每个角色维护一份 ConfigMap。 |
+| `PLATFORM_TIMEZONE` | `platform.timezone` | **2026-11-06 新增**：IANA 时区名（如 `Asia/Shanghai`），缺省 `UTC`；非法名称启动即失败。是唯一时区来源，见 §39。 |
 
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
 未设置的环境变量不改变配置；覆盖后仍要跑一次 `validate()`。
@@ -1110,9 +1111,11 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 |---|---|---|---|
 | GET | `/api-keys` | — | 本租户 key 列表（不含 hash/明文），按 `created_at` 倒序 |
 | POST | `/api-keys` | `{name, role?, datasource_ids?, expires_at?}` | `201`：`{key: ApiKeyView, raw_key}`（**明文仅此一次**） |
+| PATCH | `/api-keys/{id}` | `{name?, role?, datasource_ids?, expires_at?}` | `200`：`ApiKeyView`；不改 `key_hash`（§38.2） |
+| POST | `/api-keys/{id}/rotate` | — | `200`：`{key: ApiKeyView, raw_key}`；旧令牌立即失效（§38.2） |
 | DELETE | `/api-keys/{id}` | — | `204`；不存在或跨租户 → `404` |
 
-- `ApiKeyView` 字段：`id, name, role, datasource_ids, enabled, created_at, last_used_at, revoked_at`；
+- `ApiKeyView` 字段：`id, name, role, datasource_ids, enabled, created_at, last_used_at, revoked_at, expires_at`；`expires_at = null` 表示永不过期（2026-11-06 补充，见 §38）；
 - `role` 缺省 `viewer`；**不得超过调用者角色**（admin > operator > viewer），否则 `403`；
 - `datasource_ids` 缺省空数组（= 本租户全部，§18.1 语义）；**必须全部属于本租户**，否则 `400`；
 - `name` 必填、trim 后非空、≤ 64 字符；同租户内允许重名；
@@ -1685,7 +1688,9 @@ CREATE INDEX idx_admin_changes_tenant_time ON admin_changes(tenant_id, created_a
 
 ### 22.7 数据面快照与回滚（v3，2026-10-29）
 
-`snapshot` 形状（`datasource.*` 的 before / after）：`{name, db_type, host, port, database, username, pool_config, readonly, write_enabled, allowed_schemas, status, credential_kind}`。
+`snapshot` 形状（`datasource.*` 的 before / after）：`{name, db_type, host, port, database, username, pool_config, readonly, write_enabled, allowed_schemas, status, credential_kind, tags}`。
+
+- `tags` 于 2026-11-06 追加（§36）；回滚时按 `before.tags` 整体恢复，缺失字段视为空数组（旧记录兼容）。
 
 - `credential_kind` **只记** `credential_ref.type`（`env` / `vault` / `k8s` / `encrypted` / `inline`）；**绝不记录** `credential_ref.var` / `.value`、`credential_enc`、`key_version` 或任何密码明文——审计表对 `audit:read` 可见。
 - `datasource.create` 实际是 upsert：若覆盖了**同租户既有行**，改记 `datasource.update`（`before` = 被覆盖快照），保持「一条写操作一条记录」。
@@ -1871,7 +1876,7 @@ CREATE TABLE column_masks (
 ### 25.5 非目标（本批）
 
 - ~~前端管理页面~~：**已补齐（2026-10-29）**——数据源列表「列脱敏」抽屉（添加 / 删除 / 选策略 / 整体保存），e2e `19-column-masks.spec.ts`。
-- 按表 / 按角色的细粒度策略；正则 / 哈希 / 假名化策略。
+- 按表 / 按角色的细粒度策略；正则 / 哈希 / 假名化策略。**跨数据源的策略集与绑定自 2026-11-06 起纳入范围，见 §37**。
 - 审计行里记录「本次掩了哪些列」（需要审计 schema 变更，另立批次）。
 - 出站 CSV 导出（`/audit/logs/export`）**不**经过掩码——审计是按权限保护的原始记录，见 §19.4。
 
@@ -2601,3 +2606,169 @@ CREATE INDEX idx_support_sessions_actor ON support_sessions(actor_user_id, creat
 - `kill -9` leader：standby 在 ≤2 个探针周期内 Ready 并接管，`/api/v1/health` 全程 200；
 - 拆分形态 e2e：现有 14 个 Playwright spec 零改动通过（前端只打 8080）；
 - **反向**：去掉 `role=data` 的 leader 判定 ⇒ 两个进程会同时 `bind` 3001，用例必须抓到（address already in use / 双 leader）。
+
+## 36. 数据源标签（2026-11-06 冻结，additive）
+
+### 36.1 存储
+
+```sql
+ALTER TABLE datasources ADD COLUMN tags TEXT[] NOT NULL DEFAULT '{}';
+CREATE INDEX idx_datasources_tags ON datasources USING GIN (tags);
+
+CREATE TABLE tenant_tags (
+    tenant_id  TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (tenant_id, name)
+);
+```
+
+- 迁移：`017_datasource_tags.sql`（先落地者取号）。
+- 标签是**租户内自由文本**，但登记在 `tenant_tags` 统一管理：改名 / 删除对全租户生效。
+- 规范化：`trim` 后转小写；长度 1..=32 字符（Unicode 标量）；禁止逗号与换行；同一数据源规范化后重复 ⇒ **400**；单数据源上限 20 个。
+- 写数据源时，`tags` 中未登记的名字在同一事务写入 `tenant_tags`（自动登记）。
+- `datasources.tags` 是唯一事实来源；`tenant_tags` 只用于管理页与引用计数。
+
+### 36.2 API
+
+- `GET /api/v1/datasources?...&tags=dev,prod`：**AND**，SQL `tags @> ARRAY[...]`；空值 / 空串视为未筛选；未知标签 ⇒ 空结果（不 400）。
+- `GET /api/v1/tags`：权限 `datasource:read`，`{items:[{name, datasource_count}]}`，按 `name` 升序。
+- `PUT /api/v1/tags/{name}`：权限 `datasource:write`，body `{new_name}`；404 不存在、409 目标已存在；**原子**更新该租户所有 `datasources.tags` 与 `tenant_tags`。
+- `DELETE /api/v1/tags/{name}`：权限 `datasource:write`；仍被引用 ⇒ **409**（带 `in_use` 计数）；`?force=true` 原子从所有数据源移除并删登记。
+- 数据源 `GET/POST/PUT` 的响应 / body 新增 `tags: string[]`；`PUT` 整体替换，缺省 `[]` = 清空（与 `allowed_schemas` 同口径）。
+- 全部按 `ctx.tenant_id` 过滤，跨租户 404。
+
+### 36.3 变更审计
+
+- §22.7 快照新增 `tags`；回滚按 `before.tags` 恢复。
+
+### 36.4 前端
+
+- 列表新增标签列与多选筛选（AND）；新建 / 编辑抽屉 `a-select mode="tags"`；设置页新增「标签管理」（改名 / 删除，删除显示引用数）。
+- i18n 中英齐备（§16.3）。
+
+### 36.5 兼容性
+
+- 纯加法；不传 `tags` 的旧客户端除 `PUT` 会清空外无影响（旧客户端本就不传）。
+- **反向用例**：把 `@>` 改成 `&&` ⇒ AND 用例变红；改名不级联 ⇒ 旧标签仍在。
+
+## 37. 列脱敏策略集与绑定（2026-11-06 冻结，additive）
+
+### 37.1 存储
+
+```sql
+CREATE TABLE mask_policies (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, name)
+);
+
+CREATE TABLE mask_policy_rules (
+    policy_id  TEXT NOT NULL REFERENCES mask_policies(id) ON DELETE CASCADE,
+    column_name TEXT NOT NULL,
+    strategy   TEXT NOT NULL CHECK (strategy IN ('full','partial','null')),
+    PRIMARY KEY (policy_id, column_name)
+);
+
+ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(id) ON DELETE RESTRICT;
+```
+
+- 迁移：`019_mask_policies.sql`（按落地顺序取号）。
+- 列名规范化与匹配同 §25.1（小写、按列名、不区分大小写）。
+- 绑定是**引用**：改策略规则后所有绑定源**下一次调用即生效**，无需重存数据源。
+
+### 37.2 API
+
+| 方法 | 路径 | 权限 | 语义 |
+|---|---|---|---|
+| GET | `/api/v1/mask-policies` | `datasource:read` | `{items:[{id,name,rule_count,updated_at}]}` |
+| POST | `/api/v1/mask-policies` | `datasource:write` | `{name, rules:[{column,strategy}]}` → `201 {id,...}` |
+| GET | `/api/v1/mask-policies/{id}` | `datasource:read` | 含 `rules` |
+| PUT | `/api/v1/mask-policies/{id}` | `datasource:write` | 整体替换 `name` / `rules` |
+| DELETE | `/api/v1/mask-policies/{id}` | `datasource:write` | 被绑定 ⇒ 409；否则 204 |
+| PUT | `/api/v1/datasources/{id}/mask-policy` | `datasource:write` | `{policy_id: string\|null}`；null = 解绑 |
+
+- `name`：trim 非空、≤64、同租户唯一（409）。
+- `rules`：空列名 / 未知策略 / 大小写重复 ⇒ 400（同 §25.3）。
+- 策略 / 数据源跨租户 ⇒ 404。
+
+### 37.3 生效语义（冻结）
+
+- 生效集合 = 绑定策略规则 ∪ 该数据源 `column_masks`；**同名以本地掩码为准**。
+- 未绑定 ⇒ 与 §25 完全一致。
+- 执行点仍是 `McpRouter::dispatch`；每次调用一次查询取回「绑定 + 策略规则 + 本地覆盖」，不加缓存。
+
+### 37.4 前端
+
+- 设置页「脱敏策略」列表 + 编辑器（列名 / 策略 / 试算复用 §25.8）。
+- 数据源「列脱敏」抽屉顶部增加绑定下拉，逐行标记「策略 / 本地覆盖」。
+
+### 37.5 兼容性
+
+- 纯加法；`mask_policy_id` 缺省 NULL ⇒ 现有行为不变。
+- **反向用例**：解绑后策略掩码不再生效；同名本地覆盖优先；去掉租户条件 ⇒ 跨租户 404 变红。
+
+## 38. API Key 编辑、轮换与过期（2026-11-06 冻结；修订 §18.2）
+
+### 38.1 存储
+
+- 迁移新增 `api_keys.expires_at TIMESTAMPTZ NULL`（按落地顺序取号，预期 018）；NULL = 永不过期（兼容存量）。
+- `key_hash` 仍是唯一持久化的凭据；明文只在创建 / 轮换响应出现一次。
+
+### 38.2 端点
+
+| 方法 | 路径 | 权限 | 语义 |
+|---|---|---|---|
+| PATCH | `/api/v1/api-keys/{id}` | `settings:manage` | `{name?, role?, datasource_ids?, expires_at?}` → `ApiKeyView` |
+| POST | `/api/v1/api-keys/{id}/rotate` | `settings:manage` | `{key: ApiKeyView, raw_key}`；旧明文立即失效 |
+
+- PATCH 校验同 §18.2 创建：role 不超过调用者；`datasource_ids` 全属本租户；name trim 非空 ≤64；`expires_at` 必须 > now（否则 400）；显式 `null` = 永不过期。**不改 `key_hash`**。
+- rotate：原子替换 `key_hash`，不设宽限期、不保留旧 hash；已吊销 ⇒ 404；已过期 ⇒ 400 `key_expired`（先 PATCH 延期）。
+- `ApiKeyView` 增加 `expires_at`；过期与吊销同口径 **401**，不区分原因。
+
+### 38.3 CLI
+
+- `platform-cli api-key rotate --tenant <id> --id <id>`：stdout 一次性输出 `{id, raw_key}`，不写日志。
+
+### 38.4 兼容性
+
+- 新列可空，旧 key 永不过期；旧客户端不传 `expires_at` 行为不变。契约 §18.2 早在 2026-10-28 写入 `expires_at?` 但此前未实现，本批属**实现追平契约**。
+- **反向用例**：去掉过期判定 ⇒ 过期 key 仍可调用（红）；rotate 不换 hash ⇒ 旧 key 仍可用（红）。
+
+## 39. 全局时区（2026-11-06 冻结）
+
+### 39.1 配置
+
+- 新增 `platform.timezone`（IANA 名称，缺省 `UTC`）；env `PLATFORM_TIMEZONE` 覆盖（§7）。
+- **唯一时区来源**：不提供按租户 / 按用户覆盖。
+- 非法名称 ⇒ 启动失败，不静默回退。
+
+### 39.2 口径（冻结）
+
+- 存储：时间点仍按 `TIMESTAMPTZ` / UTC 瞬时；时区只改「自然日边界」与「人类可读渲染」。
+- 自然日 = 配置时区下的 00:00–24:00，作用于：
+  - `tool_usage_daily.day`、`today_calls`、`GET /api/v1/usage`、`/dashboard/summary.by_day`；
+  - 每日配额的 `day` 键与 `reset_at`（= 下一个本地 00:00）；
+  - 审计查询缺省日界（显式带时间戳时按瞬时处理）；
+  - 审计保留 cutoff（= 本地今天 00:00 − N 天）；
+  - 归档 / 备份文件名时间戳（非零偏移用 `±HHMM`，UTC 仍用 `Z`）。
+- JWT `iat` / `exp` 仍为 Unix 秒，不受影响。
+- 历史 `tool_usage_daily` 行不回溯改写；切换点写入 `progress.md` 与升级说明。
+
+### 39.3 API
+
+- `GET /api/v1/auth/userinfo` 新增 `timezone`（IANA 字符串），不新增权限。
+- 所有时间字段仍返回 UTC RFC 3339（`Z`），服务端不改写成本地时间。
+
+### 39.4 前端
+
+- 统一 `formatDateTime`（`Intl.DateTimeFormat` + 配置时区）替换 8 处裸 `created_at` 列；排序仍按原值。
+- 仪表盘按日下钻的 `from/to` 按配置时区计算当天边界，再转 UTC ISO。
+
+### 39.5 兼容性
+
+- 缺省 `UTC` 与现状一致（文件名保持 `Z`）。
+- **反向用例**：`Asia/Shanghai` 下配额 `reset_at` 必须是 `16:00Z`；去掉换算 ⇒ 变红。
