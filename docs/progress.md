@@ -1012,6 +1012,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **324 passed**；真 PG16 `repos` **30 passed**（新增 `mask_policy_binding_merge_and_delete_guard`，干净库实跑）。**反向**：把策略 JOIN 改成恒假 ⇒ 该用例 FAILED（left 0 / right 2），恢复后转绿。`pnpm --dir frontend verify` 全绿。
     - **未验证**：HTTP 层策略 CRUD 未加独立用例（存储层覆盖合并 / 绑定 / 删除守卫）；e2e 未加（本地无完整栈）。
 
+
+91. **0.0.7 回归反馈修复（2026-11-06，随 0.0.8 发布）**：按客户回归报告修三项。
+    - **F-01**：显式非法 schema 由「空数组 / 空结构」改为 `BadRequest: missing_schema`；三方言的 `list_tables` / `describe_table` / `sample_data` 统一按**解析后的 schema** 查 catalog（契约 §8.3 #8 v2）。
+    - **F-02**：`gateway_status.build_version` 由 `env!("CARGO_PKG_VERSION")`（一直停在 0.0.3）改为 `platform_core::BUILD_VERSION`（优先 `PLATFORM_BUILD_VERSION`，否则 crate 版本）；9 个 crate、`Cargo.lock`、`frontend/package.json`、Helm `appVersion` 对齐 **0.0.8**，runbook 增加发布后核对步骤。
+    - **F-03**：游标与查询不匹配的文案改为 `cursor does not match the query; resend the original request`（`search_schema_page` 不再被称作 sql）；Skill 升到 **1.1.1**，e2e 断言同步。
+    - **验证**：`cargo fmt --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **326 passed**（新增显式 schema 与游标文案两条）。**反向**：把 schema 存在性判断改为 `if false && …` ⇒ `sqlite_missing_explicit_schema_is_reported` FAILED，恢复后转绿。
+    - **未验证**：F-05（429 / `Retry-After`）仍缺可控配额环境实测；PG / MySQL 的显式非法 schema 只有 SQLite 单测，容器用例未补。
+
 ---
 
 ## 8. 配置与环境变量
