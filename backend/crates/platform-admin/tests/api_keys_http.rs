@@ -421,5 +421,6 @@ fn sample_source(id: &str, tenant: &str) -> DataSourceRecord {
         status: DataSourceStatus::Enabled,
         created_at: Utc::now(),
         updated_at: Utc::now(),
+        tags: Vec::new(),
     }
 }

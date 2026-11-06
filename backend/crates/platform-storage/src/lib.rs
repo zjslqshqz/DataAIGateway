@@ -32,6 +32,7 @@ pub mod settings;
 pub mod sort;
 pub mod state_version;
 pub mod support_session;
+pub mod tag;
 pub mod tenant;
 pub mod tool_policy;
 pub mod user;
@@ -63,6 +64,9 @@ pub use settings::{
 pub use sort::{SortDirection, SortSpec};
 pub use state_version::{StateVersionRepo, KEY_ROLE_GRANTS, KEY_TOOL_POLICIES};
 pub use support_session::{NewSupportSession, SupportSession, SupportSessionRepo};
+pub use tag::{
+    DeleteOutcome as TagDeleteOutcome, RenameOutcome as TagRenameOutcome, TagCount, TagRepo,
+};
 pub use tenant::{NewTenant, Tenant, TenantCascadeCounts, TenantOverview, TenantRepo, TenantSort};
 pub use tool_policy::{NewToolPolicy, ToolPolicyRecord, ToolPolicyRepo};
 pub use user::{NewUser, User, UserRepo, UserSort};

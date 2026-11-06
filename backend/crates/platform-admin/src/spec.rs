@@ -64,6 +64,7 @@ mod tests {
             status: DataSourceStatus::Enabled,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            tags: Vec::new(),
         }
     }
 

@@ -40,6 +40,11 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::api_keys::list).post(handlers::api_keys::create),
         )
         .route("/api/v1/api-keys/{id}", delete(handlers::api_keys::revoke))
+        .route("/api/v1/tags", get(handlers::tags::list))
+        .route(
+            "/api/v1/tags/{name}",
+            axum::routing::put(handlers::tags::rename).delete(handlers::tags::delete),
+        )
         .route(
             "/api/v1/datasources/test",
             post(handlers::datasource::test_unsaved),
@@ -151,6 +156,9 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/api-keys"),
     ("POST", "/api/v1/api-keys"),
     ("DELETE", "/api/v1/api-keys/{id}"),
+    ("GET", "/api/v1/tags"),
+    ("PUT", "/api/v1/tags/{name}"),
+    ("DELETE", "/api/v1/tags/{name}"),
     ("GET", "/api/v1/datasources"),
     ("POST", "/api/v1/datasources"),
     ("GET", "/api/v1/datasources/{id}"),

@@ -41,6 +41,8 @@ pub struct DataSourceRecord {
     #[serde(default)]
     pub write_enabled: bool,
     pub allowed_schemas: Vec<String>,
+    /// Free-text tags, normalised to lowercase (§36).
+    pub tags: Vec<String>,
     pub status: DataSourceStatus,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -71,6 +73,7 @@ struct DataSourceRow {
     readonly: bool,
     write_enabled: bool,
     allowed_schemas: Json<Vec<String>>,
+    tags: Vec<String>,
     status: String,
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
@@ -94,6 +97,7 @@ impl DataSourceRow {
             readonly: self.readonly,
             write_enabled: self.write_enabled,
             allowed_schemas: self.allowed_schemas.0,
+            tags: self.tags,
             status: self.status.parse()?,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -103,7 +107,7 @@ impl DataSourceRow {
 
 const COLUMNS: &str = "id, tenant_id, name, db_type, host, port, database, username, \
      credential_ref, credential_enc, key_version, pool_config, readonly, write_enabled, \
-     allowed_schemas, status, created_at, updated_at";
+     allowed_schemas, tags, status, created_at, updated_at";
 
 /// Whitelisted sort columns for `GET /api/v1/datasources`
 /// (`docs/interfaces.md` §2.1).
@@ -141,6 +145,8 @@ pub struct DataSourceFilter {
     pub status: Option<DataSourceStatus>,
     /// Case-insensitive match against `name`, `host` or `database`.
     pub keyword: Option<String>,
+    /// All of these tags must be present (AND, §36.2).
+    pub tags: Vec<String>,
     /// Validated server-side sort (§2.1); `None` keeps `created_at DESC`.
     pub sort: Option<SortSpec<DataSourceSort>>,
     pub limit: Option<i64>,
@@ -157,14 +163,24 @@ impl DataSourceRepo {
         Self { pool }
     }
 
+    /// Shared pool accessor, used to build sibling repositories (e.g. tags)
+    /// without threading another handle through `AdminState`.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     /// Insert, or replace the row with the same `id` (upsert).
+    ///
+    /// Registers not-yet-known tags in `tenant_tags` in the same transaction
+    /// (§36.1), so a data source can never reference an unregistered tag.
     pub async fn save(&self, ds: &DataSourceRecord) -> Result<(), PlatformError> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO datasources \
              (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
               credential_enc, key_version, pool_config, readonly, write_enabled, allowed_schemas, \
-              status) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) \
+              status, tags) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
              ON CONFLICT (id) DO UPDATE SET \
               tenant_id = EXCLUDED.tenant_id, name = EXCLUDED.name, db_type = EXCLUDED.db_type, \
               host = EXCLUDED.host, port = EXCLUDED.port, database = EXCLUDED.database, \
@@ -173,7 +189,7 @@ impl DataSourceRepo {
               pool_config = EXCLUDED.pool_config, readonly = EXCLUDED.readonly, \
               write_enabled = EXCLUDED.write_enabled, \
               allowed_schemas = EXCLUDED.allowed_schemas, status = EXCLUDED.status, \
-              updated_at = NOW()",
+              tags = EXCLUDED.tags, updated_at = NOW()",
         )
         .bind(&ds.id)
         .bind(&ds.tenant_id)
@@ -191,8 +207,11 @@ impl DataSourceRepo {
         .bind(ds.write_enabled)
         .bind(Json(&ds.allowed_schemas))
         .bind(ds.status.as_str())
-        .execute(&self.pool)
+        .bind(&ds.tags)
+        .execute(&mut *tx)
         .await?;
+        register_tenant_tags(&mut tx, &ds.tenant_id, &ds.tags).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -231,6 +250,9 @@ impl DataSourceRepo {
                 .push_bind(like)
                 .push(")");
         }
+        if !filter.tags.is_empty() {
+            qb.push(" AND tags @> ").push_bind(filter.tags.clone());
+        }
         let order = match filter.sort {
             Some(spec) => order_clause(spec.field.column(), spec.direction),
             None => order_clause("created_at", SortDirection::Desc),
@@ -266,11 +288,12 @@ impl DataSourceRepo {
 
     /// Full update by `id`. Returns `false` when no row matched.
     pub async fn update(&self, ds: &DataSourceRecord) -> Result<bool, PlatformError> {
+        let mut tx = self.pool.begin().await?;
         let res = sqlx::query(
             "UPDATE datasources SET name = $2, db_type = $3, host = $4, port = $5, \
              database = $6, username = $7, credential_ref = $8, credential_enc = $9, \
              key_version = $10, pool_config = $11, readonly = $12, write_enabled = $13, \
-             allowed_schemas = $14, status = $15, updated_at = NOW() \
+             allowed_schemas = $14, status = $15, tags = $16, updated_at = NOW() \
              WHERE id = $1",
         )
         .bind(&ds.id)
@@ -288,8 +311,13 @@ impl DataSourceRepo {
         .bind(ds.write_enabled)
         .bind(Json(&ds.allowed_schemas))
         .bind(ds.status.as_str())
-        .execute(&self.pool)
+        .bind(&ds.tags)
+        .execute(&mut *tx)
         .await?;
+        if res.rows_affected() > 0 {
+            register_tenant_tags(&mut tx, &ds.tenant_id, &ds.tags).await?;
+        }
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -358,4 +386,25 @@ impl DataSourceRepo {
         tx.commit().await?;
         Ok(true)
     }
+}
+
+/// Record every tag of `tags` in the tenant registry (§36.1). Unknown names
+/// are added; existing rows are left untouched.
+pub async fn register_tenant_tags(
+    tx: &mut sqlx::Transaction<'_, Postgres>,
+    tenant_id: &str,
+    tags: &[String],
+) -> Result<(), PlatformError> {
+    if tags.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO tenant_tags (tenant_id, name) \
+         SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING",
+    )
+    .bind(tenant_id)
+    .bind(tags)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }

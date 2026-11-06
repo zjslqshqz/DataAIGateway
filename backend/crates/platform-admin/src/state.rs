@@ -84,6 +84,10 @@ pub struct AdminState {
 }
 
 impl AdminState {
+    /// Tag registry over the same pool as the data-source repo (§36).
+    pub fn tags(&self) -> platform_storage::TagRepo {
+        platform_storage::TagRepo::new(self.datasources.pool().clone())
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         datasources: DataSourceRepo,

@@ -226,6 +226,7 @@ mod tests {
             status: DataSourceStatus::Enabled,
             created_at: now,
             updated_at: now,
+            tags: Vec::new(),
         }
     }
 

@@ -85,6 +85,16 @@ impl ApiError {
             ..Self::default()
         }
     }
+
+    /// A missing resource that should be reported as `404` (§36.2 tags).
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: 404,
+            code: 404,
+            message: message.into(),
+            ..Self::default()
+        }
+    }
 }
 
 impl From<PlatformError> for ApiError {

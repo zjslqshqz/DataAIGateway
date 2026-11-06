@@ -50,6 +50,17 @@
           </a-select>
         </a-form-item>
         <a-form-item>
+          <a-select
+            v-model:value="tagFilter"
+            mode="multiple"
+            style="min-width: 180px; max-width: 260px"
+            data-testid="ds-tag-filter"
+            :placeholder="$t('datasource.tagsFilter')"
+            :options="tagOptions"
+            allow-clear
+          />
+        </a-form-item>
+        <a-form-item>
           <a-input
             v-model:value="query.keyword"
             :placeholder="$t('datasource.keywordPlaceholder')"
@@ -99,6 +110,12 @@
       <template #default="{ record }"
         ><a-tag color="blue">{{ record.db_type }}</a-tag></template
       >
+    </a-table-column>
+    <a-table-column key="tags" :title="$t('datasource.tags')" :width="200">
+      <template #default="{ record }">
+        <a-tag v-for="tag in record.tags ?? []" :key="tag">{{ tag }}</a-tag>
+        <span v-if="!(record.tags ?? []).length">-</span>
+      </template>
     </a-table-column>
     <a-table-column key="host" :title="$t('datasource.host')" data-index="host" />
     <a-table-column key="database" :title="$t('datasource.database')" data-index="database" />
@@ -167,6 +184,7 @@ import DataSourceForm from './components/DataSourceForm/index.vue'
 import ColumnMaskDrawer from './components/ColumnMaskDrawer.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
+import { listTags } from '@/api/tags'
 import type { DataSource, DataSourceHealth, DataSourceStatus, DataSourceType } from '@/types/datasource'
 
 const TYPES: DataSourceType[] = ['postgres', 'mysql', 'sqlite']
@@ -185,6 +203,8 @@ const pageSize = ref(20)
 /** 服务端排序（§2.1）：只有白名单列加了 sorter: true。 */
 const { sort: sortState, applySorter } = useServerSort()
 const query = reactive<dsApi.DataSourceQuery>({ type: undefined, status: undefined, keyword: '' })
+const tagFilter = ref<string[]>([])
+const tagOptions = ref<{ label: string; value: string }[]>([])
 /** 批量操作勾选的行 id。 */
 const selectedKeys = ref<string[]>([])
 const bulkBusy = ref(false)
@@ -212,6 +232,7 @@ function load() {
     .catch(() => undefined)
 }
 function onSearch() {
+  query.tags = tagFilter.value.length ? tagFilter.value.join(',') : undefined
   page.value = 1
   load()
 }
@@ -219,6 +240,8 @@ function onReset() {
   query.type = undefined
   query.status = undefined
   query.keyword = ''
+  tagFilter.value = []
+  query.tags = undefined
   page.value = 1
   load()
 }
@@ -327,7 +350,19 @@ function openMasks(record: DataSource) {
   maskOpen.value = true
 }
 
-onMounted(load)
+async function loadTagOptions() {
+  try {
+    const res = await listTags()
+    tagOptions.value = res.items.map((tag) => ({ label: tag.name, value: tag.name }))
+  } catch {
+    // 筛选建议失败不影响列表
+  }
+}
+
+onMounted(() => {
+  void loadTagOptions()
+  void load()
+})
 </script>
 
 <style scoped>

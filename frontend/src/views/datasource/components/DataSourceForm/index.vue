@@ -27,6 +27,16 @@
           <a-select-option v-for="tp in TYPES" :key="tp" :value="tp">{{ tp }}</a-select-option>
         </a-select>
       </a-form-item>
+      <a-form-item :label="$t('datasource.tags')" :extra="$t('datasource.tagsHint')">
+        <a-select
+          v-model:value="form.tags"
+          mode="tags"
+          data-testid="ds-tags"
+          :placeholder="$t('datasource.tagsPlaceholder')"
+          :options="tagOptions"
+          :token-separators="[',']"
+        />
+      </a-form-item>
 
       <a-divider orientation="left">{{ $t('datasource.sectionConnection') }}</a-divider>
       <template v-if="form.db_type !== 'sqlite'">
@@ -180,6 +190,7 @@ import { useI18n } from 'vue-i18n'
 import type { FormInstance } from 'ant-design-vue'
 import FormDrawer from '@/components/FormDrawer.vue'
 import * as dsApi from '@/api/datasource'
+import { listTags } from '@/api/tags'
 import { useDataSourceStore } from '@/stores/datasource'
 import type {
   CredentialMode,
@@ -200,6 +211,7 @@ const store = useDataSourceStore()
 const formRef = ref<FormInstance>()
 const saving = ref(false)
 const testing = ref(false)
+const tagOptions = ref<{ label: string; value: string }[]>([])
 
 const mode = ref<CredentialMode>('password')
 const password = ref('')
@@ -232,6 +244,7 @@ function emptyForm(): DataSource {
     readonly: true,
     write_enabled: false,
     allowed_schemas: [],
+    tags: [],
     status: 'enabled',
   }
 }
@@ -245,7 +258,9 @@ watch(
     Object.assign(form, emptyForm(), props.editing ?? {})
     form.pool_config = { ...(props.editing?.pool_config ?? { max_connections: 10, acquire_timeout_secs: 5 }) }
     form.allowed_schemas = [...(props.editing?.allowed_schemas ?? [])]
+    form.tags = [...(props.editing?.tags ?? [])]
     password.value = ''
+    void loadTagOptions()
 
     // 编辑存量 env/vault/k8s 数据源时回显对应方式；其余默认「账号密码」（D2）
     const refType = props.editing?.credential_ref?.type
@@ -300,6 +315,15 @@ function onWriteEnabledChange(checked: boolean | string | number) {
   })
 }
 
+async function loadTagOptions() {
+  try {
+    const res = await listTags()
+    tagOptions.value = res.items.map((tag) => ({ label: tag.name, value: tag.name }))
+  } catch {
+    // 标签建议失败不阻断表单，仍可手输
+  }
+}
+
 function buildCredentialRef(): CredentialRef {
   switch (mode.value) {
     case 'env':
@@ -326,6 +350,7 @@ function buildPayload(): DataSourcePayload {
     readonly: form.readonly,
     write_enabled: Boolean(form.write_enabled),
     allowed_schemas: [...form.allowed_schemas],
+    tags: [...(form.tags ?? [])],
     status: form.status,
   }
   if (mode.value === 'password') {

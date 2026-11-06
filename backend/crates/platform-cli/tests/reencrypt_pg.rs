@@ -68,6 +68,7 @@ fn v1_record(id: &str, tenant: &str, cipher: &CredentialCipher) -> DataSourceRec
         status: DataSourceStatus::Enabled,
         created_at: now,
         updated_at: now,
+        tags: Vec::new(),
     }
 }
 

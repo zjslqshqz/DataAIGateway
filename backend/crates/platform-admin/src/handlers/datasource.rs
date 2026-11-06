@@ -19,8 +19,8 @@ use tracing::warn;
 use uuid::Uuid;
 
 use crate::dto::{
-    normalize_paging, parse_sort, DataSourceDto, DataSourceListQuery, DataSourceTestRequest,
-    DataSourceUpsertRequest, StatusPatchRequest,
+    normalize_paging, normalize_tags, parse_sort, parse_tag_filter, DataSourceDto,
+    DataSourceListQuery, DataSourceTestRequest, DataSourceUpsertRequest, StatusPatchRequest,
 };
 use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
@@ -45,6 +45,7 @@ pub async fn list(
         db_type: q.db_type,
         status: q.status,
         keyword: q.keyword,
+        tags: parse_tag_filter(q.tags.as_deref())?,
         sort,
         limit: None,
         offset: None,
@@ -80,6 +81,7 @@ pub async fn create(
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref(state.allow_inline_credentials)?;
     req.validate_write_enabled()?;
+    let tags = normalize_tags(&req.tags)?;
 
     // `save` is an upsert keyed on `id`: refuse to clobber a row owned by another
     // tenant (which would also silently move it between tenants). The previous
@@ -92,7 +94,13 @@ pub async fn create(
     }
 
     let credential = resolve_credential(&req, None, state.cipher.as_ref())?;
-    let record = build_record(&ctx.tenant_id, req, credential, DataSourceStatus::Enabled);
+    let record = build_record(
+        &ctx.tenant_id,
+        req,
+        credential,
+        DataSourceStatus::Enabled,
+        tags,
+    );
     state.datasources.save(&record).await?;
     register_record(&state, &record).await;
     record_upsert(&state, &ctx, existing.as_ref(), &record).await;
@@ -121,13 +129,14 @@ pub async fn update(
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref(state.allow_inline_credentials)?;
     req.validate_write_enabled()?;
+    let tags = normalize_tags(&req.tags)?;
     if req.id != id {
         return Err(ApiError::bad_request("path id does not match body id"));
     }
 
     let existing = tenant_record(&state, &ctx, &id).await?;
     let credential = resolve_credential(&req, Some(&existing), state.cipher.as_ref())?;
-    let record = build_record(&ctx.tenant_id, req, credential, existing.status);
+    let record = build_record(&ctx.tenant_id, req, credential, existing.status, tags);
     if !state.datasources.update(&record).await? {
         return Err(PlatformError::DataSourceNotFound(id).into());
     }
@@ -367,6 +376,7 @@ fn build_record(
     req: DataSourceUpsertRequest,
     credential: CredentialColumns,
     status: DataSourceStatus,
+    tags: Vec<String>,
 ) -> DataSourceRecord {
     let (credential_ref, credential_enc, key_version) = credential;
     let now = Utc::now();
@@ -389,6 +399,7 @@ fn build_record(
         status,
         created_at: now,
         updated_at: now,
+        tags,
     }
 }
 
@@ -414,6 +425,7 @@ fn change_snapshot(record: &DataSourceRecord) -> serde_json::Value {
         "readonly": record.readonly,
         "write_enabled": record.write_enabled,
         "allowed_schemas": record.allowed_schemas,
+        "tags": record.tags,
         "status": record.status,
         "credential_kind": credential_kind,
     })
@@ -524,6 +536,7 @@ mod tests {
             readonly: true,
             write_enabled: false,
             allowed_schemas: vec![],
+            tags: Vec::new(),
         }
     }
 
@@ -547,6 +560,7 @@ mod tests {
             status: DataSourceStatus::Enabled,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            tags: Vec::new(),
         }
     }
 
