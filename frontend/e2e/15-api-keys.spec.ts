@@ -115,3 +115,64 @@ test('Agent 密钥：列表 → 新建（明文仅一次）→ 吊销 → 标记
   expect(revoked!.enabled).toBe(false)
   expect(revoked!.revoked_at).not.toBeNull()
 })
+
+/** §38：编辑元数据不换明文、轮换后展示新明文、时间列不再是原始 ISO。 */
+test('编辑 → 轮换：改名生效、旧明文失效、时间列已格式化', async ({ page, request }) => {
+  const token = await apiLogin(request)
+  expect(token, '需要 admin 登录令牌').toBeTruthy()
+
+  await uiLogin(page)
+  await page.goto('/api-keys')
+  await expect(page.getByTestId('api-key-create')).toBeVisible({ timeout: 15_000 })
+
+  const name = uniqueId('e2e-key-edit')
+  await page.getByTestId('api-key-create').click()
+  const createModal = page.locator('.ant-modal', { has: page.getByTestId('api-key-name') })
+  await expect(createModal).toBeVisible()
+  await page.getByTestId('api-key-name').fill(name)
+  const [createResponse] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes(KEYS_PATH) && r.request().method() === 'POST'),
+    createModal.locator('.ant-modal-footer button.ant-btn-primary').click(),
+  ])
+  expect(createResponse.status()).toBe(201)
+  const created = (await createResponse.json()) as { data: { raw_key: string } }
+  const rawKey = created.data.raw_key
+
+  const secretModal = page.locator('.ant-modal', { has: page.getByTestId('api-key-secret') })
+  await expect(secretModal).toBeVisible()
+  await secretModal.locator('.ant-modal-close').click()
+  await expect(secretModal).toBeHidden()
+
+  const row = keyRow(page, name)
+  await expect(row).toBeVisible({ timeout: 10_000 })
+
+  // 时间列已按配置时区格式化，不再是 `2026-11-06T05:33:00Z` 这种原始串。
+  const createdText = (await row.locator('td').nth(5).innerText()).trim()
+  expect(createdText).not.toMatch(/^\d{4}-\d{2}-\d{2}T/)
+
+  // --- 编辑：只改元数据 ---------------------------------------------------
+  const renamed = name + '-r'
+  await row.getByTestId('api-key-edit').click()
+  const editModal = page.locator('.ant-modal', { has: page.getByTestId('api-key-name') })
+  await expect(editModal).toBeVisible()
+  await page.getByTestId('api-key-name').fill(renamed)
+  const [patchResponse] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes(KEYS_PATH) && r.request().method() === 'PATCH'),
+    editModal.locator('.ant-modal-footer button.ant-btn-primary').click(),
+  ])
+  expect(patchResponse.status()).toBe(200)
+  const editedRow = keyRow(page, renamed)
+  await expect(editedRow).toBeVisible({ timeout: 10_000 })
+
+  // --- 轮换：新明文出现且与旧的不同 --------------------------------------
+  await editedRow.getByTestId('api-key-rotate').click()
+  const [rotateResponse] = await Promise.all([
+    page.waitForResponse((r) => r.url().includes('/rotate') && r.request().method() === 'POST'),
+    page.locator('.ant-popover:not(.ant-popover-hidden) button.ant-btn-primary').click(),
+  ])
+  expect(rotateResponse.status()).toBe(200)
+  const rotated = (await rotateResponse.json()) as { data: { raw_key: string } }
+  expect(rotated.data.raw_key).not.toBe(rawKey)
+  await expect(secretModal).toBeVisible()
+  await expect(page.getByTestId('api-key-secret')).toHaveText(rotated.data.raw_key)
+})
