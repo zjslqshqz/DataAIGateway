@@ -836,6 +836,38 @@ main:
               - ./e2e-artifacts/*
             ttl: 30
 
+  # 发布按钮（.cnb/web_trigger.yml）：输入版本号 → 创建版本同步 PR。
+  web_trigger_release:
+    - name: release-prepare
+      docker:
+        image: cnbcool/default-dev-env
+      timeout: 10m
+      stages:
+        - name: bump versions and push release branch
+          script: |
+            set -eu
+            sh deploy/ci/release-prepare.sh "$version"
+        - name: open release PR
+          image: cnbcool/cnb-cli
+          timeout: 5m
+          script: |
+            set -eu
+            VERSION=$(cat release-version.txt)
+            cnb pulls post-pull --repo "$CNB_REPO_SLUG" \
+              --title "chore(release): v$VERSION" \
+              --head "release/v$VERSION" --base main \
+              --body-file release-pr.md
+  # 版本同步 PR 合并后自动打 tag；tag_push 触发发布。
+  pull_request.merged:
+    - name: release-tag
+      docker:
+        image: cnbcool/default-dev-env
+      timeout: 5m
+      stages:
+        - name: tag merged release commit
+          script: |
+            set -eu
+            sh deploy/ci/release-tag.sh
 $:
   vscode:
     clouddev:
@@ -898,6 +930,7 @@ $:
                  --provenance=false --sbom=false \
                  --cache-from "type=registry,ref=$CACHE" \
                  --cache-to "type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
+                 --build-arg PLATFORM_BUILD_VERSION="$(printf '%s' "$CNB_BRANCH" | sed 's/^v//')" \
                  -f deploy/Dockerfile.allinone -t "$TARGET" --push . ; then
               echo "cache export: mode=max 成功（PR 侧可复用到依赖层）"
             else
@@ -906,6 +939,7 @@ $:
                 --provenance=false --sbom=false \
                 --cache-from "type=registry,ref=$CACHE" \
                 --cache-to "type=registry,ref=$CACHE,mode=min,image-manifest=true,oci-mediatypes=true" \
+                --build-arg PLATFORM_BUILD_VERSION="$(printf '%s' "$CNB_BRANCH" | sed 's/^v//')" \
                 -f deploy/Dockerfile.allinone -t "$TARGET" --push .
             fi
         # CI3：对**刚推送**的镜像跑 trivy（2026-10-27 起**阻断发布**）。
@@ -992,6 +1026,7 @@ $:
                  --provenance=false --sbom=false \
                  --cache-from "type=registry,ref=$CACHE" \
                  --cache-to "type=registry,ref=$CACHE,mode=max,image-manifest=true,oci-mediatypes=true" \
+                 --build-arg PLATFORM_BUILD_VERSION="$(printf '%s' "$CNB_BRANCH" | sed 's/^v//')" \
                  -f deploy/Dockerfile.allinone -t "$TARGET" --push . ; then
               echo "cache export: mode=max 成功"
             else
@@ -1000,6 +1035,7 @@ $:
                 --provenance=false --sbom=false \
                 --cache-from "type=registry,ref=$CACHE" \
                 --cache-to "type=registry,ref=$CACHE,mode=min,image-manifest=true,oci-mediatypes=true" \
+                --build-arg PLATFORM_BUILD_VERSION="$(printf '%s' "$CNB_BRANCH" | sed 's/^v//')" \
                 -f deploy/Dockerfile.allinone -t "$TARGET" --push .
             fi
         - name: resolve arm64

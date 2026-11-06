@@ -18,7 +18,7 @@
 
 镜像地址：`${CNB_DOCKER_REGISTRY}/${CNB_REPO_SLUG_LOWERCASE}/app`。
 
-## 2. 推 tag 之前
+## 2. 发布前
 
 1. `main` 的 PR 全绿（本仓禁止直推 main，tag 必须指向已合并提交）。
 2. 记录**当前** `latest` 的 digest（回滚要用）：
@@ -26,48 +26,51 @@
    docker buildx imagetools inspect <image>:latest --format '{{.Manifest.Digest}}'
    ```
    没有 `latest`（首次发布）时记「无」。
-3. 确认 tag 未被占用：`git ls-remote --tags origin | grep <tag>`。
-4. **镜像 tag 就是 git tag**，与仓库里的版本号无关；仓库版本号在发版后按第 4 节手工对齐。
 
-## 3. 推 tag 并观察
+## 3. 页面按钮发布（推荐）
 
-```bash
-git tag -a v0.1.1 -m "release v0.1.1"
-git push origin v0.1.1
-```
+在仓库「代码 → main 分支详情页」点 **发布新版本**（`.cnb/web_trigger.yml`，仅 master 角色可见），输入版本号（不带 `v`，如 `0.0.9`）：
+
+1. `web_trigger_release` 流水线校验 semver / tag 不存在 / 当前在 main；
+2. 自动对齐 9 个 `Cargo.toml`、`Cargo.lock`、`frontend/package.json`、Helm `appVersion`，推分支 `release/v0.0.9`；
+3. 自动开 PR，标题固定为 `chore(release): v0.0.9`；
+4. **评审并合并该 PR**；
+5. `pull_request.merged` 检测到 release 标题，读取 crate 版本并创建 / 推送 `v0.0.9`；
+6. `tag_push` 构建镜像时注入 `--build-arg PLATFORM_BUILD_VERSION=0.0.9`，运行时 `gateway_status.build_version` 与 tag 一致。
 
 判定点（按顺序，任一不满足即失败）：
 
-1. `release-amd64` 的 `trivy image (blocking)` 绿——这是 v0.1.0 的首个红点（凭据经 `DOCKER_CONFIG` 直写 auths）。
+1. `release-amd64` 的 `trivy image (blocking)` 绿。
 2. `release-arm64` 绿（原生 arm64 节点）。
 3. `release-manifest` 的 `await` 两个 key 都在 30m 内到齐。
-4. `imagetools create` 后，`<tag>` 与 `latest` 指向同一个 **manifest index**，且 index 里有两个平台：
-   ```bash
-   docker buildx imagetools inspect <image>:v0.1.1
-   docker buildx imagetools inspect <image>:latest
-   ```
-   期望：两者 digest 相同；`Platforms` 含 `linux/amd64`、`linux/arm64`。
-5. SBOM 两份非空、附件可见（`sbom-v0.1.1-amd64.cdx.json` / `-arm64`）。trivy 的 `--platform` 必须与目标架构一致（v0.0.2 的坑）。
-6. 版本对齐**不在流水线里**（`auto_tag` 已移除）：按第 4 节手工开 PR 对齐 9 个 crate / `Cargo.lock` / `frontend/package.json`。
+4. `<tag>` 与 `latest` 指向同一个 **manifest index**，且含 `linux/amd64` + `linux/arm64`。
+5. SBOM 两份非空、附件可见；trivy 的 `--platform` 必须与目标架构一致。
+6. `gateway_status.build_version` 与 tag 一致（命令见 §4）。
 
-## 4. 版本对齐（手动 tag 的唯一路径）
+> 按钮依赖 `cnbcool/default-dev-env`（git/sed/awk）与 `cnbcool/cnb-cli`（建 PR）；两者都是 CNB 官方镜像。
+
+## 4. 手工兜底（按钮不可用时）
 
 ```bash
 git checkout main && git pull
-# 需要修改的三处：
-#   backend/crates/*/Cargo.toml（9 处 [package].version）
-#   backend/Cargo.lock（仅 name = "platform-*" 紧跟的 version）
-#   frontend/package.json（第一次出现的 "version"）
-git switch -c chore/release-v0.1.1
-git commit -am "chore(release): 对齐版本号到 v0.1.1"
-# 走 PR（门禁会拦直推 main），CI 绿后合并
-
+# 9 个 crate 的 [package].version / Cargo.lock 的 platform-* / frontend/package.json / Helm appVersion
+git switch -c release/v0.0.9
+# 手工改完后提交
+git commit -am "chore(release): v0.0.9"
+git push -u origin release/v0.0.9
+# 开 PR（title 必须为 chore(release): v0.0.9），合并后由 pull_request.merged 自动打 tag
 ```
 
-**版本号不是装饰**：`gateway_status.build_version` 取 `platform_core::BUILD_VERSION`（优先 `PLATFORM_BUILD_VERSION` 环境变量，否则各 crate 的 `version`）。v0.0.7 漏做本步，线上报 `0.0.3`，客户按 Skill 的 `>=0.0.6` 门槛会误判为旧版。合并后必须核对：
+若自动 tag 也失败，可手工：
 
 ```bash
-# 期望输出与 tag 一致（如 0.0.8）
+git tag -a v0.0.9 -m "release v0.0.9"
+git push origin v0.0.9
+```
+
+**版本号口径**：`gateway_status.build_version` / 启动日志取 `platform_core::BUILD_VERSION`——优先构建期 `PLATFORM_BUILD_VERSION`（tag 构建自动注入），为空才回退 crate 版本。发布后核对：
+
+```bash
 curl -s -H "Authorization: Bearer $KEY" http://<host>:8080/mcp \
   -H 'content-type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gateway_status","arguments":{}}}' \
@@ -89,7 +92,7 @@ curl -s -H "Authorization: Bearer $KEY" http://<host>:8080/mcp \
 
 - 真集群拉取多架构镜像（本沙箱无集群）。
 - `latest` 的语义是「最近一次 tag 发布」，没有稳定性承诺；生产请固定 digest（`released-image.txt`）。
-- 版本对齐是**手工步骤**（`auto_tag` 已于 2026-11-01 移除）；「补跑已有 tag」也不会自动对齐。
+- 版本对齐由页面按钮 + `pull_request.merged` 自动完成（手工兜底见 §4）；`auto_tag` 已移除，「补跑已有 tag」不会触发对齐。
 
 ## 7. 已知失败模式（2026-11-04）
 

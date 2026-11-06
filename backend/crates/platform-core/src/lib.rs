@@ -23,8 +23,9 @@ pub use config::{
 /// the crate version (bumped in the release PR) is used, so the value cannot
 /// silently stay at an old number once the bump step runs.
 pub const BUILD_VERSION: &str = match option_env!("PLATFORM_BUILD_VERSION") {
+    // 空串（本地未注入 / Docker ARG 默认值）按未设置处理。
+    Some("") | None => env!("CARGO_PKG_VERSION"),
     Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
 };
 
 pub use error::PlatformError;
