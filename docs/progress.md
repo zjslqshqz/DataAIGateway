@@ -1039,6 +1039,10 @@ docker compose up -d          # 界面 http://<host>:8080
 97. **特权写 / 会话事务环境变量覆盖（2026-11-06，§7）**：新增 `PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED` 与 `PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED`；`1`/`true` 开、`0`/`false` 关（大小写不敏感），空值不改，**其他值启动失败**。缺省仍 `false`，§20 四道门其余条件不变。
     - **验证**：`cargo test -p platform-server --bins config::tests` 1 passed；clippy 全绿；`docker compose config` 实测两个变量经 `env_file` 注入。**反向**：删掉 `apply_bool` 调用 ⇒ 非法值用例 FAILED。
 
+98. **`gateway_status` 信息泄露修复（2026-11-06，安全）**：数据源级 Key 的 `datasource_total` / `tool_denied` 不再统计租户内不可见资源；新增 `scope`（`key` / `tenant`）；`scope=key` 且绑定 id 全部失效 → `datasource_not_found`。契约 §8.5 v2，Skill 1.1.2。
+    - **验证**：`cargo test --workspace --lib` **329 passed**；`status_counts_are_scoped_to_the_key` 覆盖 key 作用域 / tenant 作用域 / 失效绑定三场景。**反向**：把 `ids` 改回 `tenant_ids` ⇒ 该用例 FAILED。clippy、`pnpm verify`、CI e2e（2m34s）全绿。
+    - **未验证**：线上客户 Key 复测需等包含本修复的镜像（0.0.9）。
+
 ---
 
 ## 8. 配置与环境变量
