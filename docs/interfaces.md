@@ -392,6 +392,8 @@ impl DatabaseTools {
 
 六个 base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
 
+> **第 1 批增补（2026-11-06 冻结）**：新增第 7 个 per-data-source 工具 `<ds>_search_schema_page`（§8.4），以及**全局工具** `gateway_status`（无 `<ds>_` 前缀，§8.5）。原 6 个工具的名称、入参、返回形状不变。
+
 ### 8.3 `allowed_schemas` 生效语义（M11 B1，2026-10-28 冻结）
 
 > 本节**修订** §8.2 的 `guard_sql` 签名（新增 `allowed_schemas` 入参），并补齐 §15.1 预检的一致性；其余条款不变。
@@ -423,12 +425,59 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 6. **预检一致**：`POST /api/v1/mcp/sql/precheck`（§15.1）用同一份 `guard_sql` 与该数据源的
    `allowed_schemas`，预检放行的语句不会在 `execute_query` 因 schema 被拒。
 7. 错误码不变，仍为 `SqlRejected`，新增 reason 文本 `schema \`<name>\` is not allowed`。
+8. **默认 schema 不存在（2026-11-06 增补）**：`list_tables` / `describe_table` / `sample_data` 在省略 `schema`、且解析出的默认 schema 不存在时，返回 `BadRequest`，消息以 `missing_schema` 开头；schema 存在但为空 → 正常返回空结果。判定必须查 catalog（PG `pg_namespace`、MySQL `information_schema.schemata`、SQLite `PRAGMA database_list`），不得用「表数为 0」代替。
+9. **`search_schema` 去重（缺陷修复，2026-11-06）**：表名命中时每个 `(schema, table)` 仅返回一条 `match_type = "table"`；列名命中时每个 `(schema, table, column)` 返回一条 `match_type = "column"`；同一表可同时出现一条 table 与多条 column。返回仍为数组，字段不变，**条数会减少**。
 
 **兼容性**：未配置 `allowed_schemas`（默认空）的存量数据源，唯一可见变化是 `execute_query` 不能再直接读系统 schema；
 确有需要时把该 schema 加入白名单即可。SQLite 数据源若配置了 `allowed_schemas`，其可取值是 `main` / `temp` 等附库名，
 填 `public` 会被拒（此前被静默忽略）。
 
 **本期不覆盖（记入 `progress.md` §7）**：MySQL `SHOW … FROM <schema>` 的 scope 名在 AST 里不是 relation，本批不检查。
+
+### 8.4 `search_schema_page`（第 1 批，2026-11-06 冻结，additive）
+
+- 工具名：`<ds>_search_schema_page`（第 7 个 per-data-source 工具）。
+- 入参：`{ keyword: string, cursor?: string|null, limit?: integer }`；`limit` 缺省 **200**，clamp 到 `[1, 1000]` 与策略上限的较小值。
+- 出参：`{ matches: SearchResult[], truncated: boolean, next_cursor: string|null }`；`matches` 的字段与 `search_schema` 完全一致，去重规则同 §8.3 #9。
+- 游标语义同 §19.1.1：TTL 600s、`OFFSET` 重放、best-effort、非快照一致；数据变化可能重复 / 漏行。
+- 旧 `search_schema` 保持数组形状，不新增字段；新工具是它的分页版本。
+- 分页排序固定为 `schema, table, column, match_type`；`column` 为 `null` 的 table 命中排在列命中之前（按列名字典序）。
+
+### 8.5 `gateway_status`（全局工具，第 1 批，2026-11-06 冻结）
+
+`gateway_status` 是 `§8.2` 工具命名约定的**显式例外**：不带 `<ds>_` 前缀，不依赖任何数据源。
+
+**可见性**
+
+- 必须在**零数据源**时出现在 `tools/list`；这是它存在的核心场景。
+- 不受按数据源策略禁用（否则「所有工具被禁用」时连诊断入口都没有）。
+- `tools/call` 必须在按 `<ds>_` 前缀路由**之前**识别它，不能走 `split_tool_name`。
+- 权限：租户内 `tool:call`；作用域是调用者本租户，返回体中不出现其它租户的数据源 id / 名称。
+- `GET /api/v1/mcp/tools` 镜像同样返回它；`POST /api/v1/mcp/tools/gateway_status/call` 走同一实现。
+
+**入参**：无（可忽略 `confirm`）。
+
+**出参**
+
+```json
+{
+  "tenant_id": "default",
+  "build_version": "0.0.x",
+  "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
+  "datasource_total": 0,
+  "datasource_visible": 0,
+  "tool_total": 0,
+  "tool_disabled": 0,
+  "tool_denied": 0,
+  "reason": "no_datasource"
+}
+```
+
+- `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
+- `tool_total` **不含 `gateway_status` 自身**。
+- `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；优先级按此顺序。
+- `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户。
+- `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。
 
 ---
 
@@ -565,6 +614,13 @@ CREATE TABLE tool_usage_daily (
 - `GET /api/v1/mcp/tools/{name}/policy` 的合成策略新增 `daily_quota: number|null`（未配置为 `null`）。
 - `PUT` 请求体新增可选 `daily_quota`；`0` → 400；省略 → `null`。
 - **归属（串行，单 owner）**：`platform-core`（`ToolPolicy.daily_quota: Option<u64>` + 判定纯函数）→ `platform-storage`（迁移 + 原子自增仓储）→ `platform-gateway`（`ToolGovernor` 接入）；`platform-admin` 仅加 DTO 字段与 400 校验。
+
+### 10.3 429 两面语义（2026-11-06 冻结）
+
+- **REST 镜像**（`POST /api/v1/mcp/tools/{name}/call`）：HTTP **429** + `Retry-After: <seconds>`；envelope 的 `data` 带 `retry_after_secs` / `quota_remaining` / `reset_at`（不适用时为 `null`）。
+- **MCP 端口**：JSON-RPC error 的 `data` 带同样三个字段；不依赖 HTTP 头（客户端可能不向模型暴露）。
+- 同一次拒绝在两面的三个数值必须一致；`RateLimited` 与 `QuotaExceeded` 的 429 语义不变，仅补字段与响应头。
+- 无配额的工具有 `quota_remaining = null`；`reset_at` 为 UTC RFC 3339 时间或 `null`。
 
 ## 11. 权限矩阵（P1）
 
@@ -1009,7 +1065,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 | 面 | 无租户归属时的表现 |
 |---|---|
-| `tools/list` | 该数据源的工具**不出现**（不报错） |
+| `tools/list` | 该数据源的工具**不出现**（不报错）；全局 `gateway_status` 是例外，零数据源时仍出现（§8.5） |
 | `tools/call` | `DataSourceNotFound`（**404**，不用 `Forbidden`，避免成为 id 存在性探针） |
 | `resources/list` / `templates/list` | 不出现 |
 | `resources/read` | NotFound |
@@ -1213,22 +1269,30 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 **兼容性**：对调用方表现为「同样的 `truncated` 语义、更早停读」，无 HTTP/DTO 变化，`QueryResult` 无新增必填字段。策略里 `max_rows = 0` 的旧数据按默认值处理（§10.1 已规定 PUT 拒绝 0）。
 
-#### 19.1.1 截断续取游标（2026-11-06 增补，additive）
+#### 19.1.1 截断续取、预算与截断元数据（2026-11-06 增补，additive）
 
-1. `execute_query` 入参新增**可选** `cursor`（string）；不传即首次调用。其它工具不接受 `cursor`。
-2. 出参在既有字段上新增**可选** `next_cursor`（string）：仅当 `truncated = true`、语句是顶层 `SELECT`（含 CTE）且本次至少返回 1 行时出现；`SHOW` / `EXPLAIN` / 非 Query 语句不产生游标（`next_cursor` 缺席）。
-3. 续取必须回传**原始 `sql`** 与 `cursor`；`limit` / 策略上限仍按**本次**调用生效（页大小可变）。服务端以
+1. `execute_query` 入参新增**可选** `cursor`（string）与 `max_bytes`（integer）；不传即首次调用、使用当前策略上限。其它工具不接受 `cursor`。
+2. 出参在既有 `{columns, rows, row_count, truncated, duration_ms}` 上新增：
+   - `next_cursor`（string|null）：`truncated = true` 时**总是出现**（无游标为 `null`）；
+   - `truncation_reason`（`row_limit` / `byte_budget`）：`truncated = true` 时出现，按**先触发的上限**取值；
+   - `no_cursor_reason`（string|null）：`truncated = true && next_cursor = null` 时给出，取值 `statement_not_paginable` / `byte_budget_zero_rows` / `cursor_disabled`；
+   - `largest_row_bytes`（integer|null）：`truncation_reason = byte_budget` 时尽量给出本次尝试的最大单行序列化字节数，无法计算为 `null`；
+   - `response_bytes`（integer）：本次结果 JSON 的序列化字节数，**不含 `response_bytes` 字段自身**；
+   - `effective_max_bytes`（integer）：本次实际生效的字节上限（请求值或策略上限）。
+3. **`max_bytes` 语义**：请求值必须在 `[1024, 策略上限]` 内；`>` 策略上限 → `BadRequest`，消息以 `max_bytes_exceeds_limit` 开头且带 `requested` / `limit` / `effective_max_bytes`；`<` 1024 → `BadRequest`；不传 → 策略上限。**不静默 clamp**。
+4. 续取必须回传**原始 `sql`** 与 `cursor`；`limit` / `max_bytes` 仍按**本次**调用生效（页大小可变）。服务端以
    `SELECT * FROM (<原始 sql>) AS _cursor_page` 重新执行，并按方言补分页后缀：
    PG `OFFSET n`、MySQL `LIMIT 18446744073709551615 OFFSET n`、SQLite `LIMIT -1 OFFSET n`。
-4. 游标是不透明字符串（hex(JSON)），只含 `(version, datasource_id, sha256(sql), offset, expires_at)`；有效期 **600s**。
+5. 游标是不透明字符串（hex(JSON)），只含 `(version, datasource_id, sha256(sql), offset, expires_at)`；有效期 **600s**，从签发时刻绝对过期，不滑动、不续期。
    **无服务端状态、无新表 / 迁移**：多副本与数据面主备切换后仍可用；续取仍走 §18.1 的数据源归属校验。
    **游标不是鉴权凭证**：篡改只影响分页位置，不能绕过租户 / 数据源 / 工具授权。
-5. 失败语义（沿用 `BadRequest`，HTTP 400，**不新增错误码**）：非法格式 `invalid cursor`；过期 `cursor expired; rerun the query`；
+6. 失败语义（沿用 `BadRequest`，HTTP 400，**不新增错误码**）：非法格式 `invalid cursor`；过期 `cursor expired; rerun the query`；
    SQL 不一致 `cursor does not match the sql; resend the original statement`；数据源不一致 `cursor does not belong to this datasource`；
-   语句不可分页 `cursor cannot be applied to this statement`。
-6. **结果稳定性**：续取依赖原 SQL 的确定性排序。无 `ORDER BY`、或两次调用之间数据变化时，可能重复 / 漏行；平台**不做结果快照**。
-   `OFFSET` 越深代价越高，本能力面向人工排障，**不面向大批量导出**。
-7. **兼容性**：不传 `cursor` 时，除可续取场景新增可选 `next_cursor` 外，其余字段与行为不变；`next_cursor` 仅在可续取时出现，旧客户端忽略即可。无 DTO 必填字段、无迁移。
+   语句不可分页 `cursor cannot be applied to this statement`；预算越界 `max_bytes_exceeds_limit`。
+7. **结果稳定性**：续取依赖原 SQL 的确定性排序。无 `ORDER BY`、或两次调用之间数据变化时，可能重复 / 漏行；平台**不做结果快照**。
+   同一 `cursor` + 同一 `sql` 可以重试，但每次重新执行查询、消耗数据库资源；数据变化时结果不保证幂等。
+   `OFFSET` 越深代价越高，本能力面向人工排障，**不面向一致性报告或大批量导出**。
+8. **兼容性**：不传 `cursor` 时，除上述新增字段外，其余字段与行为不变；`next_cursor` / `truncation_reason` 仅在截断时出现，旧客户端忽略即可。无 DTO 必填字段、无迁移。
 
 ### 19.2 C2 迁移回滚守卫 + `db status`
 
