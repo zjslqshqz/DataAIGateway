@@ -57,6 +57,8 @@ docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL
 
 > **自定义域名访问 MCP**：rmcp 有 DNS-rebinding 防护，默认只接受 loopback `Host`。用 `ai.scduan.com` 这类域名经反代访问时，须在 `.env` 设 `PLATFORM_MCP_ALLOWED_HOSTS=ai.scduan.com`（逗号分隔可多个），否则 MCP 返回 403（与令牌无关）。
 >
+> **时区**：在 `.env` 设 `PLATFORM_TIMEZONE=Asia/Shanghai`（IANA 名称，缺省 `UTC`），重启容器生效。它只决定「自然日边界」与展示（配额/用量日桶、保留 cutoff、归档/备份文件名、前端时间列），不改已存的时间点；非 UTC 切换当天的日桶会有一次边界变化。
+>
 > **数据库密码**：默认用内置 `db`（`postgres/postgres`）。要换密码，在 `.env` 设 `POSTGRES_PASSWORD`，应用的 `DATABASE_URL` 会自动跟随；**已有数据卷不会因改环境变量而改角色密码**（需 `docker compose exec db psql -U postgres -c "ALTER USER postgres PASSWORD '<新密码>';"`，或删卷重建）。用外部 PostgreSQL 时在 `.env` 设 `DATABASE_URL` 覆盖。详见 `.env.example`。
 
 镜像启动时**自动执行数据库迁移**并创建默认租户。升级只需换镜像：
