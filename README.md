@@ -6,6 +6,7 @@
 - 跨模块接口约定：[`docs/interfaces.md`](docs/interfaces.md)
 - 本地开发运行手册（从零跑起前后端）：[`docs/local-dev.md`](docs/local-dev.md)
 - 升级与数据迁移（已上线客户）：[`docs/upgrade-data-migration.md`](docs/upgrade-data-migration.md)
+- CI 调教手册（条件机制 / 发布链路 / 排查）：[`docs/ci-playbook.md`](docs/ci-playbook.md)
 
 ## 目录
 
