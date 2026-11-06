@@ -7,6 +7,8 @@ export const ROLES: Role[] = ['admin', 'operator', 'viewer']
 export interface UserInfo {
   username: string
   tenant_id: string
+  /** 全局时区（interfaces §39.3），用于统一格式化时间。 */
+  timezone?: string
   role: Role
   datasource_ids: string[]
 }

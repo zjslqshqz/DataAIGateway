@@ -57,6 +57,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import PageContainer from '@/layout/PageContainer.vue'
@@ -98,7 +99,7 @@ const groups = computed<Group[]>(() => {
 const selectedGroup = computed(() => (selected.value ? datasourceOf(selected.value.name) : undefined))
 
 function formatTime(at: number): string {
-  return new Date(at).toLocaleString()
+  return formatDateTime(new Date(at).toISOString())
 }
 
 function onCalled() {

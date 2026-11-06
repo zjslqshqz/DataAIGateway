@@ -39,7 +39,9 @@
       </template>
     </a-table-column>
     <a-table-column key="name" :title="$t('platform.name')" data-index="name" />
-    <a-table-column key="created_at" :title="$t('platform.createdAt')" data-index="created_at" />
+    <a-table-column key="created_at" :title="$t('platform.createdAt')">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="datasources" :title="$t('platform.datasources')" data-index="datasources" />
     <a-table-column key="users" :title="$t('platform.users')" data-index="users" />
     <a-table-column key="api_keys" :title="$t('platform.apiKeys')" data-index="api_keys" />
@@ -91,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'

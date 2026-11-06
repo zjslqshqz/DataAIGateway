@@ -36,7 +36,9 @@
         </a-select>
       </template>
     </a-table-column>
-    <a-table-column key="created_at" :title="$t('users.createdAt')" data-index="created_at" :sorter="true" />
+    <a-table-column key="created_at" :title="$t('users.createdAt')" :sorter="true">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="actions" :title="$t('common.actions')" :width="230">
       <template #default="{ record }">
         <a data-testid="user-permissions" @click="openPermissions(record)">
@@ -131,6 +133,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { onMounted, reactive, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'

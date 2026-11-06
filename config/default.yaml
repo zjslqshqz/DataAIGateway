@@ -47,6 +47,12 @@ logging:
   level: "info"
   format: "json"
 
+platform:
+  # 全局时区（interfaces §39）：IANA 名称，如 "Asia/Shanghai"。
+  # 唯一时区来源；日界、配额 reset_at、用量日桶、保留 cutoff、归档/备份文件名与
+  # 前端时间展示全部跟随它。非法值启动即失败。缺省 UTC = 与旧版一致。
+  timezone: "UTC"
+
 runtime:
   # 进程角色（interfaces §35.1）：all = 3000 + 3001 + 指标（缺省，单容器部署）；
   # control = 只跑管理 API；data = 只跑 MCP，3001 仅在持有数据面锁时监听。

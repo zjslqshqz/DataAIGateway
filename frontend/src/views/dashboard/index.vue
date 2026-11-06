@@ -88,7 +88,9 @@
             size="small"
             :locale="{ emptyText: $t('dashboard.noEvents') }"
           >
-            <a-table-column key="created_at" :title="$t('audit.time')" data-index="created_at" />
+            <a-table-column key="created_at" :title="$t('audit.time')">
+              <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+            </a-table-column>
             <a-table-column key="tool_name" :title="$t('audit.toolName')" data-index="tool_name" />
             <a-table-column key="duration_ms" :title="$t('audit.duration')">
               <template #default="{ record }">{{ record.duration_ms }} {{ $t('common.ms') }}</template>
@@ -109,6 +111,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime, todayInZone, zonedDayEndIso, zonedDayStartIso } from '@/utils/date'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -193,11 +196,11 @@ const chartOption = computed(() => ({
   ],
 }))
 
+/** 配置时区下 N 天前的 00:00（UTC ISO），供审计筛选。 */
 function isoDaysAgo(days: number): string {
-  const d = new Date()
-  d.setDate(d.getDate() - days)
-  d.setHours(0, 0, 0, 0)
-  return d.toISOString()
+  const [year, month, day] = todayInZone().split('-').map(Number)
+  const base = new Date(Date.UTC(year, month - 1, day - days))
+  return zonedDayStartIso(base.toISOString().slice(0, 10))
 }
 
 async function load() {
@@ -232,8 +235,8 @@ async function load() {
 /** 下钻：点趋势图某一天 → 审计页按当天过滤。 */
 function onChartClick(params: { name?: string }) {
   if (!params?.name) return
-  const from = new Date(`${params.name}T00:00:00`).toISOString()
-  const to = new Date(`${params.name}T23:59:59.999`).toISOString()
+  const from = zonedDayStartIso(params.name)
+  const to = zonedDayEndIso(params.name)
   router.push({ path: '/audit', query: { from, to } })
 }
 

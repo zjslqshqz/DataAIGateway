@@ -356,6 +356,19 @@ pub struct ReencryptArgs {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // §39: CLI-side day boundaries / file names follow the same single zone as
+    // the server. No config file is read here, so the env var is the source.
+    let tz_name = std::env::var("PLATFORM_TIMEZONE").unwrap_or_else(|_| "UTC".to_string());
+    match platform_core::time::parse_timezone(&tz_name) {
+        Ok(tz) => {
+            let _ = platform_core::time::set_timezone(tz);
+        }
+        Err(err) => {
+            eprintln!("PLATFORM_TIMEZONE: {err}");
+            return ExitCode::from(2);
+        }
+    }
+
     let cli = Cli::parse();
     match run(cli).await {
         Ok(code) => code,

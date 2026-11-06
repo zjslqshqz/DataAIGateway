@@ -38,10 +38,12 @@
     </a-table-column>
     <a-table-column key="expires_at" :title="$t('apiKeys.expiresAt')" :width="190">
       <template #default="{ record }">
-        {{ record.expires_at || $t('apiKeys.neverExpires') }}
+        {{ record.expires_at ? formatDateTime(record.expires_at) : $t('apiKeys.neverExpires') }}
       </template>
     </a-table-column>
-    <a-table-column key="created_at" :title="$t('apiKeys.createdAt')" data-index="created_at" :width="200" />
+    <a-table-column key="created_at" :title="$t('apiKeys.createdAt')" :width="200">
+      <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
+    </a-table-column>
     <a-table-column key="last_used_at" :title="$t('apiKeys.lastUsedAt')" :width="200">
       <template #default="{ record }">{{ record.last_used_at || $t('apiKeys.never') }}</template>
     </a-table-column>
@@ -121,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date'
 import { computed, onMounted, reactive, ref } from 'vue'
 import dayjs, { type Dayjs } from 'dayjs'
 import { message } from 'ant-design-vue'

@@ -1000,6 +1000,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **321 passed**；真 PG16 `repos` **29 passed**（新增 `api_key_expiry_rotation_and_metadata_patch`）。**反向**：去掉 `verify` 的过期条件 ⇒ 该用例 FAILED（`expired keys must not verify`），恢复后转绿；轮换不换 hash 的路径由「旧明文 verify 必须为 None」断言覆盖。`pnpm --dir frontend verify` 全绿。
     - **未验证**：HTTP 层 PATCH / rotate 未加独立用例（核心语义由存储层真 PG 用例覆盖）；真集群未跑。
 
+89. **全局时区（2026-11-06，§39）**：新增 `platform.timezone`（IANA，缺省 `UTC`）与 `PLATFORM_TIMEZONE`；启动时解析失败即失败，不回退。`platform-core::time` 成为唯一时区来源：配额日键与 `reset_at`、用量 / 仪表盘自然日、审计保留 cutoff、归档与备份文件名、前端 8 处时间列全部跟随。
+    - 无 schema 变更；`tool_usage_daily` 历史行不回溯，切换点按升级说明解释。
+    - 前端新增 `utils/date.ts`（`formatDateTime` / `todayInZone` / `zonedDayStartIso`），仪表盘下钻改用配置时区；`GET /api/v1/auth/userinfo` 增加 `timezone`。
+    - **验证**：`cargo fmt --all --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **324 passed**（新增 `time` 3 条）；真 PG16 `repos` **29 passed**；`pnpm --dir frontend verify` 全绿。**反向**：把 `start_of_day` 退回 UTC 零点 ⇒ `day_boundary_follows_the_configured_zone` FAILED，恢复后 3/3 通过。
+    - **未验证**：DST 的 23/25 小时日未用真实数据回归；切换时区当天的用量桶重叠未压测；审计 / 看板 e2e 未实跑。
+
 ---
 
 ## 8. 配置与环境变量

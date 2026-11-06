@@ -31,6 +31,24 @@ pub struct AppConfig {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub runtime: RuntimeConfig,
+    #[serde(default)]
+    pub platform: PlatformConfig,
+}
+
+/// Process-wide presentation settings (§39).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlatformConfig {
+    /// IANA timezone name; the only timezone source in the deployment.
+    pub timezone: String,
+}
+
+impl Default for PlatformConfig {
+    fn default() -> Self {
+        Self {
+            timezone: "UTC".to_string(),
+        }
+    }
 }
 
 /// 运行时行为开关（dev-plan-v5 §4.2）。
@@ -322,6 +340,11 @@ impl AppConfig {
         parse_addr("server.addr", &self.server.addr)?;
         parse_addr("stats.addr", &self.stats.addr)?;
         parse_addr("mcp.http_addr", &self.mcp.http_addr)?;
+
+        // §39.1: fail fast on an unknown zone instead of silently falling back
+        // to UTC, which would move every day boundary without any signal.
+        crate::time::parse_timezone(&self.platform.timezone)
+            .map_err(|e| PlatformError::Config(format!("platform.timezone: {e}")))?;
 
         // interfaces §35.2 / dev-plan-v5 §6：`role=data` 必须选主，否则每个副本
         // 都会 bind 3001（双写者）。这里 fail-fast，而不是启动后才发现。
