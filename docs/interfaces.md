@@ -290,6 +290,8 @@ BE-17 在 `AppConfig::from_file` **之后**按以下**白名单**做环境覆盖
 | `PLATFORM_MCP_ALLOWED_HOSTS` | `mcp.allowed_hosts` | **2026-11-04 新增**：逗号分隔的 `Host` 白名单（缺省 `localhost,127.0.0.1,::1`；可写 `host:port`）。反代 / 自定义域名部署必须加入实际 `Host`，否则 MCP 返回 **403**（与令牌无关）；空值视为未设置。 |
 | `PLATFORM_RUNTIME_ROLE` | `runtime.role` | **2026-10-30 新增（P2b）**：`all` / `control` / `data`（大小写不敏感）；非法值启动即失败，不静默回退 `all`。用于让同一个镜像按 Deployment 切角色，无需为每个角色维护一份 ConfigMap。 |
 | `PLATFORM_TIMEZONE` | `platform.timezone` | **2026-11-06 新增**：IANA 时区名（如 `Asia/Shanghai`），缺省 `UTC`；非法名称启动即失败。是唯一时区来源，见 §39。 |
+| `PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED` | `mcp.privileged_write_enabled` | **2026-11-06 新增**：特权写总闸（§20 四道门的第一道）。`1` / `true` 开，`0` / `false` 关（大小写不敏感），空值视为未设置；**其他取值启动失败**（不做静默回退）。缺省 `false`；单独打开不会暴露 `execute_statement`，还需数据源、`db:write` 与显式策略三道门。 |
+| `PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED` | `mcp.session_transactions_enabled` | **2026-11-06 新增**：会话事务（§20.5）子开关，取值规则同上，缺省 `false`。只影响写工具的 `BEGIN` / 事务句柄；进程内状态，**多副本必须保持关闭**。 |
 
 `PLATFORM_JWT_SECRET` 已由 `${VAR}` 占位符在 platform-core 内展开，无需在此重复。
 未设置的环境变量不改变配置；覆盖后仍要跑一次 `validate()`。
@@ -1374,7 +1376,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 1. 新 base tool `execute_statement`，对 Agent 暴露为 `<datasource_id>_execute_statement`。`BASE_TOOLS`（6 个只读工具）**不变**，只读语义不变。
 2. 以下**全部满足**才进 `tools/list` 且可调：
-   - 全局 `mcp.privileged_write_enabled = true`（`config/default.yaml` + `AppConfig`，缺省 `false`；§7 配置表同批补行）；
+   - 全局 `mcp.privileged_write_enabled = true`（`config/default.yaml` + `AppConfig`，缺省 `false`；可用 `PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED` 覆盖，见 §7）；
    - 数据源 `write_enabled = true`（新列，缺省 `false`，§20.2）；
    - 调用者具备 `db:write`（§20.3）；
    - 该工具**显式配置了策略且 `enabled = true`**。这是对 §10「未配置策略行为不变」的**唯一例外**：写工具未配置策略 ⇒ 视为 `disabled`。
