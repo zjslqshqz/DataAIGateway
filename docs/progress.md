@@ -1048,9 +1048,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未验证**：真实按钮点击、自动建 PR、合并后自动打 tag 与 tag 构建注入，需合并后首次发版演练。
 
 100. **发布 PR 的 CI 降载（2026-11-06）**：发布 PR 通过 `ifModify` 排除版本文件，跳过 `frontend-ci` / `e2e-ci` / `coverage-ci`；`backend-ci` 首个 stage 写 `.release-skip`，后续 8 个重阶段以 stage 级 `if` 跳过（job 壳秒退）；`security-ci` 保留依赖审计；另跑 `release-ci`（版本一致性 + `cargo metadata --locked --no-deps`）。
-    - **实测结论**：Job 级 `if` 在本仓 CNB 版本上不生效（`CNB_PULL_REQUEST_TITLE` / diff 均取不到，作业照跑），因此回滚为 `ifModify` 排除法；版本-only PR 实测仍会执行 frontend/security/coverage，故最终只对 frontend/e2e/coverage 加排除，backend/security 保留。
-    - **验证**：`release-check.sh` 在 `rust:1.94-slim` 输出 `release versions OK: 0.0.8`；`release-ci` 在临时版本 PR 上 success；`sh -n` / PyYAML 解析通过。
-    - **未验证**：排除 glob 的实际效果需下一次版本 PR 观察（若未命中，最多退化为全跑，不会漏检）。
+    - **实测结论**：Job 级 `if` 在本仓 CNB 版本上不生效（`CNB_PULL_REQUEST_TITLE` / diff 均取不到，作业照跑），因此回滚为 `ifModify` 排除法；最终 frontend/e2e/coverage 由 `ifModify` 排除，backend 由 stage 标记秒退，security 保留依赖审计。
+    - **验证**：`release-check.sh` 在 `rust:1.94-slim` 输出 `release versions OK: 0.0.8`；临时 PR #277（版本-only，标题 `chore(release): v9.9.9`）实测 **backend-ci 15.2s / release-ci 4.2s / security-ci 27.3s**，frontend/e2e/coverage **skipped**；`sh -n` / PyYAML 通过。
+    - **未验证**：无（发布 PR 路径已实测）；`security-ci` 的 27s 为依赖审计保留。
 
 ---
 
