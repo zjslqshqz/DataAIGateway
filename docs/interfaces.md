@@ -467,6 +467,7 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
   "tenant_id": "default",
   "build_version": "0.0.x",
   "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
+  "scope": "key",
   "datasource_total": 0,
   "datasource_visible": 0,
   "tool_total": 0,
@@ -476,11 +477,15 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 }
 ```
 
+- `scope`（2026-11-06 增补，additive）：`key` = 调用者绑定了显式数据源（API Key 的 `datasource_ids` 非空），统计只覆盖这些已存在的数据源；`tenant` = 未绑定（本租户全部）。**统计不得包含作用域外的资源**，否则数据源级 Key 可推断租户内不可见资源的存在性与规模。
+- `datasource_total` = 作用域内**已存在**的数据源数；`datasource_visible` = 其中通过 `datasource` 授权者；`tool_*` 也只统计作用域内的数据源。
+- `scope = key` 且绑定的 id 全部不存在 ⇒ `reason = datasource_not_found`（不退回 `no_datasource`，也不泄露租户其它资源）；`scope = tenant` 且本租户无数据源 ⇒ `no_datasource`。
+
 - `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
   **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
 - `tool_total` 仅统计 **7 个只读 base 工具**（含 `search_schema_page`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
-- `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；优先级按此顺序。
-- `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户。
+- `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；前两者按 `scope` 互斥（`key` → `datasource_not_found`，`tenant` → `no_datasource`），其余按顺序。
+- `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户；不得借 `reason` 暗示作用域外资源是否存在。
 - `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。
 
 ---
