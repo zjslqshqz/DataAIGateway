@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use anyhow::Context;
 use platform_storage::{ApiKey, NewApiKey, Storage};
 
-use crate::{ApiKeyIssueArgs, ApiKeyRevokeArgs};
+use crate::{ApiKeyIssueArgs, ApiKeyRevokeArgs, ApiKeyRotateArgs};
 
 /// `name` upper bound, mirrored from the admin API (§18.2).
 const NAME_MAX_CHARS: usize = 64;
@@ -25,6 +25,7 @@ fn view(key: &ApiKey) -> serde_json::Value {
         "created_at": key.created_at,
         "last_used_at": key.last_used_at,
         "revoked_at": key.revoked_at,
+        "expires_at": key.expires_at,
     })
 }
 
@@ -72,12 +73,28 @@ pub async fn issue(storage: &Storage, args: ApiKeyIssueArgs) -> anyhow::Result<E
             name: name.to_string(),
             role: args.role.into(),
             datasource_ids: args.datasource.clone(),
+            expires_at: None,
         })
         .await
         .context("failed to create api key")?;
 
     let mut body = view(&created.key);
     body["raw_key"] = serde_json::Value::String(created.raw_key);
+    println!("{}", serde_json::to_string_pretty(&body)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Rotate a key in place (§38.2). Old plaintext dies immediately; the new one
+/// is the only secret this command prints.
+pub async fn rotate(storage: &Storage, args: ApiKeyRotateArgs) -> anyhow::Result<ExitCode> {
+    let rotated = storage
+        .api_keys()
+        .rotate_in_tenant(&args.tenant, &args.id)
+        .await
+        .context("failed to rotate api key")?
+        .with_context(|| format!("api key `{}` not found (or revoked)", args.id))?;
+    let mut body = view(&rotated.key);
+    body["raw_key"] = serde_json::Value::String(rotated.raw_key);
     println!("{}", serde_json::to_string_pretty(&body)?);
     Ok(ExitCode::SUCCESS)
 }

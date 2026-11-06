@@ -36,19 +36,34 @@
         </a-tag>
       </template>
     </a-table-column>
+    <a-table-column key="expires_at" :title="$t('apiKeys.expiresAt')" :width="190">
+      <template #default="{ record }">
+        {{ record.expires_at || $t('apiKeys.neverExpires') }}
+      </template>
+    </a-table-column>
     <a-table-column key="created_at" :title="$t('apiKeys.createdAt')" data-index="created_at" :width="200" />
     <a-table-column key="last_used_at" :title="$t('apiKeys.lastUsedAt')" :width="200">
       <template #default="{ record }">{{ record.last_used_at || $t('apiKeys.never') }}</template>
     </a-table-column>
-    <a-table-column key="actions" :title="$t('common.actions')" :width="100">
+    <a-table-column key="actions" :title="$t('common.actions')" :width="240">
       <template #default="{ record }">
-        <a-popconfirm
-          v-if="record.enabled"
-          :title="$t('apiKeys.revokeConfirm', { name: record.name })"
-          @confirm="onRevoke(record)"
-        >
-          <a class="danger" data-testid="api-key-revoke">{{ $t('apiKeys.revoke') }}</a>
-        </a-popconfirm>
+        <template v-if="record.enabled">
+          <a data-testid="api-key-edit" @click="openEdit(record)">{{ $t('common.edit') }}</a>
+          <a-divider type="vertical" />
+          <a-popconfirm
+            :title="$t('apiKeys.rotateConfirm', { name: record.name })"
+            @confirm="onRotate(record)"
+          >
+            <a data-testid="api-key-rotate">{{ $t('apiKeys.rotate') }}</a>
+          </a-popconfirm>
+          <a-divider type="vertical" />
+          <a-popconfirm
+            :title="$t('apiKeys.revokeConfirm', { name: record.name })"
+            @confirm="onRevoke(record)"
+          >
+            <a class="danger" data-testid="api-key-revoke">{{ $t('apiKeys.revoke') }}</a>
+          </a-popconfirm>
+        </template>
         <span v-else class="is-disabled">{{ $t('apiKeys.revoke') }}</span>
       </template>
     </a-table-column>
@@ -58,7 +73,7 @@
 
   <a-modal
     v-model:open="modalOpen"
-    :title="$t('apiKeys.create')"
+    :title="editing ? $t('apiKeys.editTitle') : $t('apiKeys.create')"
     :confirm-loading="saving"
     :ok-text="$t('common.save')"
     :cancel-text="$t('common.cancel')"
@@ -74,6 +89,15 @@
             {{ roleLabel(r) }}
           </a-select-option>
         </a-select>
+      </a-form-item>
+      <a-form-item :label="$t('apiKeys.expiresAt')" :extra="$t('apiKeys.expiresAtHint')">
+        <a-date-picker
+          v-model:value="expiresAt"
+          show-time
+          style="width: 100%"
+          data-testid="api-key-expires-at"
+          :placeholder="$t('apiKeys.neverExpires')"
+        />
       </a-form-item>
       <a-form-item name="datasource_ids" :label="$t('apiKeys.datasources')">
         <a-select
@@ -98,6 +122,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import dayjs, { type Dayjs } from 'dayjs'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { PlusOutlined } from '@ant-design/icons-vue'
@@ -120,6 +145,8 @@ const saving = ref(false)
 const modalOpen = ref(false)
 const secretOpen = ref(false)
 const createdSecret = ref('')
+const editing = ref<ApiKey | null>(null)
+const expiresAt = ref<Dayjs | undefined>(undefined)
 const formRef = ref<FormInstance>()
 const form = reactive<{ name: string; role: Role; datasource_ids: string[] }>({
   name: '',
@@ -171,9 +198,20 @@ async function loadDatasources() {
 }
 
 function openCreate() {
+  editing.value = null
   form.name = ''
   form.role = 'viewer'
   form.datasource_ids = []
+  expiresAt.value = undefined
+  modalOpen.value = true
+}
+
+function openEdit(record: ApiKey) {
+  editing.value = record
+  form.name = record.name
+  form.role = record.role
+  form.datasource_ids = [...record.datasource_ids]
+  expiresAt.value = record.expires_at ? dayjs(record.expires_at) : undefined
   modalOpen.value = true
 }
 
@@ -185,21 +223,36 @@ async function onSubmit() {
   }
   saving.value = true
   try {
-    const created = await apiKeysApi.create({
+    const payload = {
       name: form.name.trim(),
       role: form.role,
       datasource_ids: form.datasource_ids,
-    })
+      expires_at: expiresAt.value ? expiresAt.value.toISOString() : null,
+    }
+    if (editing.value) {
+      await apiKeysApi.update(editing.value.id, payload)
+      message.success(t('apiKeys.edited'))
+    } else {
+      const created = await apiKeysApi.create(payload)
+      createdSecret.value = created.raw_key
+      secretOpen.value = true
+      message.success(t('apiKeys.created'))
+    }
     modalOpen.value = false
-    createdSecret.value = created.raw_key
-    secretOpen.value = true
-    message.success(t('apiKeys.created'))
     await load()
   } catch {
     // 400 / 403 已由响应拦截器提示，保留弹窗让用户修改
   } finally {
     saving.value = false
   }
+}
+
+async function onRotate(record: ApiKey) {
+  const rotated = await apiKeysApi.rotate(record.id)
+  createdSecret.value = rotated.raw_key
+  secretOpen.value = true
+  message.success(t('apiKeys.rotated'))
+  await load()
 }
 
 async function onRevoke(record: ApiKey) {

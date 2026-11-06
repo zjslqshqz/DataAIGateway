@@ -329,6 +329,7 @@ async fn revoking_another_tenants_key_is_404_and_the_key_survives() {
             name: "b-agent".into(),
             role: Role::Viewer,
             datasource_ids: Vec::new(),
+            expires_at: None,
         })
         .await
         .expect("tenant-B key");

@@ -495,6 +495,7 @@ async fn api_key_create_verify_revoke() {
             name: "ci".into(),
             role: Role::Operator,
             datasource_ids: vec!["ds-a".into()],
+            expires_at: None,
         })
         .await
         .unwrap();
@@ -1834,4 +1835,76 @@ async fn datasource_tags_filter_and_registry_rename_delete() {
     );
     let unbound = repo.get(&b.id).await.unwrap().unwrap();
     assert!(unbound.tags.is_empty(), "force delete unbinds every source");
+}
+
+/// §38: expiry blocks verification, rotation invalidates the old secret, and a
+/// metadata patch leaves the live secret working.
+#[tokio::test]
+async fn api_key_expiry_rotation_and_metadata_patch() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "key-tenant"))
+        .await
+        .unwrap();
+    let repo = ApiKeyRepo::new(pool.clone());
+
+    let expired = repo
+        .create(NewApiKey {
+            tenant_id: tenant.id.clone(),
+            name: "expired".into(),
+            role: Role::Viewer,
+            datasource_ids: Vec::new(),
+            expires_at: Some(chrono::Utc::now() - chrono::Duration::days(1)),
+        })
+        .await
+        .unwrap();
+    assert!(
+        repo.verify(&expired.raw_key).await.unwrap().is_none(),
+        "expired keys must not verify"
+    );
+
+    let live = repo
+        .create(NewApiKey {
+            tenant_id: tenant.id.clone(),
+            name: "live".into(),
+            role: Role::Viewer,
+            datasource_ids: Vec::new(),
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    assert!(repo.verify(&live.raw_key).await.unwrap().is_some());
+
+    let rotated = repo
+        .rotate_in_tenant(&tenant.id, &live.key.id)
+        .await
+        .unwrap()
+        .expect("live key rotates");
+    assert!(
+        repo.verify(&live.raw_key).await.unwrap().is_none(),
+        "old secret must die on rotation"
+    );
+    assert_eq!(
+        repo.verify(&rotated.raw_key).await.unwrap().unwrap().id,
+        live.key.id
+    );
+
+    let updated = repo
+        .update_in_tenant(
+            &tenant.id,
+            &live.key.id,
+            "renamed",
+            Role::Operator,
+            &[],
+            Some(chrono::Utc::now() + chrono::Duration::days(1)),
+        )
+        .await
+        .unwrap()
+        .expect("live key updates");
+    assert_eq!(updated.name, "renamed");
+    assert_eq!(updated.role, Role::Operator);
+    assert!(
+        repo.verify(&rotated.raw_key).await.unwrap().is_some(),
+        "metadata patch must not rotate the secret"
+    );
 }

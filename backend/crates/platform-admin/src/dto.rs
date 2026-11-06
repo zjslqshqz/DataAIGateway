@@ -14,7 +14,7 @@ use platform_storage::{
     ApiKey, ColumnMask, DataSourceRecord, MaskStrategy, SortDirection, SortSpec, SupportSession,
     TenantOverview, UsageSummary, User,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use std::str::FromStr;
 
@@ -247,6 +247,35 @@ pub struct CreateApiKeyRequest {
     pub role: Option<String>,
     #[serde(default)]
     pub datasource_ids: Option<Vec<String>>,
+    /// Hard expiry (§38); `None` = never expires.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+/// `PATCH /api/v1/api-keys/{id}` body (§38.2).
+///
+/// Absent field = leave unchanged; `expires_at: null` = never expires. The
+/// double option is what distinguishes those two cases.
+#[derive(Debug, Deserialize)]
+pub struct UpdateApiKeyRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub datasource_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    pub expires_at: Option<Option<DateTime<Utc>>>,
+}
+
+/// `Some(inner)` when the field is present (including explicit `null`), so a
+/// patch can tell "absent" from "set to null".
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// One key as the API exposes it — never the hash, never the plaintext.
@@ -259,6 +288,7 @@ pub struct ApiKeyDto {
     pub enabled: bool,
     pub revoked_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -272,6 +302,7 @@ impl ApiKeyDto {
             enabled: key.enabled,
             revoked_at: key.revoked_at,
             last_used_at: key.last_used_at,
+            expires_at: key.expires_at,
             created_at: key.created_at,
         }
     }
@@ -1626,5 +1657,23 @@ mod tag_normalisation_tests {
             vec!["prod".to_string(), "core".to_string()]
         );
         assert!(parse_tag_filter(Some("a,a")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod api_key_patch_tests {
+    use super::*;
+
+    #[test]
+    fn patch_tells_absent_from_explicit_null_expiry() {
+        let absent: UpdateApiKeyRequest = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert!(absent.expires_at.is_none());
+
+        let null: UpdateApiKeyRequest = serde_json::from_str(r#"{"expires_at":null}"#).unwrap();
+        assert!(matches!(null.expires_at, Some(None)));
+
+        let at: UpdateApiKeyRequest =
+            serde_json::from_str(r#"{"expires_at":"2027-01-01T00:00:00Z"}"#).unwrap();
+        assert!(matches!(at.expires_at, Some(Some(_))));
     }
 }
