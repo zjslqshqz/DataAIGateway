@@ -16,6 +16,14 @@ COMMIT=$CNB_COMMIT
 CHANGED=$(git diff --name-only "$TARGET...$COMMIT" 2>/dev/null) || exit 0
 [ -n "$CHANGED" ] || exit 0
 
+# 版本-only：变更文件全部是版本载体，且确实改了 crate 的 version 行。
+# 仅改 Cargo.lock 的依赖升级不算（没有 version 行变化），仍按路径执行。
+OTHERS=$(printf '%s\n' "$CHANGED" | grep -vE '^(backend/Cargo\.lock|backend/crates/[^/]+/Cargo\.toml|frontend/package\.json|deploy/helm/dataaigateway/Chart\.yaml)$' || true)
+if [ -z "$OTHERS" ] && git diff "$TARGET...$COMMIT" -- 'backend/crates/*/Cargo.toml' 2>/dev/null | grep -qE '^[+-]version = '; then
+  echo "version-only PR -> skip $SCOPE"
+  exit 1
+fi
+
 case "$SCOPE" in
   backend) PATTERN='^(backend/|config/|fixtures/|deploy/ci/)' ;;
   frontend) PATTERN='^frontend/' ;;
