@@ -474,7 +474,8 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 ```
 
 - `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
-- `tool_total` **不含 `gateway_status` 自身**。
+  **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
+- `tool_total` 仅统计 **6 个只读 base 工具**，不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
 - `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；优先级按此顺序。
 - `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户。
 - `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。

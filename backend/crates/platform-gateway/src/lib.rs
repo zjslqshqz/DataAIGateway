@@ -42,5 +42,6 @@ pub use middleware::{
     ToolGovernor,
 };
 pub use router::{
-    qualify_tool_name, resolve_tool_name, McpRouter, QualifiedTool, ToolBackend, ToolDescriptor,
+    qualify_tool_name, resolve_tool_name, GatewayStatusProvider, McpRouter, QualifiedTool,
+    ToolBackend, ToolDescriptor,
 };
