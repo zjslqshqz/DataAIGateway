@@ -61,6 +61,17 @@ git checkout main && git pull
 git switch -c chore/release-v0.1.1
 git commit -am "chore(release): 对齐版本号到 v0.1.1"
 # 走 PR（门禁会拦直推 main），CI 绿后合并
+
+```
+
+**版本号不是装饰**：`gateway_status.build_version` 取 `platform_core::BUILD_VERSION`（优先 `PLATFORM_BUILD_VERSION` 环境变量，否则各 crate 的 `version`）。v0.0.7 漏做本步，线上报 `0.0.3`，客户按 Skill 的 `>=0.0.6` 门槛会误判为旧版。合并后必须核对：
+
+```bash
+# 期望输出与 tag 一致（如 0.0.8）
+curl -s -H "Authorization: Bearer $KEY" http://<host>:8080/mcp \
+  -H 'content-type: application/json' -H 'MCP-Protocol-Version: 2026-07-28' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"gateway_status","arguments":{}}}' \
+  | grep -o '"build_version":"[^"]*"'
 ```
 
 ## 5. 回滚

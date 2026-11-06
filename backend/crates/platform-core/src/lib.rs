@@ -17,6 +17,16 @@ pub use config::{
     AppConfig, AuditConfig, AuthConfig, DatabaseConfig, LoggingConfig, McpConfig, OAuth2Config,
     PlatformConfig, RateLimitConfig, RuntimeConfig, RuntimeRole, ServerConfig, StatsConfig,
 };
+/// Version reported by `gateway_status.build_version` and the startup log.
+///
+/// Release builds may inject the git tag as `PLATFORM_BUILD_VERSION`; otherwise
+/// the crate version (bumped in the release PR) is used, so the value cannot
+/// silently stay at an old number once the bump step runs.
+pub const BUILD_VERSION: &str = match option_env!("PLATFORM_BUILD_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 pub use error::PlatformError;
 pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};
 pub use hot_reload::HotReloadConfig;
