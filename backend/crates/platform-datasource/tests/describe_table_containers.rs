@@ -12,6 +12,8 @@
 
 mod support;
 
+use platform_core::PlatformError;
+
 use support::{host_of, with_optional_port};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
@@ -172,6 +174,23 @@ async fn postgres_describes_comments_foreign_keys_and_estimated_rows() {
         estimated >= i64::from(SEEDED_ROWS) / 2,
         "estimate {estimated} is far below the {SEEDED_ROWS} seeded rows"
     );
+
+    // §8.3 #8 v2 / F-01: an explicit missing schema must be reported on all
+    // three entry points, not silently turned into an empty result.
+    for err in [
+        adapter.list_tables(Some("nope")).await.unwrap_err(),
+        adapter
+            .describe_table(Some("nope"), "parent")
+            .await
+            .unwrap_err(),
+        adapter
+            .sample_data(Some("nope"), "parent", 1)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(err, PlatformError::BadRequest(_)), "{err}");
+        assert!(err.to_string().contains("missing_schema"), "{err}");
+    }
 }
 
 #[tokio::test]
@@ -262,4 +281,21 @@ async fn mysql_describes_comments_foreign_keys_and_estimated_rows() {
         parent.estimated_rows.is_some(),
         "analysed InnoDB table should carry a row estimate: {parent:?}"
     );
+
+    // §8.3 #8 v2 / F-01: an explicit missing schema must be reported on all
+    // three entry points, not silently turned into an empty result.
+    for err in [
+        adapter.list_tables(Some("nope")).await.unwrap_err(),
+        adapter
+            .describe_table(Some("nope"), "parent")
+            .await
+            .unwrap_err(),
+        adapter
+            .sample_data(Some("nope"), "parent", 1)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(matches!(err, PlatformError::BadRequest(_)), "{err}");
+        assert!(err.to_string().contains("missing_schema"), "{err}");
+    }
 }
