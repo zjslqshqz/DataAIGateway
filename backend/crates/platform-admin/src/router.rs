@@ -36,6 +36,20 @@ pub fn build_router(state: AdminState) -> Router {
             post(handlers::column_masks::preview),
         )
         .route(
+            "/api/v1/datasources/{id}/mask-policy",
+            get(handlers::mask_policies::get_binding).put(handlers::mask_policies::bind),
+        )
+        .route(
+            "/api/v1/mask-policies",
+            get(handlers::mask_policies::list).post(handlers::mask_policies::create),
+        )
+        .route(
+            "/api/v1/mask-policies/{id}",
+            get(handlers::mask_policies::get)
+                .put(handlers::mask_policies::update)
+                .delete(handlers::mask_policies::delete),
+        )
+        .route(
             "/api/v1/api-keys",
             get(handlers::api_keys::list).post(handlers::api_keys::create),
         )
@@ -191,6 +205,13 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/audit/logs"),
     ("GET", "/api/v1/admin-changes"),
     ("POST", "/api/v1/datasources/{id}/column-masks/preview"),
+    ("GET", "/api/v1/datasources/{id}/mask-policy"),
+    ("PUT", "/api/v1/datasources/{id}/mask-policy"),
+    ("GET", "/api/v1/mask-policies"),
+    ("POST", "/api/v1/mask-policies"),
+    ("GET", "/api/v1/mask-policies/{id}"),
+    ("PUT", "/api/v1/mask-policies/{id}"),
+    ("DELETE", "/api/v1/mask-policies/{id}"),
     ("POST", "/api/v1/admin-changes/{id}/rollback"),
     ("GET", "/api/v1/audit/logs/export"),
     ("GET", "/api/v1/settings"),

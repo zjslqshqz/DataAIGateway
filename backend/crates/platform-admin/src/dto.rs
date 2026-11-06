@@ -1114,30 +1114,36 @@ impl ColumnMaskUpdate {
     /// Validate + normalise. Column names are stored lowercase (§25.1) and
     /// duplicates (case-insensitive) are rejected rather than silently merged.
     pub fn into_masks(self) -> Result<Vec<ColumnMask>, ApiError> {
-        let mut seen = std::collections::HashSet::new();
-        let mut out = Vec::with_capacity(self.masks.len());
-        for entry in self.masks {
-            let column = entry.column.trim();
-            if column.is_empty() {
-                return Err(ApiError::bad_request("`column` must not be empty"));
-            }
-            let normalised = column.to_ascii_lowercase();
-            if !seen.insert(normalised.clone()) {
-                return Err(ApiError::bad_request(format!(
-                    "duplicate column `{column}`"
-                )));
-            }
-            let strategy = MaskStrategy::parse(entry.strategy.trim()).ok_or_else(|| {
-                ApiError::bad_request(format!("unknown mask strategy `{}`", entry.strategy))
-            })?;
-            out.push(ColumnMask {
-                column: normalised,
-                strategy,
-                updated_at: None,
-            });
-        }
-        Ok(out)
+        normalize_mask_entries(self.masks)
     }
+}
+
+/// Shared by per-source masks and policy sets: trim, lowercase, reject empty /
+/// duplicate columns and unknown strategies (§25.3 / §37.2).
+pub fn normalize_mask_entries(entries: Vec<ColumnMaskEntry>) -> Result<Vec<ColumnMask>, ApiError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let column = entry.column.trim();
+        if column.is_empty() {
+            return Err(ApiError::bad_request("`column` must not be empty"));
+        }
+        let normalised = column.to_ascii_lowercase();
+        if !seen.insert(normalised.clone()) {
+            return Err(ApiError::bad_request(format!(
+                "duplicate column `{column}`"
+            )));
+        }
+        let strategy = MaskStrategy::parse(entry.strategy.trim()).ok_or_else(|| {
+            ApiError::bad_request(format!("unknown mask strategy `{}`", entry.strategy))
+        })?;
+        out.push(ColumnMask {
+            column: normalised,
+            strategy,
+            updated_at: None,
+        });
+    }
+    Ok(out)
 }
 
 /// One stored mask, as returned by the API.
@@ -1679,4 +1685,75 @@ mod api_key_patch_tests {
             serde_json::from_str(r#"{"expires_at":"2027-01-01T00:00:00Z"}"#).unwrap();
         assert!(matches!(at.expires_at, Some(Some(_))));
     }
+}
+
+/// `POST/PUT /api/v1/mask-policies` body (§37.2).
+#[derive(Debug, Deserialize)]
+pub struct MaskPolicyUpsert {
+    pub name: String,
+    #[serde(default)]
+    pub rules: Vec<ColumnMaskEntry>,
+}
+
+impl MaskPolicyUpsert {
+    /// `name` is trimmed, 1..=64 chars; rules use the §25.3 validator.
+    pub fn into_parts(self) -> Result<(String, Vec<ColumnMask>), ApiError> {
+        let name = self.name.trim().to_string();
+        if name.is_empty() {
+            return Err(ApiError::bad_request("`name` must not be empty"));
+        }
+        if name.chars().count() > 64 {
+            return Err(ApiError::bad_request(
+                "`name` must be at most 64 characters",
+            ));
+        }
+        Ok((name, normalize_mask_entries(self.rules)?))
+    }
+}
+
+/// One policy with its rules.
+#[derive(Debug, Serialize)]
+pub struct MaskPolicyDto {
+    pub id: String,
+    pub name: String,
+    pub rules: Vec<ColumnMaskDto>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl From<platform_storage::MaskPolicy> for MaskPolicyDto {
+    fn from(policy: platform_storage::MaskPolicy) -> Self {
+        Self {
+            id: policy.id,
+            name: policy.name,
+            rules: policy.rules.into_iter().map(ColumnMaskDto::from).collect(),
+            updated_at: policy.updated_at,
+        }
+    }
+}
+
+/// List row: rule count only.
+#[derive(Debug, Serialize)]
+pub struct MaskPolicySummaryDto {
+    pub id: String,
+    pub name: String,
+    pub rule_count: i64,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MaskPolicyListDto {
+    pub items: Vec<MaskPolicySummaryDto>,
+}
+
+/// `PUT /api/v1/datasources/{id}/mask-policy` body; `null` unbinds.
+#[derive(Debug, Deserialize)]
+pub struct BindMaskPolicyRequest {
+    #[serde(default)]
+    pub policy_id: Option<String>,
+}
+
+/// `GET /api/v1/datasources/{id}/mask-policy` response.
+#[derive(Debug, Serialize)]
+pub struct MaskPolicyBindingDto {
+    pub policy_id: Option<String>,
 }

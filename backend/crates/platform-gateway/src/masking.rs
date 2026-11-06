@@ -19,7 +19,8 @@ pub trait MaskProvider: Send + Sync {
     ) -> Result<Vec<ColumnMask>, PlatformError>;
 }
 
-/// Production provider: reads `column_masks` on every call (no cache window).
+/// Production provider: reads policy + source masks on every call (no cache
+/// window), so a policy edit applies to the next call (§37.3).
 #[derive(Clone)]
 pub struct DbMaskProvider {
     repo: ColumnMaskRepo,
@@ -38,7 +39,7 @@ impl MaskProvider for DbMaskProvider {
         tenant_id: &str,
         datasource_id: &str,
     ) -> Result<Vec<ColumnMask>, PlatformError> {
-        self.repo.list(tenant_id, datasource_id).await
+        self.repo.effective_list(tenant_id, datasource_id).await
     }
 }
 

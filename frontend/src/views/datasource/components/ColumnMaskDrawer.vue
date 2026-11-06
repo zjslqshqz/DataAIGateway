@@ -8,6 +8,28 @@
     <a-space direction="vertical" style="width: 100%" :size="12">
       <a-alert type="info" show-icon :message="$t('masks.hint')" />
 
+      <div class="binding-row">
+        <span class="binding-label">{{ $t('masks.policy') }}</span>
+        <a-select
+          v-model:value="policyId"
+          style="width: 280px"
+          allow-clear
+          :loading="policyLoading"
+          :placeholder="$t('masks.policyNone')"
+          :options="policyOptions"
+          data-testid="mask-policy-select"
+          @change="onBind"
+        />
+      </div>
+      <template v-if="policyRules.length">
+        <a-alert type="success" show-icon :message="$t('masks.policyInherited', { name: policyName })" />
+        <div class="policy-rules">
+          <a-tag v-for="rule in policyRules" :key="rule.column">
+            {{ rule.column }} · {{ $t(`masks.strategies.${rule.strategy}`) }}
+          </a-tag>
+        </div>
+      </template>
+
       <a-table
         :data-source="rows"
         row-key="column"
@@ -24,6 +46,13 @@
                 {{ $t(`masks.strategies.${item}`) }}
               </a-select-option>
             </a-select>
+          </template>
+        </a-table-column>
+        <a-table-column key="source" :width="110">
+          <template #default="{ record }">
+            <a-tag v-if="policyColumns.has(record.column)" color="orange">
+              {{ $t('masks.override') }}
+            </a-tag>
           </template>
         </a-table-column>
         <a-table-column key="actions" :width="130">
@@ -82,11 +111,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as maskApi from '@/api/columnMasks'
 import type { ColumnMask, MaskStrategy } from '@/api/columnMasks'
+import { getBinding, getPolicy, listPolicies, setBinding, type MaskRule } from '@/api/maskPolicies'
 import { errorMessage } from '@/utils/errorMessage'
 
 const props = defineProps<{
@@ -101,6 +131,12 @@ const STRATEGIES: MaskStrategy[] = ['full', 'partial', 'null']
 const rows = ref<ColumnMask[]>([])
 const draft = ref('')
 const saving = ref(false)
+const policyId = ref<string | undefined>(undefined)
+const policyName = ref('')
+const policyRules = ref<MaskRule[]>([])
+const policyOptions = ref<{ label: string; value: string }[]>([])
+const policyLoading = ref(false)
+const policyColumns = computed(() => new Set(policyRules.value.map((rule) => rule.column)))
 
 /** §25.8 试算：纯函数预览，可以预览**尚未保存**的策略。 */
 const previewOpen = ref(false)
@@ -120,6 +156,41 @@ async function load() {
   }
 }
 
+async function loadBinding() {
+  if (!props.sourceId) return
+  policyLoading.value = true
+  try {
+    const [list, binding] = await Promise.all([listPolicies(), getBinding(props.sourceId)])
+    policyOptions.value = list.items.map((policy) => ({ label: policy.name, value: policy.id }))
+    if (binding.policy_id) {
+      policyId.value = binding.policy_id
+      const detail = await getPolicy(binding.policy_id)
+      policyName.value = detail.name
+      policyRules.value = detail.rules
+    } else {
+      policyId.value = undefined
+      policyName.value = ''
+      policyRules.value = []
+    }
+  } catch (e) {
+    message.error(errorMessage(e))
+  } finally {
+    policyLoading.value = false
+  }
+}
+
+/** §37.2：绑定/解绑立即生效，下一调用即按新策略掩码。 */
+async function onBind(value: unknown) {
+  try {
+    const bound = typeof value === 'string' && value ? value : null
+    await setBinding(props.sourceId, bound)
+    message.success(t('masks.policyBound'))
+    await loadBinding()
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
@@ -127,6 +198,7 @@ watch(
     draft.value = ''
     rows.value = []
     void load()
+    void loadBinding()
   },
   { immediate: true },
 )
@@ -187,6 +259,22 @@ async function save() {
 <style scoped>
 .danger {
   color: #cf1322;
+}
+
+.binding-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.binding-label {
+  color: var(--app-text-secondary);
+}
+
+.policy-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .preview-label {

@@ -12,6 +12,7 @@ pub mod auth;
 pub mod column_masks;
 pub mod dashboard;
 pub mod datasource;
+pub mod mask_policies;
 pub mod mcp;
 pub mod permissions;
 pub mod platform;
