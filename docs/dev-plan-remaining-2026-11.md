@@ -33,10 +33,10 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 | ID | 事项 | 优先级 | 目标版本 | 依赖 | 状态 |
 |---|---|---|---|---|---|
 | REL-01 | 0.0.8 发布后验证（流水线、`build_version`、TC-11 复测） | P0 | v0.0.8 | tag 已推 | 进行中 |
-| T-01 | 429 / `Retry-After` 端到端用例（F-05） | P1 | v0.0.9 | 无 | 未开工 |
+| T-01 | 429 / `Retry-After` 端到端用例（F-05） | P1 | v0.0.9 | 无 | **已完成（#255）** |
 | T-02 | 新功能 e2e（标签/轮换/策略绑定/时间展示） | P1 | v0.0.9 | 无 | 未开工 |
 | T-03 | PG / MySQL 显式非法 schema 容器用例 | P1 | v0.0.9 | Docker | 未开工 |
-| T-04 | API Key PATCH / rotate / 过期 HTTP 用例 | P1 | v0.0.9 | 真 PG16 | 未开工 |
+| T-04 | API Key PATCH / rotate / 过期 HTTP 用例 | P1 | v0.0.9 | 真 PG16 | **已完成（#256）** |
 | B2-01 | `inspect_metadata` 工具 | P2 | v0.1.0 | 契约 §40 | 未开工 |
 | B2-02 | 批量 `sample_data` | P2 | v0.1.0 | 契约 §41、B2-01 的部分元数据能力 | 未开工 |
 | B3-01 | `table_stats`（MySQL v1） | P3 | v0.1.x | B2-01 | 未开工 |
@@ -59,7 +59,7 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 
 ## 5. P1 测试债（目标 v0.0.9）
 
-### T-01 429 / Retry-After 端到端
+### T-01 429 / Retry-After 端到端（已完成，#255）
 
 - **现状**：实现已有（`platform-gateway/src/error.rs`、middleware），但 `platform-gateway/tests` 与 `platform-admin/tests` 都没有 429 用例；客户报告 F-05 未验证。
 - **做法**：两层验证。① 单测 `GatewayError::RateLimited` 序列化出 `retry_after_secs`；② 集成：把某工具 `daily_quota` 设为 1，连调两次，断言 REST 返回 429 + `Retry-After`，MCP 返回 JSON-RPC error 且 `data.retry_after_secs` 与 REST 一致。
@@ -84,7 +84,7 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 - **做法**：在 `backend/crates/platform-datasource/tests/describe_table_containers.rs` 增加：显式 `schema = "nope"` 的 `list_tables` / `describe_table` / `sample_data` → `missing_schema`。
 - **验收**：`cargo test -p platform-datasource --test describe_table_containers -- --ignored` 在 Docker 下通过；CI `container-tests` 覆盖。
 
-### T-04 API Key PATCH / rotate / 过期 HTTP 用例
+### T-04 API Key PATCH / rotate / 过期 HTTP 用例（已完成，#256）
 
 - **现状**：存储层真 PG 用例已覆盖核心语义；`progress #88` 明确 HTTP 层未加独立用例。
 - **做法**：扩展 `backend/crates/platform-admin/tests/api_keys_http.rs`：

@@ -1020,6 +1020,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **326 passed**（新增显式 schema 与游标文案两条）。**反向**：把 schema 存在性判断改为 `if false && …` ⇒ `sqlite_missing_explicit_schema_is_reported` FAILED，恢复后转绿。
     - **未验证**：F-05（429 / `Retry-After`）仍缺可控配额环境实测；PG / MySQL 的显式非法 schema 只有 SQLite 单测，容器用例未补。
 
+92. **429 两面端到端测试（2026-11-06，T-01）**：新增真实 MCP HTTP 用例（`LimitedBackend` → JSON-RPC `code=-32000` + `data.retry_after_secs`），以及 REST/MCP 载荷一致性用例（RateLimited / QuotaExceeded 逐字段相等，REST 断言 `Retry-After` 头）。
+    - **验证**：`cargo test -p platform-gateway --test rmcp_http` 6 passed；`cargo test -p platform-admin response::tests` 8 passed；clippy 全绿。**反向**：把 `rmcp_server` 的 `Some(data) => Err(McpError…)` 改为返回文本结果 ⇒ 新用例 FAILED。
+93. **API Key PATCH / rotate / 过期 HTTP 覆盖（2026-11-06，T-04）**：真 PG16 下新增 4 组用例：PATCH 元数据且不轮换明文、跨租户 404 与角色上限 403、rotate 旧明文失效/新明文可用、create/patch 过去过期时间 400；`tests/support` 增加 `patch_json`。
+    - **验证**：`cargo test -p platform-admin --test api_keys_http -- --test-threads=1` **12 passed**；clippy 全绿。**反向**：删掉 PATCH 的 `ensure_role_ceiling` ⇒ 对应用例 FAILED。
+
 ---
 
 ## 8. 配置与环境变量
