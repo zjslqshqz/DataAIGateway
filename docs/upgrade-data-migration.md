@@ -14,7 +14,7 @@
 
 | 机制 | 位置 | 行为 |
 |---|---|---|
-| 迁移文件 | `backend/crates/platform-storage/migrations/001..016_*.sql` | sqlx **嵌入式**迁移，按版本号升序执行；只有前进脚本，**没有 down 脚本** |
+| 迁移文件 | `backend/crates/platform-storage/migrations/001..019_*.sql` | sqlx **嵌入式**迁移，按版本号升序执行；只有前进脚本，**没有 down 脚本** |
 | 迁移入口 | `platform_storage::migrator()` / `Storage::migrate()` | 记录在 `_sqlx_migrations`（含 **checksum**） |
 | 启动校验 | `platform-server/src/main.rs` | **先**查「库比二进制新」(`unexpected_applied`)，**再**处理 pending；两个分支都查 |
 | 库超前 | 同上 | 拒绝启动：`database schema is ahead of this build: N migration(s) not in this binary: [...]; deploy a newer build or restore a backup` |
@@ -25,6 +25,25 @@
 | 备份恢复 | `platform-cli db backup` / `db restore --force` | 自定义格式 dump + `MANIFEST.txt`（sha256）；**无 PITR**，RPO = 备份间隔 |
 
 > 关键顺序：**先迁移、后滚动应用**。应用带 `PLATFORM_SKIP_MIGRATE=1` 时如果 schema 落后，会直接 CrashLoop——这是有意设计，避免带旧 schema 对外服务。
+
+### 1.1 Docker 部署的启动检查与自动迁移（2026-11-06 新增）
+
+`docker-compose.yml` 的默认部署不需要额外迁移步骤：
+
+1. **入口预检**（`deploy/entrypoint.sh`）：设置 `DATABASE_URL` 时，以固定 2s 间隔、最多 30 次（60s）调用 `platform-cli db status --json` 等待数据库；超时退出 1，交给 `restart: unless-stopped`。预检**不迁移**，只打印 `schema matches this build` 或 `schema drift`，避免与服务器重复迁移。
+2. **自动迁移**：未设置 `PLATFORM_SKIP_MIGRATE` 时，`platform-server` 在监听端口前执行 `storage.migrate()` 与默认租户种子；设置后改为只校验，落后即拒绝启动（多副本 / Helm 迁移 Job 形态）。
+3. **启动摘要**：迁移后输出一行 `startup preflight`（`version` / `schema_pending` / `schema_unexpected` / `timezone` / `role`），正常为 0/0。
+4. **健康检查**：compose 的 healthcheck 同时探 `/api/v1/health`（liveness）、`/api/v1/system/check`（readiness：database / schema / master key / archive / pools / leader）与 MCP 端口；不健康只标记 `unhealthy`，**不会**自动重启（需要外部 watcher，如 autoheal）。
+
+升级命令与回滚：
+
+```bash
+platform-cli db backup --out /backups/pre-$(date +%F)   # 容器内或同库可达处
+docker compose pull && docker compose up -d              # 启动时自动迁移
+docker compose logs app | grep 'startup preflight'       # 确认 0/0
+```
+
+回滚仍按 §7：优先恢复备份；仅回滚镜像时，旧二进制会因 schema 超前拒绝启动，临时 `PLATFORM_ALLOW_SCHEMA_AHEAD=1` 只用于只读排障。
 
 ## 2. 版本兼容矩阵
 
@@ -67,7 +86,7 @@
 
 ### 3.2 迁移文件约定
 
-- 编号连续（`017_`、`018_` …），文件名小写 + 下划线，一个迁移只做一件事。
+- 编号连续（`020_`、`021_` …），文件名小写 + 下划线，一个迁移只做一件事。
 - 尽量幂等：`ADD COLUMN IF NOT EXISTS`（历史迁移已这样写）。
 - 不写 `BEGIN/COMMIT`（sqlx 默认按事务执行）；确需 `CONCURRENTLY` 时才用 `-- no-transaction`，并在 PR 说明失败清理步骤。
 - 不在迁移里读平台配置 / 环境变量（迁移 Job 只挂 `DATABASE_URL`）。
@@ -198,4 +217,4 @@ platform-cli credential reencrypt --from-version N   # 主密钥轮换，勿手�
 
 ---
 
-> 变更记录：2026-11-06 首版（覆盖 sqlx 001–016、§19.2 迁移守卫、§26 备份恢复、§9.5 凭证轮换、§17.2 审计归档）。
+> 变更记录：2026-11-06 首版（覆盖 sqlx 001–019、§19.2 迁移守卫、§26 备份恢复、§9.5 凭证轮换、§17.2 审计归档）；同日补充 §1.1 Docker 启动检查与自动迁移。

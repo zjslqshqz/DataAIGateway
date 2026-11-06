@@ -186,6 +186,19 @@ async fn main() -> anyhow::Result<()> {
     // var is unset), so running it on every replica is harmless.
     ensure_bootstrap_admin(&storage).await;
 
+    // 启动自检摘要（interfaces §19.2 / §31）：容器日志里一眼看到版本、schema 状态、
+    // 时区与角色，便于定位「迁移有没有跑 / 为什么起不来」。正常应为 0/0。
+    let pending = storage.pending_migrations().await.unwrap_or_default();
+    let unexpected = storage.unexpected_applied().await.unwrap_or_default();
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        schema_pending = pending.len(),
+        schema_unexpected = unexpected.len(),
+        timezone = %cfg.platform.timezone,
+        role = cfg.runtime.role.as_str(),
+        "startup preflight"
+    );
+
     let auth = AuthService::from_config(&cfg)?;
 
     // --- data-source pools (BE-02 / M8-BE5) ------------------------------
