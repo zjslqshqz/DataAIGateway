@@ -32,7 +32,7 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 
 | ID | 事项 | 优先级 | 目标版本 | 依赖 | 状态 |
 |---|---|---|---|---|---|
-| REL-01 | 0.0.8 发布后验证（流水线、`build_version`、TC-11 复测） | P0 | v0.0.8 | tag 已推 | **已发布（2026-11-06）；线上核对待客户复测** |
+| REL-01 | 0.0.8 发布后验证（流水线、`build_version`、TC-11 复测） | P0 | v0.0.8 | tag 已推 | **已完成（2026-11-06 客户复测 6/6）** |
 | T-01 | 429 / `Retry-After` 端到端用例（F-05） | P1 | v0.0.9 | 无 | **已完成（#255）** |
 | T-02 | 新功能 e2e（标签/轮换/策略绑定/时间展示） | P1 | v0.0.9 | 无 | 未开工 |
 | T-03 | PG / MySQL 显式非法 schema 容器用例 | P1 | v0.0.9 | Docker | **已完成（#258）** |
@@ -48,7 +48,9 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 
 ## 4. REL-01：0.0.8 发布后验证
 
-> 2026-11-06：`v0.0.8` tag 流水线成功（发布完成）。线上 `build_version` 与客户 TC-11 复测仍待客户侧确认，确认后把 REL-01 置为「已完成」。
+> 2026-11-06：`v0.0.8` 发布成功，客户复测 **6/6 通过**：`build_version=0.0.8`，TC-11 三条路径均返回 `missing_schema`。REL-01 关闭。
+>
+> 客户报告 TC-09 仍显示旧文案 `cursor does not match the sql`；实测 `v0.0.8` 内已是 `cursor does not match the query`（`git show v0.0.8:backend/crates/platform-mcp-server/src/tools.rs` 第 1236 行），且 0.0.8 自带 Skill 1.1.1（客户对照的是 1.1.0）。判断为客户报告沿用了 0.0.7 的记录，待其重跑 TC-09 并更新 Skill。
 
 1. tag 流水线：`release-amd64` / `release-arm64` / `release-manifest` 全绿；`latest` 指向新 digest；SBOM 两份非空。
 2. 线上 `gateway_status.build_version` 必须是 `0.0.8`（命令见 `docs/release-runbook.md §4`）。
