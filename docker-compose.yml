@@ -48,12 +48,16 @@ services:
     healthcheck:
       # S（2026-10-30）：同时探 3000（必须 2xx）与 3001（有 HTTP 响应即可，
       # MCP 端点对 GET 返回 4xx 属正常）—— 只探 3000 会漏掉 MCP 僵死。
-      test: ["CMD-SHELL", "curl -fsS --max-time 2 http://127.0.0.1:3000/api/v1/health >/dev/null && curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3001/"]
+      # readiness（/system/check）包含 database / schema / master key / archive /
+      # pools / leader，任一失败即 unhealthy；仅探端口会漏掉「进程活着但无法服务」。
+      test: ["CMD-SHELL", "curl -fsS --max-time 2 http://127.0.0.1:3000/api/v1/health >/dev/null && curl -fsS --max-time 2 http://127.0.0.1:3000/api/v1/system/check >/dev/null && curl -sS --max-time 2 -o /dev/null http://127.0.0.1:3001/"]
       interval: 10s
-      # 两次 curl 各自 --max-time 2，最坏 4s，留 1s 余量
-      timeout: 5s
+      # 三次 curl 各自 --max-time 2，最坏 6s，留 2s 余量
+      timeout: 8s
       retries: 5
-      start_period: 20s
+      # 升级时启动要先跑迁移；60s 内不健康不算失败（unhealthy 也不会自动重启，
+      # 需外部 watcher，见 README）。
+      start_period: 60s
     depends_on:
       db:
         condition: service_healthy

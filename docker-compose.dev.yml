@@ -41,11 +41,11 @@ services:
     volumes:
       - ./config:/etc/platform:ro
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/v1/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/api/v1/health && curl -fsS http://localhost:3000/api/v1/system/check || exit 1"]
       interval: 10s
-      timeout: 3s
+      timeout: 8s
       retries: 5
-      start_period: 15s
+      start_period: 60s
     depends_on:
       db:
         condition: service_healthy

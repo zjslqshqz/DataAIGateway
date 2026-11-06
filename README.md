@@ -59,7 +59,15 @@ docker compose up -d          # 直接拉取并运行制品镜像（+ PostgreSQL
 >
 > **数据库密码**：默认用内置 `db`（`postgres/postgres`）。要换密码，在 `.env` 设 `POSTGRES_PASSWORD`，应用的 `DATABASE_URL` 会自动跟随；**已有数据卷不会因改环境变量而改角色密码**（需 `docker compose exec db psql -U postgres -c "ALTER USER postgres PASSWORD '<新密码>';"`，或删卷重建）。用外部 PostgreSQL 时在 `.env` 设 `DATABASE_URL` 覆盖。详见 `.env.example`。
 
-镜像启动时会自动执行数据库迁移并创建默认租户。首次部署后创建一个用户即可登录：
+镜像启动时**自动执行数据库迁移**并创建默认租户。升级只需换镜像：
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+容器入口会先做启动检查（等待数据库可达、打印 schema 状态），随后由平台在监听端口前执行迁移；迁移失败、或库的 schema 高于当前镜像时，进程会**拒绝启动**并在日志给出原因（不会带着旧 schema 对外服务）。生产升级前先备份，步骤与回滚见 [`docs/upgrade-data-migration.md`](docs/upgrade-data-migration.md)。
+
+首次部署后创建一个用户即可登录：
 
 ```bash
 # 用 backend/ 的 platform-cli（连同一个数据库）
