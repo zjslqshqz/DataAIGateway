@@ -44,6 +44,7 @@ fn not_found(id: &str) -> ApiError {
         status: 404,
         code: 404,
         message: format!("api key `{id}` not found"),
+        ..ApiError::default()
     }
 }
 

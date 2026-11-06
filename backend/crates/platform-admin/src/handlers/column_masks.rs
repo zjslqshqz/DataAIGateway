@@ -18,6 +18,7 @@ fn not_found(id: &str) -> ApiError {
         status: 404,
         code: 404,
         message: format!("data source `{id}` not found"),
+        ..ApiError::default()
     }
 }
 

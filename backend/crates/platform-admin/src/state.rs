@@ -240,6 +240,7 @@ pub async fn require_auth(
                     status: 403,
                     code: 403,
                     message: "support access is read-only".to_string(),
+                    ..ApiError::default()
                 });
             }
 

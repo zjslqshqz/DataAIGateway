@@ -33,6 +33,7 @@ fn not_found(message: impl Into<String>) -> ApiError {
         status: 404,
         code: 404,
         message: message.into(),
+        ..ApiError::default()
     }
 }
 

@@ -10,9 +10,23 @@ use platform_core::PlatformError;
 #[derive(Debug, thiserror::Error)]
 pub enum GatewayError {
     /// Caller exceeded the global (or per-data-source) rate limit → HTTP 429.
-    /// The payload names the exhausted bucket: a data source id, or `__global__`.
-    #[error("rate limit exceeded for `{0}`")]
-    RateLimited(String),
+    /// `target` names the exhausted bucket; `retry_after_secs` is a positive
+    /// number so REST and MCP can tell the client when to retry (§10.3).
+    #[error("rate limit exceeded for `{target}`; retry after {retry_after_secs}s")]
+    RateLimited {
+        target: String,
+        retry_after_secs: u64,
+    },
+
+    /// A per-tool daily quota is exhausted → HTTP 429. Unlike a token bucket,
+    /// the budget resets at UTC midnight, so the payload carries both the
+    /// remaining count (0) and the reset timestamp (§10.3).
+    #[error("{message}")]
+    QuotaExceeded {
+        message: String,
+        quota_remaining: u64,
+        reset_at: String,
+    },
 
     /// Missing, malformed or invalid credentials → HTTP 401.
     #[error("missing or invalid credentials")]
@@ -31,10 +45,36 @@ impl GatewayError {
     /// HTTP status code for the admin / MCP HTTP surfaces.
     pub fn http_status(&self) -> u16 {
         match self {
-            GatewayError::RateLimited(_) => 429,
+            GatewayError::RateLimited { .. } | GatewayError::QuotaExceeded { .. } => 429,
             GatewayError::Unauthorized => 401,
             GatewayError::Forbidden => 403,
             GatewayError::Platform(e) => e.http_status(),
+        }
+    }
+
+    /// §10.3: the structured payload carried by both REST 429 responses and
+    /// MCP JSON-RPC errors. Non-429 errors return `None`.
+    pub fn rate_limit_data(&self) -> Option<serde_json::Value> {
+        match self {
+            GatewayError::RateLimited {
+                retry_after_secs, ..
+            } => Some(serde_json::json!({
+                "code": "rate_limited",
+                "retry_after_secs": retry_after_secs,
+                "quota_remaining": serde_json::Value::Null,
+                "reset_at": serde_json::Value::Null,
+            })),
+            GatewayError::QuotaExceeded {
+                quota_remaining,
+                reset_at,
+                ..
+            } => Some(serde_json::json!({
+                "code": "quota_exceeded",
+                "retry_after_secs": serde_json::Value::Null,
+                "quota_remaining": quota_remaining,
+                "reset_at": reset_at,
+            })),
+            _ => None,
         }
     }
 
@@ -51,7 +91,14 @@ mod tests {
 
     #[test]
     fn status_mapping() {
-        assert_eq!(GatewayError::RateLimited("ds".into()).http_status(), 429);
+        assert_eq!(
+            GatewayError::RateLimited {
+                target: "ds".into(),
+                retry_after_secs: 1,
+            }
+            .http_status(),
+            429
+        );
         assert_eq!(GatewayError::Unauthorized.http_status(), 401);
         assert_eq!(GatewayError::Forbidden.http_status(), 403);
         assert_eq!(

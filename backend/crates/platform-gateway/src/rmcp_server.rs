@@ -10,8 +10,8 @@ use platform_core::TenantContext;
 use platform_mcp_server::McpCatalog;
 use rmcp::{
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Extensions,
-        GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
+        Extensions, GetPromptRequestParams, GetPromptResponse, GetPromptResult, ListPromptsResult,
         ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
         Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
         ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ServerCapabilities,
@@ -81,12 +81,23 @@ impl RmcpServer {
         tenant: &TenantContext,
         name: &str,
         args: Value,
-    ) -> CallToolResult {
+    ) -> Result<CallToolResult, McpError> {
         match self.router.dispatch(name, args, tenant).await {
             // 与旧 handler 同形：结构化结果同时放进 structuredContent 与 text
             // （联邦按 structuredContent 取值，见 §18.3）。
-            Ok(value) => CallToolResult::structured(value),
-            Err(err) => CallToolResult::error(vec![ContentBlock::text(err.to_string())]),
+            Ok(value) => Ok(CallToolResult::structured(value)),
+            Err(err) => match err.rate_limit_data() {
+                // §10.3: rate/quota 429 携带 JSON-RPC data。
+                Some(data) => Err(McpError::new(
+                    ErrorCode(-32000),
+                    err.to_string(),
+                    Some(data),
+                )),
+                // 非 429 保持旧行为：工具结果内的文本错误。
+                None => Ok(CallToolResult::error(vec![ContentBlock::text(
+                    err.to_string(),
+                )])),
+            },
         }
     }
 
@@ -145,7 +156,7 @@ impl ServerHandler for RmcpServer {
         let args = Value::Object(request.arguments.unwrap_or_default());
         Ok(self
             .call_for(&tenant, request.name.as_ref(), args)
-            .await
+            .await?
             .into())
     }
 
@@ -280,6 +291,12 @@ mod tests {
             tool: &str,
             args: Value,
         ) -> Result<Value, GatewayError> {
+            if tool == "ds_limited" {
+                return Err(GatewayError::RateLimited {
+                    target: "ds".into(),
+                    retry_after_secs: 2,
+                });
+            }
             Ok(json!({"tool": tool, "args": args}))
         }
     }
@@ -339,10 +356,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rate_limit_errors_carry_json_rpc_data() {
+        let s = server();
+        let tenant = TenantContext::new("t1", Role::Admin);
+        let err = s
+            .call_for(&tenant, "ds_limited", json!({}))
+            .await
+            .unwrap_err();
+        let data = err.data.expect("429 data");
+        assert_eq!(data["retry_after_secs"], 2);
+        assert_eq!(data["code"], "rate_limited");
+    }
+
+    #[tokio::test]
     async fn dispatches_through_the_shared_router() {
         let s = server();
         let tenant = TenantContext::new("t1", Role::Admin);
-        let out = s.call_for(&tenant, "ds_echo", json!({"x":"hi"})).await;
+        let out = s
+            .call_for(&tenant, "ds_echo", json!({"x":"hi"}))
+            .await
+            .unwrap();
         assert_eq!(out.is_error, Some(false));
         let text = out
             .content

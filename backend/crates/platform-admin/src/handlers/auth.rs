@@ -92,6 +92,7 @@ fn too_many_requests() -> ApiError {
         status: 429,
         code: 429,
         message: "too many login attempts, please retry later".to_string(),
+        ..ApiError::default()
     }
 }
 
