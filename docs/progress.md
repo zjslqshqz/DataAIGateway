@@ -1029,6 +1029,13 @@ docker compose up -d          # 界面 http://<host>:8080
 95. **PG / MySQL 显式非法 schema 容器用例（2026-11-06，T-03）**：在既有 `describe_table_containers.rs` 两个真实容器用例中补 3 条断言（`list_tables` / `describe_table` / `sample_data`，显式 `schema=nope` → `missing_schema`）。
     - **验证**：`cargo test -p platform-datasource --test describe_table_containers -- --ignored --test-threads=1` **2 passed**（PG + MySQL）；clippy 全绿。**反向**：把 9 处存在性判断改为 `if false && …` ⇒ 两个用例均 FAILED（`unwrap_err` 得到 `[]`）。
 
+96. **新功能 e2e（2026-11-06，T-02）**：新增 3 条真实栈用例（54 tests 全量通过）：
+    - 标签：两个带标签数据源 → 列表展示 → 多标签 **AND** 筛选 → 设置页改名后列表同步；
+    - 令牌：创建 → PATCH 改名 → rotate 新明文出现且不同于旧值；创建时间列不再输出原始 ISO；
+    - 脱敏：设置页建策略（email/全掩码）→ 数据源绑定 → 继承规则可见 → 本地同名列出现「覆盖策略」。
+    - 顺带给数据源列表搜索按钮加 `ds-search` testid（原 `getByRole` 在 CI 上无法命中）。
+    - **验证**：`playwright test --list` 54 tests；CI `e2e-ci` **success [2m38s]**。首跑经历三次修正（Escape 关抽屉、筛选需点搜索、按钮 testid），最终全绿。
+
 ---
 
 ## 8. 配置与环境变量
