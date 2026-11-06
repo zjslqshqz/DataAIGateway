@@ -1006,6 +1006,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **324 passed**（新增 `time` 3 条）；真 PG16 `repos` **29 passed**；`pnpm --dir frontend verify` 全绿。**反向**：把 `start_of_day` 退回 UTC 零点 ⇒ `day_boundary_follows_the_configured_zone` FAILED，恢复后 3/3 通过。
     - **未验证**：DST 的 23/25 小时日未用真实数据回归；切换时区当天的用量桶重叠未压测；审计 / 看板 e2e 未实跑。
 
+90. **列脱敏策略集与绑定（2026-11-06，§37）**：新增 `mask_policies` / `mask_policy_rules` 与 `datasources.mask_policy_id`；策略是**引用**，改规则下一次调用即生效；生效集合 = 策略规则 ∪ 本地 `column_masks`，同名**本地优先**。API：`/api/v1/mask-policies` CRUD（被绑定删除 409）、`GET/PUT /api/v1/datasources/{id}/mask-policy`。
+    - 迁移 `019_mask_policies.sql`；`ColumnMaskRepo::effective_list` 单条 UNION（策略 prio 0 / 本地 prio 1），gateway `DbMaskProvider` 改读它，执行点不变。
+    - 前端：设置页「脱敏策略」CRUD（名称 + 列规则）；数据源「列脱敏」抽屉增加绑定下拉、继承规则展示与「覆盖策略」标记。
+    - **验证**：`cargo fmt --all --check` / `clippy -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace --lib` **324 passed**；真 PG16 `repos` **30 passed**（新增 `mask_policy_binding_merge_and_delete_guard`，干净库实跑）。**反向**：把策略 JOIN 改成恒假 ⇒ 该用例 FAILED（left 0 / right 2），恢复后转绿。`pnpm --dir frontend verify` 全绿。
+    - **未验证**：HTTP 层策略 CRUD 未加独立用例（存储层覆盖合并 / 绑定 / 删除守卫）；e2e 未加（本地无完整栈）。
+
 ---
 
 ## 8. 配置与环境变量

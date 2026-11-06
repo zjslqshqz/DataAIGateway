@@ -88,6 +88,11 @@ impl AdminState {
     pub fn tags(&self) -> platform_storage::TagRepo {
         platform_storage::TagRepo::new(self.datasources.pool().clone())
     }
+
+    /// Mask-policy sets over the same pool (§37).
+    pub fn mask_policies(&self) -> platform_storage::MaskPolicyRepo {
+        platform_storage::MaskPolicyRepo::new(self.datasources.pool().clone())
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         datasources: DataSourceRepo,

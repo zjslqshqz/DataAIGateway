@@ -69,6 +69,42 @@
             </a-table-column>
           </a-table>
         </a-tab-pane>
+        <a-tab-pane key="masks" :tab="$t('settings.maskPolicies')">
+          <div class="tag-toolbar">
+            <a-button type="primary" data-testid="mask-policy-create" @click="openPolicyCreate">
+              {{ $t('settings.maskPolicyCreate') }}
+            </a-button>
+          </div>
+          <a-table
+            :data-source="policies"
+            row-key="id"
+            size="small"
+            :pagination="false"
+            :loading="policyLoading"
+            :locale="{ emptyText: $t('settings.maskPoliciesEmpty') }"
+            data-testid="mask-policies-table"
+          >
+            <a-table-column key="name" :title="$t('settings.maskPolicyName')" data-index="name" />
+            <a-table-column
+              key="rules"
+              :title="$t('settings.maskPolicyRules')"
+              data-index="rule_count"
+              :width="140"
+            />
+            <a-table-column key="actions" :title="$t('common.actions')" :width="180">
+              <template #default="{ record }">
+                <a @click="openPolicyEdit(record)">{{ $t('common.edit') }}</a>
+                <a-divider type="vertical" />
+                <a-popconfirm
+                  :title="$t('settings.maskPolicyDeleteConfirm', { name: record.name })"
+                  @confirm="onPolicyDelete(record)"
+                >
+                  <a class="danger">{{ $t('common.delete') }}</a>
+                </a-popconfirm>
+              </template>
+            </a-table-column>
+          </a-table>
+        </a-tab-pane>
       </a-tabs>
     </a-card>
 
@@ -81,11 +117,43 @@
     >
       <a-input v-model:value="tagRenameTo" data-testid="settings-tag-rename-input" />
     </a-modal>
+
+    <a-modal
+      v-model:open="policyOpen"
+      :title="policyEditing ? $t('common.edit') : $t('settings.maskPolicyCreate')"
+      :confirm-loading="policySaving"
+      :ok-text="$t('common.save')"
+      :cancel-text="$t('common.cancel')"
+      width="560"
+      @ok="onPolicySave"
+    >
+      <a-form layout="vertical">
+        <a-form-item :label="$t('settings.maskPolicyName')">
+          <a-input v-model:value="policyForm.name" :maxlength="64" data-testid="mask-policy-name" />
+        </a-form-item>
+        <a-form-item :label="$t('settings.maskPolicyRules')">
+          <div v-for="(rule, idx) in policyForm.rules" :key="idx" class="rule-row">
+            <a-input v-model:value="rule.column" :placeholder="$t('masks.column')" />
+            <a-select v-model:value="rule.strategy" style="width: 140px">
+              <a-select-option v-for="item in STRATEGIES" :key="item" :value="item">
+                {{ $t(`masks.strategies.${item}`) }}
+              </a-select-option>
+            </a-select>
+            <a class="danger" @click="policyForm.rules.splice(idx, 1)">
+              {{ $t('common.delete') }}
+            </a>
+          </div>
+          <a-button size="small" data-testid="mask-policy-add-rule" @click="addPolicyRule">
+            {{ $t('settings.maskPolicyAddRule') }}
+          </a-button>
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </PageContainer>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
@@ -93,6 +161,18 @@ import AsyncState from '@/components/AsyncState.vue'
 import ThemeSettings from './theme.vue'
 import * as settingsApi from '@/api/settings'
 import { deleteTag, listTags, renameTag, type TagItem } from '@/api/tags'
+import {
+  createPolicy,
+  deletePolicy,
+  getPolicy,
+  listPolicies,
+  updatePolicy,
+  type MaskPolicySummary,
+  type MaskRule,
+  type MaskStrategy,
+} from '@/api/maskPolicies'
+
+const STRATEGIES: MaskStrategy[] = ['full', 'partial', 'null']
 import type { SystemSettings } from '@/types/settings'
 
 const { t } = useI18n()
@@ -108,6 +188,13 @@ const tagLoading = ref(false)
 const tagRenameOpen = ref(false)
 const tagRenameTo = ref('')
 const tagRenaming = ref('')
+
+const policies = ref<MaskPolicySummary[]>([])
+const policyLoading = ref(false)
+const policyOpen = ref(false)
+const policySaving = ref(false)
+const policyEditing = ref<MaskPolicySummary | null>(null)
+const policyForm = reactive<{ name: string; rules: MaskRule[] }>({ name: '', rules: [] })
 
 async function load() {
   loading.value = true
@@ -136,6 +223,61 @@ function openTagRename(record: TagItem) {
   tagRenaming.value = record.name
   tagRenameTo.value = record.name
   tagRenameOpen.value = true
+}
+
+async function loadPolicies() {
+  policyLoading.value = true
+  try {
+    policies.value = (await listPolicies()).items
+  } catch {
+    policies.value = []
+  } finally {
+    policyLoading.value = false
+  }
+}
+
+function addPolicyRule() {
+  policyForm.rules.push({ column: '', strategy: 'full' })
+}
+
+function openPolicyCreate() {
+  policyEditing.value = null
+  policyForm.name = ''
+  policyForm.rules = []
+  policyOpen.value = true
+}
+
+async function openPolicyEdit(record: MaskPolicySummary) {
+  const detail = await getPolicy(record.id)
+  policyEditing.value = record
+  policyForm.name = detail.name
+  policyForm.rules = detail.rules.map((rule) => ({ ...rule }))
+  policyOpen.value = true
+}
+
+async function onPolicySave() {
+  policySaving.value = true
+  try {
+    const body = {
+      name: policyForm.name.trim(),
+      rules: policyForm.rules
+        .filter((rule) => rule.column.trim())
+        .map((rule) => ({ column: rule.column.trim(), strategy: rule.strategy })),
+    }
+    if (policyEditing.value) await updatePolicy(policyEditing.value.id, body)
+    else await createPolicy(body)
+    policyOpen.value = false
+    message.success(t('settings.maskPolicySaved'))
+    await loadPolicies()
+  } finally {
+    policySaving.value = false
+  }
+}
+
+async function onPolicyDelete(record: MaskPolicySummary) {
+  await deletePolicy(record.id)
+  message.success(t('settings.maskPolicyDeleted'))
+  await loadPolicies()
 }
 
 async function onTagRename() {
@@ -180,6 +322,7 @@ async function onThemeChange(theme: string) {
 onMounted(() => {
   void load()
   void loadTags()
+  void loadPolicies()
 })
 </script>
 
@@ -194,5 +337,12 @@ onMounted(() => {
 
 .danger {
   color: var(--app-error);
+}
+
+.rule-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 </style>

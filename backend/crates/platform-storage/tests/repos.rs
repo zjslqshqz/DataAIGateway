@@ -18,11 +18,12 @@ use platform_core::{
 };
 use platform_storage::{
     count_expired, count_expired_for_tenant, migrator, purge_once, purge_tenant_once, ApiKeyRepo,
-    AuditQuery, AuditRepo, AuditSort, DataSourceFilter, DataSourceRecord, DataSourceRepo,
-    DataSourceSort, ExternalTargetRepo, ExternalTransport, NewApiKey, NewAuditLog,
-    NewExternalTarget, NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo,
-    SortDirection, SortSpec, TagDeleteOutcome, TagRenameOutcome, TagRepo, TenantCascadeCounts,
-    TenantRepo, TenantSort, ToolPolicyRepo, UserRepo, UserSort, CSV_HEADER,
+    AuditQuery, AuditRepo, AuditSort, ColumnMask, ColumnMaskRepo, DataSourceFilter,
+    DataSourceRecord, DataSourceRepo, DataSourceSort, DeletePolicyOutcome, ExternalTargetRepo,
+    ExternalTransport, MaskPolicyRepo, MaskStrategy, NewApiKey, NewAuditLog, NewExternalTarget,
+    NewTenant, NewToolPolicy, NewUser, RoleGrantRepo, SettingsRepo, SortDirection, SortSpec,
+    TagDeleteOutcome, TagRenameOutcome, TagRepo, TenantCascadeCounts, TenantRepo, TenantSort,
+    ToolPolicyRepo, UserRepo, UserSort, CSV_HEADER,
 };
 use sqlx::PgPool;
 
@@ -1906,5 +1907,114 @@ async fn api_key_expiry_rotation_and_metadata_patch() {
     assert!(
         repo.verify(&rotated.raw_key).await.unwrap().is_some(),
         "metadata patch must not rotate the secret"
+    );
+}
+
+/// §37: policy rules merge with local masks (local wins), binding is a live
+/// reference, and a bound policy cannot be deleted.
+#[tokio::test]
+async fn mask_policy_binding_merge_and_delete_guard() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "mask-tenant"))
+        .await
+        .unwrap();
+    let other = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "mask-other"))
+        .await
+        .unwrap();
+    let sources = DataSourceRepo::new(pool.clone());
+    let masks = ColumnMaskRepo::new(pool.clone());
+    let policies = MaskPolicyRepo::new(pool.clone());
+
+    let bound = sample_source(&uid(), &tenant.id, "mask-bound");
+    sources.save(&bound).await.unwrap();
+    let free = sample_source(&uid(), &tenant.id, "mask-free");
+    sources.save(&free).await.unwrap();
+
+    let policy = policies
+        .create(
+            &tenant.id,
+            "pii",
+            &[
+                ColumnMask {
+                    column: "email".into(),
+                    strategy: MaskStrategy::Full,
+                    updated_at: None,
+                },
+                ColumnMask {
+                    column: "phone".into(),
+                    strategy: MaskStrategy::Partial,
+                    updated_at: None,
+                },
+            ],
+        )
+        .await
+        .unwrap();
+
+    assert!(policies
+        .bind(&tenant.id, &bound.id, Some(&policy.id))
+        .await
+        .unwrap());
+    assert_eq!(
+        policies.binding(&tenant.id, &bound.id).await.unwrap(),
+        Some(policy.id.clone())
+    );
+
+    let effective = masks.effective_list(&tenant.id, &bound.id).await.unwrap();
+    assert_eq!(effective.len(), 2, "policy rules apply to a bound source");
+    assert!(masks
+        .effective_list(&tenant.id, &free.id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Local override wins on the same column (§37.3).
+    masks
+        .replace(
+            &tenant.id,
+            &bound.id,
+            &[ColumnMask {
+                column: "email".into(),
+                strategy: MaskStrategy::Null,
+                updated_at: None,
+            }],
+        )
+        .await
+        .unwrap();
+    let effective = masks.effective_list(&tenant.id, &bound.id).await.unwrap();
+    let email = effective
+        .iter()
+        .find(|mask| mask.column == "email")
+        .unwrap();
+    assert_eq!(email.strategy, MaskStrategy::Null);
+    let phone = effective
+        .iter()
+        .find(|mask| mask.column == "phone")
+        .unwrap();
+    assert_eq!(phone.strategy, MaskStrategy::Partial);
+
+    // Bound policy cannot be deleted.
+    assert_eq!(
+        policies.delete(&tenant.id, &policy.id).await.unwrap(),
+        DeletePolicyOutcome::Bound(1)
+    );
+
+    // Unbinding drops the inherited rules but keeps the local override.
+    assert!(policies.bind(&tenant.id, &bound.id, None).await.unwrap());
+    let local_only = masks.effective_list(&tenant.id, &bound.id).await.unwrap();
+    assert_eq!(local_only.len(), 1);
+    assert_eq!(local_only[0].column, "email");
+
+    // Cross-tenant binding is refused.
+    let foreign = policies.create(&other.id, "foreign", &[]).await.unwrap();
+    assert!(!policies
+        .bind(&tenant.id, &bound.id, Some(&foreign.id))
+        .await
+        .unwrap());
+
+    assert_eq!(
+        policies.delete(&tenant.id, &policy.id).await.unwrap(),
+        DeletePolicyOutcome::Deleted
     );
 }

@@ -57,6 +57,44 @@ impl ColumnMaskRepo {
         Self { pool }
     }
 
+    /// Effective mask set for dispatch (§37.3): policy rules first, then
+    /// source-level rows, with the latter winning on the same column.
+    pub async fn effective_list(
+        &self,
+        tenant_id: &str,
+        datasource_id: &str,
+    ) -> Result<Vec<ColumnMask>, PlatformError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT column_name, strategy FROM ( \
+               SELECT r.column_name, r.strategy, 0 AS priority \
+               FROM datasources d \
+               JOIN mask_policy_rules r ON r.policy_id = d.mask_policy_id \
+               WHERE d.tenant_id = $1 AND d.id = $2 \
+               UNION ALL \
+               SELECT column_name, strategy, 1 AS priority \
+               FROM column_masks WHERE tenant_id = $1 AND datasource_id = $2 \
+             ) merged ORDER BY column_name, priority",
+        )
+        .bind(tenant_id)
+        .bind(datasource_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut merged = std::collections::BTreeMap::new();
+        for (column, strategy) in rows {
+            if let Some(strategy) = MaskStrategy::parse(&strategy) {
+                merged.insert(column, strategy);
+            }
+        }
+        Ok(merged
+            .into_iter()
+            .map(|(column, strategy)| ColumnMask {
+                column,
+                strategy,
+                updated_at: None,
+            })
+            .collect())
+    }
+
     /// All masks of one data source, ordered by column name.
     pub async fn list(
         &self,

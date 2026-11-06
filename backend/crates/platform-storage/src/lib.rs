@@ -24,6 +24,7 @@ pub mod bootstrap;
 pub mod column_mask;
 pub mod datasource;
 pub mod external_target;
+pub mod mask_policy;
 pub mod page;
 pub mod quota;
 pub mod retention;
@@ -49,6 +50,7 @@ pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo, DataSou
 pub use external_target::{
     ExternalTarget, ExternalTargetRepo, ExternalTransport, NewExternalTarget,
 };
+pub use mask_policy::{DeletePolicyOutcome, MaskPolicy, MaskPolicyRepo, MaskPolicySummary};
 pub use page::Page;
 pub use quota::QuotaRepo;
 pub use quota::{UsageBucket, UsageSummary};
