@@ -120,6 +120,11 @@ fn schema_for(base: &str) -> Value {
             "properties": {
                 "sql": { "type": "string" },
                 "limit": { "type": "integer", "minimum": 1 },
+                "max_bytes": {
+                    "type": "integer",
+                    "minimum": 1024,
+                    "description": "Per-call byte budget for the returned rows. Must not exceed the policy limit."
+                },
                 "cursor": {
                     "type": "string",
                     "description": "Opaque continuation cursor from a previous truncated execute_query result. Resend the original sql with it."
@@ -220,7 +225,12 @@ fn output_schema_for(base: &str) -> Option<Value> {
                 "row_count": { "type": "integer" },
                 "truncated": { "type": "boolean" },
                 "duration_ms": { "type": "integer" },
-                "next_cursor": { "type": ["string", "null"] }
+                "next_cursor": { "type": ["string", "null"] },
+                "truncation_reason": { "type": ["string", "null"] },
+                "no_cursor_reason": { "type": ["string", "null"] },
+                "largest_row_bytes": { "type": ["integer", "null"] },
+                "response_bytes": { "type": "integer" },
+                "effective_max_bytes": { "type": "integer" }
             }
         }),
         "sample_data" => json!({
@@ -465,7 +475,31 @@ impl DatabaseTools {
 
         let adapter = handle.adapter();
         let limit = self.row_limit(args, &policy);
-        let max_bytes = policy.bytes_limit(self.limits.max_bytes);
+        let policy_max_bytes = policy.bytes_limit(self.limits.max_bytes);
+        let effective_max_bytes = if base == "execute_query" {
+            match args.get("max_bytes") {
+                None => policy_max_bytes,
+                Some(value) => {
+                    let requested = value.as_u64().ok_or_else(|| {
+                        PlatformError::BadRequest("max_bytes must be an integer".into())
+                    })? as usize;
+                    if requested < 1024 {
+                        return Err(PlatformError::BadRequest(
+                            "max_bytes must be at least 1024".into(),
+                        ));
+                    }
+                    if requested > policy_max_bytes {
+                        return Err(PlatformError::BadRequest(format!(
+                            "max_bytes_exceeds_limit: requested={requested}, \
+                             limit={policy_max_bytes}, effective_max_bytes={policy_max_bytes}"
+                        )));
+                    }
+                    requested
+                }
+            }
+        } else {
+            policy_max_bytes
+        };
         let schema = opt_str(args, "schema");
 
         // A policy may cap the wall-clock for the whole call; the adapter's own
@@ -507,7 +541,7 @@ impl DatabaseTools {
                             &exec_sql,
                             QueryLimits {
                                 max_rows: limit,
-                                max_bytes,
+                                max_bytes: effective_max_bytes,
                             },
                         )
                         .await?;
@@ -533,11 +567,16 @@ impl DatabaseTools {
 
         match tokio::time::timeout(Duration::from_secs(timeout), call).await {
             Ok(result) => {
-                let mut value = enforce_byte_limit(result?, max_bytes);
+                let mut value = enforce_byte_limit(result?, effective_max_bytes);
                 if let Some((sql, offset)) = continuation {
-                    if cursor_capable(handle.db_type(), &sql) {
-                        attach_next_cursor(&mut value, datasource_id, &sql, offset);
-                    }
+                    decorate_execute_query(
+                        &mut value,
+                        datasource_id,
+                        &sql,
+                        offset,
+                        effective_max_bytes,
+                        handle.db_type(),
+                    );
                 }
                 Ok(value)
             }
@@ -1166,22 +1205,54 @@ fn page_sql(db: DatabaseType, sql: &str, offset: usize) -> String {
     }
 }
 
-/// Append next_cursor after byte-limit enforcement, so the offset counts the
-/// rows the caller actually received.
-fn attach_next_cursor(value: &mut Value, datasource_id: &str, sql: &str, offset: usize) {
-    let truncated = value
+/// §19.1.1: add budget / truncation metadata after byte-limit enforcement, so
+/// the cursor offset counts the rows the caller actually received.
+fn decorate_execute_query(
+    value: &mut Value,
+    datasource_id: &str,
+    sql: &str,
+    offset: usize,
+    effective_max_bytes: usize,
+    db: DatabaseType,
+) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    map.insert("effective_max_bytes".into(), json!(effective_max_bytes));
+
+    let truncated = map
         .get("truncated")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let row_count = value.get("row_count").and_then(Value::as_u64).unwrap_or(0) as usize;
-    if !truncated || row_count == 0 {
-        return;
+    if truncated {
+        if map
+            .get("truncation_reason")
+            .and_then(Value::as_str)
+            .is_none()
+        {
+            map.insert("truncation_reason".into(), json!("byte_budget"));
+        }
+        let row_count = map.get("row_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+        if cursor_capable(db, sql) && row_count > 0 {
+            map.insert(
+                "next_cursor".into(),
+                json!(encode_cursor(datasource_id, sql, offset + row_count)),
+            );
+        } else {
+            map.insert("next_cursor".into(), Value::Null);
+            let reason = if cursor_capable(db, sql) {
+                "byte_budget_zero_rows"
+            } else {
+                "statement_not_paginable"
+            };
+            map.insert("no_cursor_reason".into(), json!(reason));
+        }
     }
+
+    // response_bytes excludes itself: serialise the object before inserting it.
+    let bytes = serde_json::to_string(&value).map(|s| s.len()).unwrap_or(0);
     if let Some(map) = value.as_object_mut() {
-        map.insert(
-            "next_cursor".into(),
-            json!(encode_cursor(datasource_id, sql, offset + row_count)),
-        );
+        map.insert("response_bytes".into(), json!(bytes));
     }
 }
 
@@ -1408,6 +1479,98 @@ mod tests {
         assert_eq!(third["rows"], json!([[5]]));
         assert_eq!(third["truncated"], json!(false));
         assert!(third.get("next_cursor").is_none());
+    }
+
+    #[tokio::test]
+    async fn max_bytes_over_policy_is_rejected() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let err = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": "SELECT 1", "max_bytes": 6 * 1024 * 1024 }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)));
+        assert!(err.to_string().contains("max_bytes_exceeds_limit"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn max_bytes_below_the_floor_is_rejected() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let err = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": "SELECT 1", "max_bytes": 1 }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)));
+        assert!(err.to_string().contains("at least 1024"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn execute_query_reports_row_limit_truncation() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let sql =
+            "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 5) \
+                   SELECT n FROM seq ORDER BY n";
+        let value = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": sql, "limit": 2 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["truncated"], json!(true));
+        assert_eq!(value["truncation_reason"], json!("row_limit"));
+        assert!(value["next_cursor"].is_string());
+        assert!(value["effective_max_bytes"].as_u64().unwrap() >= 1024);
+        assert!(value["response_bytes"].as_u64().unwrap() > 0);
+    }
+
+    #[tokio::test]
+    async fn execute_query_reports_zero_row_byte_budget() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let value = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": "SELECT hex(randomblob(2000))", "max_bytes": 1024 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["truncated"], json!(true));
+        assert_eq!(value["truncation_reason"], json!("byte_budget"));
+        assert_eq!(value["next_cursor"], Value::Null);
+        assert_eq!(value["no_cursor_reason"], json!("byte_budget_zero_rows"));
+        assert!(value["largest_row_bytes"].as_u64().unwrap() > 1024);
+    }
+
+    #[tokio::test]
+    async fn response_bytes_excludes_itself() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let value = tools
+            .call(
+                &ctx,
+                "prod-pg_execute_query",
+                &json!({ "sql": "SELECT 1", "max_bytes": 1024 }),
+            )
+            .await
+            .unwrap();
+        let mut copy = value.clone();
+        copy.as_object_mut().unwrap().remove("response_bytes");
+        let expected = serde_json::to_string(&copy).unwrap().len() as u64;
+        assert_eq!(value["response_bytes"], json!(expected));
+        assert_eq!(value["effective_max_bytes"], json!(1024));
     }
 
     #[tokio::test]
