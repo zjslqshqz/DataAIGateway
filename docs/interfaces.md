@@ -428,11 +428,11 @@ impl DatabaseTools {
 }
 ```
 
-base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）、`inspect_metadata`（§41）与 `sample_tables`（§42）。
+base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）、`inspect_metadata`（§41）、`sample_tables`（§42）与 `table_stats`（§43）。
 
 > **第 1 批增补（2026-11-06 冻结）**：新增第 7 个 per-data-source 工具 `<ds>_search_schema_page`（§8.4），以及**全局工具** `gateway_status`（无 `<ds>_` 前缀，§8.5）。原 6 个工具的名称、入参、返回形状不变。
 >
-> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）与第 9 个 `<ds>_sample_tables`（§42）；`BASE_TOOLS` 由 7 个增至 9 个。
+> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）、第 9 个 `<ds>_sample_tables`（§42）与第 10 个 `<ds>_table_stats`（§43）；`BASE_TOOLS` 由 7 个增至 10 个。
 
 ### 8.3 `allowed_schemas` 生效语义（M11 B1，2026-10-28 冻结）
 
@@ -524,7 +524,7 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 - `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
   **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
-- `tool_total` 仅统计 **9 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata` / `sample_tables`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
+- `tool_total` 仅统计 **10 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata` / `sample_tables` / `table_stats`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
 - `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；前两者按 `scope` 互斥（`key` → `datasource_not_found`，`tenant` → `no_datasource`），其余按顺序。
 - `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户；不得借 `reason` 暗示作用域外资源是否存在。
 - `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。
@@ -3021,3 +3021,65 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 - 预算：把 `max_bytes` 设为只够第一张表，第二张起 `budget_exceeded`、顶层 `truncated = true`。
 - 脱敏：对其中一列配置 `full`，两表同名列都必须被打码。
 - **反向**：把表级失败改成整单失败 ⇒ 混合用例变红；去掉预算判定 ⇒ 超预算用例变红。
+
+## 43. `table_stats`（2026-11-09 冻结，additive）
+
+### 43.1 工具与可见性
+
+- 工具名：`<ds>_table_stats`，第 **10** 个 per-data-source 只读工具；加入 `BASE_TOOLS`。
+- 可见性、策略、租户硬边界与审计复用现有路径；跨租户 404。
+- 单表统计，不返回行数据。
+
+### 43.2 入参
+
+```json
+{
+  "schema": "public",
+  "table": "users",
+  "checksum": false
+}
+```
+
+- `schema`：可选；解析、白名单与存在性同 §41.2。
+- `table`：必填 plain identifier（同 `safe_ident` 字符集）；不存在 ⇒ `BadRequest: table_not_found`。
+- `checksum`：可选，缺省 `false`；仅 MySQL 在 `true` 时执行 `CHECKSUM TABLE`，其它方言返回 `checksum = null`（不报错）。
+
+### 43.3 出参
+
+```json
+{
+  "schema": "public",
+  "table": "users",
+  "engine": "InnoDB",
+  "estimated_rows": 123,
+  "data_length": 16384,
+  "index_length": 0,
+  "auto_increment": 42,
+  "checksum": null
+}
+```
+
+- 所有字段固定出现；不支持的能力返回 `null`。
+- `estimated_rows`：MySQL `TABLE_ROWS`、PG `reltuples`（估算）、SQLite `null`；口径同 §15.2。
+- `data_length` / `index_length`：MySQL 对应列，PG 用 `pg_relation_size` / `pg_indexes_size`，SQLite `null`；单位字节。
+- `engine` / `auto_increment`：MySQL 对应列；PG / SQLite `null`。
+- `checksum`：MySQL `CHECKSUM TABLE` 的十进制字符串（避免 JS 精度问题）；未请求或非 MySQL 为 `null`。
+
+### 43.4 安全与限制
+
+- 表名先过 plain identifier 校验；schema 过滤先于统计查询。
+- `checksum=true` 在 MySQL 上可能扫表，受工具策略 `timeout_secs` 约束；失败按普通工具错误返回。
+- 不新增 SQL 拼接入口；PG / SQLite 不执行额外统计 SQL 时返回 `null`。
+
+### 43.5 兼容性
+
+- 纯加法；`BASE_TOOLS` 由 9 个增至 10 个，`gateway_status.tool_total`、前端工具清单与 Skill 同步。
+- 无迁移、无 schema 变更。
+
+### 43.6 验收与反向用例
+
+- MySQL 容器：建带主键、二级索引、AUTO_INCREMENT 的表；`checksum=false` 断言 engine / estimated_rows / data_length / index_length / auto_increment，`checksum=true` 返回非空字符串。
+- PG 容器：断言 `data_length` / `index_length` 非空、`engine` / `auto_increment` / `checksum` 为 null。
+- SQLite：所有统计字段为 null，但 schema/table 仍返回。
+- 白名单 / 不存在表：隐藏 schema 的 `table_stats` 必须 `Forbidden`；未知表 `table_not_found`。
+- **反向**：去掉 schema 白名单检查 ⇒ 隐藏 schema 可读；去掉 `checksum` 条件 ⇒ `checksum=false` 仍扫表 / 返回非 null。
