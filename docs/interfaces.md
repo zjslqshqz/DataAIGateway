@@ -3205,7 +3205,18 @@ MCP：
 }
 ```
 
-- `error.code` 仍是 JSON-RPC 协议码；业务码只在 `error.data`。
+- **429**：仍返回 JSON-RPC error（协议码 -32000）；`error.data` 保留旧 `retry_after_secs` / `quota_remaining` / `reset_at`，并补 `retryable` 与 `details`。
+- **非 429**：**保持 tool-result 语义**，不改成 JSON-RPC error：
+  ```json
+  {
+    "content": [{ "type": "text", "text": "SQL rejected by read-only guard: ..." }],
+    "structuredContent": {
+      "error": { "code": "sql_rejected", "retryable": false, "details": { "reason": "write_statement" } }
+    },
+    "isError": true
+  }
+  ```
+  客户端忽略 `structuredContent` 时行为与旧版完全一致；读新字段时与 HTTP `data.error` 同码同 details。
 
 ### 45.2 词表与 details（冻结）
 
@@ -3259,5 +3270,5 @@ S2 / S3 各自独立 PR，本契约已冻结其形状。
 - 穷举 `PlatformError` / `GatewayError` / 自定义 `ApiError` 变体 → 19 个业务码唯一、`retryable` 与 HTTP 状态固定；未知变体回落 `internal_error`。
 - HTTP 400/401/403/404/409/429/500 各一条 golden：`data.error.code` 存在、旧 `code` / `message` 逐字不变。
 - 429：`data.error.details` 与顶层 `retry_after_secs` / `quota_remaining` / `reset_at` 数值一致。
-- MCP：协议码仍为 -32602 / -32603 等；`error.data.code` 与 REST 同码。
+- MCP：429 的 `error.data.code` 与 REST 同码；非 429 的 `structuredContent.error.code` 与 REST 同码，且 `isError=true`、文本内容不变。
 - **反向**：去掉 `data.error` ⇒ 新客户端用例变红；把 message 改成随机文案 ⇒ 业务码断言仍绿。

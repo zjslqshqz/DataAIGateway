@@ -67,7 +67,7 @@
 }
 ```
 
-- `error.code` 保持 JSON-RPC 协议码（-32602 invalid params / -32603 internal / 其它）；业务码放 `error.data.code`。
+- `error.code` 保持 JSON-RPC 协议码（-32602 invalid params / -32603 internal / 其它）；429 业务码放 `error.data.code`，非 429 保持 tool-result 语义，业务码放 `structuredContent.error`（2026-11-09 定稿，避免把工具执行错误升级为协议异常）。
 - 不改 `error.message` 的现有文案；客户端可继续读，但应改用 `data.code`。
 
 ## 4. 业务码词表（提案）
