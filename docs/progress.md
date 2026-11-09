@@ -1100,6 +1100,8 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：同一 schema 连续两次快照 hash 相同；`ALTER TABLE ADD COLUMN` 后 hash 变化；隐藏 schema 经 `inspect_metadata` 路径返回 Forbidden。
     - **未执行**：e2e / 镜像（本次无对应改动）。
 
+110. **B3-03 结构化错误码设计提案（2026-11-09，未开工）**：新增 `docs/design-structured-error-codes.md`。现状 `code` 等于 HTTP 状态码、只能靠 message 区分；提案为 additive：保留状态码与旧 envelope，新增 `data.error.{code,message,retryable,details}`，MCP 业务码放 `error.data.code`，附 18 个候选业务码、三期迁移与反向用例。**未冻结契约、未改代码**，待评审确认 data 形状 / 词表 / details 范围后再开 S1。
+
 ---
 
 ## 8. 配置与环境变量
