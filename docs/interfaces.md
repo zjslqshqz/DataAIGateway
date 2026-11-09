@@ -3217,6 +3217,7 @@ MCP：
 | `credential_not_found` | `CredentialNotFound` | 404 | false | `datasource_id: string` |
 | `tool_not_found` | `ToolNotFound` | 404 | false | `tool: string` |
 | `transaction_not_found` | `TransactionNotFound` | 404 | false | `{}` |
+| `not_found` | 自定义 `ApiError` 404（tags / api-keys / tenants / support-sessions 等） | 404 | false | `resource: string\|null` |
 | `sql_rejected` | `SqlRejected` | 400 | false | `reason: string` |
 | `sql_parse_error` | `SqlParseError` | 400 | false | `position: integer\|null` |
 | `invalid_argument` | `BadRequest` | 400 | false | `field: string\|null` |
@@ -3255,7 +3256,7 @@ S2 / S3 各自独立 PR，本契约已冻结其形状。
 
 ### 45.5 验收与反向用例
 
-- 穷举 `PlatformError` / `GatewayError` 变体 → 18 个业务码唯一、`retryable` 与 HTTP 状态固定；未知变体回落 `internal_error`。
+- 穷举 `PlatformError` / `GatewayError` / 自定义 `ApiError` 变体 → 19 个业务码唯一、`retryable` 与 HTTP 状态固定；未知变体回落 `internal_error`。
 - HTTP 400/401/403/404/409/429/500 各一条 golden：`data.error.code` 存在、旧 `code` / `message` 逐字不变。
 - 429：`data.error.details` 与顶层 `retry_after_secs` / `quota_remaining` / `reset_at` 数值一致。
 - MCP：协议码仍为 -32602 / -32603 等；`error.data.code` 与 REST 同码。

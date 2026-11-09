@@ -82,6 +82,7 @@
 | `credential_not_found` | `CredentialNotFound` | 404 | false | `datasource_id` |
 | `tool_not_found` | `ToolNotFound` | 404 | false | `tool` |
 | `transaction_not_found` | `TransactionNotFound` | 404 | false | —（不泄露存在性） |
+| `not_found` | 自定义 `ApiError` 404（tags / api-keys / tenants / support-sessions 等） | 404 | false | `resource`（可选） |
 | `sql_rejected` | `SqlRejected` | 400 | false | `reason`（类别，不含完整 SQL） |
 | `sql_parse_error` | `SqlParseError` | 400 | false | `position`（可选） |
 | `invalid_argument` | `BadRequest` | 400 | false | `field`（可选） |
