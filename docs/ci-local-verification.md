@@ -18,13 +18,18 @@
 | 原 CI 作业 | 本地命令（在仓库根执行） |
 |---|---|
 | `cnb-config-ci` | `docker run --rm -v "$PWD":/work:ro -w /work debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad bash -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3-yaml && python3 ...'`（解析 YAML + 对所有 `script` 执行 `bash -n`）；`sh -n deploy/ci/*.sh` |
-| `docs-ci` | `grep -rnE '^(<<<<<<<\|=======$\|>>>>>>>)' docs README.md`（无输出为通过）；`test -f` 检查关键文档 |
+| `docs-ci` | 冲突标记检查（命令见下方代码块，无输出为通过）+ `test -f` 检查关键文档 |
 | Docker / deploy | `JWT_SECRET=... MASTER_KEY=... docker compose -f docker-compose.yml config`；dev 清单同理 |
 | `backend-ci` | `cargo fmt --all --check` + `cargo clippy --workspace --all-targets -- -D warnings` + `cargo check --workspace --all-targets` + `cargo test --workspace` |
 | DB / storage / admin | 上述 + `TEST_DATABASE_URL=... cargo test -p platform-storage --test repos -- --test-threads=1`（真 PG16，确认未静默 skip） |
 | `frontend-ci` | `corepack pnpm --dir frontend verify` |
 | `e2e-ci` | 起本地真实栈后 `E2E_BASE_URL=... pnpm --dir frontend e2e`（受影响 spec） |
 | `security-ci` / `coverage-ci` / `image-build-ci` | 按 `.cnb.yml` 对应 stage 的命令本地执行；镜像类只在本机 Docker 构建，不推送制品库 |
+
+```bash
+# docs-ci 冲突标记检查：无输出即通过
+grep -rnE '^(<<<<<<<|=======$|>>>>>>>)' docs README.md
+```
 
 > 本机缺少工具链时，按 `CODEBUDDY.md §3` 用 Docker 镜像内编译验证；**不得用未按当前源码重编的 `target/` 下结论**。未执行项必须在 PR body 明确列出，不能用「应该没问题」代替。
 
