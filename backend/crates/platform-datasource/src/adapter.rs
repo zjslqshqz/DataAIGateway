@@ -133,9 +133,9 @@ pub trait DatabaseAdapter: Send + Sync {
         offset: usize,
     ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
         let all = self.search_schema(keyword).await?;
-        let total = all.len();
+        let truncated = all.len() > offset.saturating_add(limit);
         let page = all.into_iter().skip(offset).take(limit).collect();
-        Ok((page, offset.saturating_add(limit) < total))
+        Ok((page, truncated))
     }
 }
 
@@ -944,12 +944,14 @@ impl DatabaseAdapter for PgAdapter {
         offset: usize,
     ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
         let pattern = format!("%{keyword}%");
+        // No LIMIT: allow-list filtering and dedup must see every match before
+        // pagination (§8.3 #10 / §8.4). A fixed cap could starve visible rows.
         let rows = sqlx::query(
             "SELECT table_schema, table_name, column_name \
              FROM information_schema.columns \
              WHERE table_schema NOT IN ('pg_catalog','information_schema') \
                AND (table_name ILIKE $1 OR column_name ILIKE $1) \
-             ORDER BY table_schema, table_name, column_name LIMIT 1001",
+             ORDER BY table_schema, table_name, column_name",
         )
         .bind(&pattern)
         .fetch_all(&self.pool)
@@ -961,9 +963,9 @@ impl DatabaseAdapter for PgAdapter {
                 .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
                 .map(|r| (r.get(0), r.get(1), r.get(2))),
         );
-        let total = all.len();
+        let truncated = all.len() > offset.saturating_add(limit);
         let page = all.into_iter().skip(offset).take(limit).collect();
-        Ok((page, offset.saturating_add(limit) < total))
+        Ok((page, truncated))
     }
 }
 
@@ -1337,11 +1339,13 @@ impl DatabaseAdapter for MySqlAdapter {
         offset: usize,
     ) -> Result<(Vec<SearchResult>, bool), PlatformError> {
         let pattern = format!("%{keyword}%");
+        // No LIMIT: allow-list filtering and dedup must see every match before
+        // pagination (§8.3 #10 / §8.4). A fixed cap could starve visible rows.
         let rows = sqlx::query(
             "SELECT table_schema, table_name, column_name FROM information_schema.columns \
              WHERE table_schema NOT IN ('mysql','information_schema','performance_schema','sys') \
                AND (table_name LIKE ? OR column_name LIKE ?) \
-             ORDER BY table_schema, table_name, column_name LIMIT 1001",
+             ORDER BY table_schema, table_name, column_name",
         )
         .bind(&pattern)
         .bind(&pattern)
@@ -1354,9 +1358,9 @@ impl DatabaseAdapter for MySqlAdapter {
                 .filter(|r| schema_visible(&self.allowed_schemas, &r.get::<String, _>(0)))
                 .map(|r| (r.get(0), r.get(1), r.get(2))),
         );
-        let total = all.len();
+        let truncated = all.len() > offset.saturating_add(limit);
         let page = all.into_iter().skip(offset).take(limit).collect();
-        Ok((page, offset.saturating_add(limit) < total))
+        Ok((page, truncated))
     }
 }
 
@@ -1697,9 +1701,9 @@ impl DatabaseAdapter for SqliteAdapter {
             }
         }
         let all = search_results_from_rows(keyword, rows);
-        let total = all.len();
+        let truncated = all.len() > offset.saturating_add(limit);
         let page = all.into_iter().skip(offset).take(limit).collect();
-        Ok((page, offset.saturating_add(limit) < total))
+        Ok((page, truncated))
     }
 }
 
