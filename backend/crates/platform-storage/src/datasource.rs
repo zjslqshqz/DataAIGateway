@@ -174,14 +174,22 @@ impl DataSourceRepo {
     /// Registers not-yet-known tags in `tenant_tags` in the same transaction
     /// (§36.1), so a data source can never reference an unregistered tag.
     pub async fn save(&self, ds: &DataSourceRecord) -> Result<(), PlatformError> {
+        self.write(ds, true).await.map(|_| ())
+    }
+
+    /// Insert only when `id` is free; never overwrite another row.
+    ///
+    /// §40: `POST /datasources` uses this for a brand-new id so a concurrent
+    /// create cannot take over another tenant's row through the upsert branch.
+    /// Returns `false` (nothing written, tags untouched) when the id exists.
+    pub async fn insert_new(&self, ds: &DataSourceRecord) -> Result<bool, PlatformError> {
+        self.write(ds, false).await
+    }
+
+    async fn write(&self, ds: &DataSourceRecord, overwrite: bool) -> Result<bool, PlatformError> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query(
-            "INSERT INTO datasources \
-             (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
-              credential_enc, key_version, pool_config, readonly, write_enabled, allowed_schemas, \
-              status, tags) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
-             ON CONFLICT (id) DO UPDATE SET \
+        let conflict = if overwrite {
+            "ON CONFLICT (id) DO UPDATE SET \
               tenant_id = EXCLUDED.tenant_id, name = EXCLUDED.name, db_type = EXCLUDED.db_type, \
               host = EXCLUDED.host, port = EXCLUDED.port, database = EXCLUDED.database, \
               username = EXCLUDED.username, credential_ref = EXCLUDED.credential_ref, \
@@ -189,30 +197,44 @@ impl DataSourceRepo {
               pool_config = EXCLUDED.pool_config, readonly = EXCLUDED.readonly, \
               write_enabled = EXCLUDED.write_enabled, \
               allowed_schemas = EXCLUDED.allowed_schemas, status = EXCLUDED.status, \
-              tags = EXCLUDED.tags, updated_at = NOW()",
-        )
-        .bind(&ds.id)
-        .bind(&ds.tenant_id)
-        .bind(&ds.name)
-        .bind(ds.db_type.as_str())
-        .bind(&ds.host)
-        .bind(ds.port)
-        .bind(&ds.database)
-        .bind(&ds.username)
-        .bind(&ds.credential_ref)
-        .bind(&ds.credential_enc)
-        .bind(ds.key_version)
-        .bind(&ds.pool_config)
-        .bind(ds.readonly)
-        .bind(ds.write_enabled)
-        .bind(Json(&ds.allowed_schemas))
-        .bind(ds.status.as_str())
-        .bind(&ds.tags)
-        .execute(&mut *tx)
-        .await?;
-        register_tenant_tags(&mut tx, &ds.tenant_id, &ds.tags).await?;
+              tags = EXCLUDED.tags, updated_at = NOW()"
+        } else {
+            "ON CONFLICT (id) DO NOTHING"
+        };
+        let sql = format!(
+            "INSERT INTO datasources \
+             (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
+              credential_enc, key_version, pool_config, readonly, write_enabled, allowed_schemas, \
+              status, tags) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
+             {conflict}"
+        );
+        let affected = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&ds.id)
+            .bind(&ds.tenant_id)
+            .bind(&ds.name)
+            .bind(ds.db_type.as_str())
+            .bind(&ds.host)
+            .bind(ds.port)
+            .bind(&ds.database)
+            .bind(&ds.username)
+            .bind(&ds.credential_ref)
+            .bind(&ds.credential_enc)
+            .bind(ds.key_version)
+            .bind(&ds.pool_config)
+            .bind(ds.readonly)
+            .bind(ds.write_enabled)
+            .bind(Json(&ds.allowed_schemas))
+            .bind(ds.status.as_str())
+            .bind(&ds.tags)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if affected > 0 {
+            register_tenant_tags(&mut tx, &ds.tenant_id, &ds.tags).await?;
+        }
         tx.commit().await?;
-        Ok(())
+        Ok(affected > 0)
     }
 
     pub async fn get(&self, id: &str) -> Result<Option<DataSourceRecord>, PlatformError> {

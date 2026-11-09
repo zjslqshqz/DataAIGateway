@@ -104,7 +104,7 @@ config/   默认配置 default.yaml
 | GET | `/api/v1/dashboard/summary` | 仪表盘聚合（`days` 1..=90、缺省 7；`datasource:read`，仅本租户；口径见 `interfaces.md §33`）—— M11 D1，2026-10-29 |
 | GET | `/api/v1/usage` | 用量聚合（按天 / 工具 / 数据源；`days` 1..=90、缺省 7；`datasource:read`，仅本租户）—— M12 E3，见 `interfaces.md §24` |
 | GET | `/api/v1/datasources` | 数据源列表（按 type/status/keyword 筛选，分页 `{items,total,page,page_size}`） |
-| POST | `/api/v1/datasources` | 注册数据源 |
+| POST | `/api/v1/datasources` | 注册数据源（id 被其它租户占用 ⇒ **409**，固定 message；见 `interfaces.md §40`） |
 | GET/PUT/PATCH/DELETE | `/api/v1/datasources/{id}` | 详情（GET）/ 更新（PUT）/ 启停状态（PATCH）/ 删除（DELETE） |
 | POST | `/api/v1/datasources/{id}/test` | 已存在数据源的连通性测试（返回 `status/latency_ms/error`） |
 | POST | `/api/v1/datasources/test` | 未保存数据源的连通性测试（表单「测试连接」，body 同创建入参） |
@@ -1072,6 +1072,11 @@ docker compose up -d          # 界面 http://<host>:8080
 104. **`search_schema` / `search_schema_page` 分页修正（2026-11-09，阶段 2）**：PG / MySQL 查询去掉 `LIMIT 1001`，先按 `allowed_schemas` 过滤、去重，再分页；`truncated` 统一为「本页之后仍有匹配」；旧 `search_schema` 维持契约规定的 200 条上限。SQLite 同步 `truncated` 语义。新增真 PG16 容器回归：`aaa_hidden` 下 1100 列宽表排在 `public` 之前，断言可见的 `needle_target` 不被挤掉，且 offset 1000 仍能取到 100 行。
     - **验证**：`cargo fmt --all --check`、`clippy --workspace --all-targets -- -D warnings`、`check --workspace --all-targets` 通过；`cargo test --workspace` 全绿；真容器 `platform-datasource --test containers -- --ignored` **2/2**（PG / MySQL）。
     - **反向验证**：临时恢复 PG `LIMIT 1001` 后用例在「visible match starved by hidden schema rows」FAILED；恢复后 2/2 通过。
+    - **未执行**：前端 / e2e / 镜像（本次无对应改动）。
+
+105. **数据源创建 id 冲突语义（2026-11-09，阶段 4）**：`POST /api/v1/datasources` 命中其它租户已占用的 id 从 **403** 改为 **409**（固定 message `datasource id is already in use`）；新增 `DataSourceRepo::insert_new`（`ON CONFLICT (id) DO NOTHING`），防止预检查后的并发创建把行改到调用者租户；同租户同 id 保持既有 upsert。契约见 `interfaces.md §40`。
+    - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` 全绿；真 PG16 `platform-storage --test repos` **32/32**、`platform-admin --test datasource_http` **1/1**。
+    - **反向验证**：临时删除跨租户预检查 ⇒ `cross_tenant_datasource_id_is_409_without_takeover` FAILED（返回 200 且 `tenant_id` 变为调用者）；恢复后通过。
     - **未执行**：前端 / e2e / 镜像（本次无对应改动）。
 
 ---
