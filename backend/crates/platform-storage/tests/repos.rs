@@ -113,6 +113,36 @@ async fn seed_tenant_rows(pool: &PgPool, tenant: &str) {
     .execute(pool)
     .await
     .expect("seed usage");
+    sqlx::query(
+        "INSERT INTO column_masks (tenant_id, datasource_id, column_name, strategy) \
+         VALUES ($1, $2, 'email', 'full')",
+    )
+    .bind(tenant)
+    .bind(&ds_id)
+    .execute(pool)
+    .await
+    .expect("seed column mask");
+    sqlx::query("INSERT INTO tenant_tags (tenant_id, name) VALUES ($1, $2)")
+        .bind(tenant)
+        .bind(format!("tag-{tag}"))
+        .execute(pool)
+        .await
+        .expect("seed tenant tag");
+    sqlx::query("INSERT INTO mask_policies (id, tenant_id, name) VALUES ($1, $2, $3)")
+        .bind(uid())
+        .bind(tenant)
+        .bind(format!("policy-{tag}"))
+        .execute(pool)
+        .await
+        .expect("seed mask policy");
+    sqlx::query(
+        "INSERT INTO admin_changes (tenant_id, actor_role, action) \
+         VALUES ($1, 'admin', 'datasource.update')",
+    )
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .expect("seed admin change");
     sqlx::query("INSERT INTO api_keys (id, tenant_id, name, key_hash) VALUES ($1, $2, 'k', $3)")
         .bind(uid())
         .bind(tenant)
@@ -135,7 +165,9 @@ async fn seed_tenant_rows(pool: &PgPool, tenant: &str) {
 }
 
 /// The tenant-scoped tables the cascade must clear, in delete order.
-const TENANT_TABLES: [&str; 9] = [
+const TENANT_TABLES: [&str; 13] = [
+    "column_masks",
+    "admin_changes",
     "tool_usage_daily",
     "role_grants",
     "tool_policies",
@@ -144,6 +176,8 @@ const TENANT_TABLES: [&str; 9] = [
     "api_keys",
     "external_mcp_targets",
     "datasources",
+    "mask_policies",
+    "tenant_tags",
     "users",
 ];
 
@@ -832,6 +866,7 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
     let sources = DataSourceRepo::new(pool.clone());
     let policies = ToolPolicyRepo::new(pool.clone());
     let grants = RoleGrantRepo::new(pool.clone());
+    let masks = ColumnMaskRepo::new(pool.clone());
 
     // Two sources; only the first is deleted.
     let doomed = uid();
@@ -844,6 +879,18 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
         .save(&sample_source(&kept, &tenant.id, "kept"))
         .await
         .unwrap();
+
+    for id in [&doomed, &kept] {
+        sqlx::query(
+            "INSERT INTO column_masks (tenant_id, datasource_id, column_name, strategy) \
+             VALUES ($1, $2, 'email', 'full')",
+        )
+        .bind(&tenant.id)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
 
     policies
         .upsert(&NewToolPolicy::new(
@@ -880,6 +927,26 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
 
     assert!(sources.delete_cascade(&tenant.id, &doomed).await.unwrap());
 
+    // §16.1: the source's column masks go with it; the sibling keeps its own.
+    let doomed_masks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM column_masks WHERE tenant_id = $1 AND datasource_id = $2",
+    )
+    .bind(&tenant.id)
+    .bind(&doomed)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(doomed_masks, 0, "deleted source masks must be cleaned");
+    let kept_masks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM column_masks WHERE tenant_id = $1 AND datasource_id = $2",
+    )
+    .bind(&tenant.id)
+    .bind(&kept)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept_masks, 1, "sibling source masks must survive");
+
     // The source row and its policy are gone; the sibling source is untouched.
     assert!(sources.get(&doomed).await.unwrap().is_none());
     assert!(policies
@@ -909,6 +976,20 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
     assert!(keys.contains(&("tool".into(), "execute_query".into())));
     assert!(keys.contains(&("operation".into(), "audit:read".into())));
     assert!(!keys.iter().any(|(_, target)| target == &doomed));
+
+    // Re-creating the same id must not inherit the old mask set.
+    sources
+        .save(&sample_source(&doomed, &tenant.id, "doomed-again"))
+        .await
+        .unwrap();
+    assert!(
+        masks
+            .effective_list(&tenant.id, &doomed)
+            .await
+            .unwrap()
+            .is_empty(),
+        "re-created source must start without masks"
+    );
 
     // A delete for a source that does not exist is a no-op reporting `false`.
     assert!(!sources.delete_cascade(&tenant.id, &uid()).await.unwrap());
@@ -1302,6 +1383,10 @@ async fn tenant_cascade_delete_clears_children_and_spares_others() {
             api_keys: 1,
             external_mcp_targets: 1,
             datasources: 1,
+            column_masks: 1,
+            admin_changes: 1,
+            mask_policies: 1,
+            tenant_tags: 1,
             users: 1,
             tenants: 1,
         }
@@ -1342,6 +1427,92 @@ async fn tenant_cascade_delete_clears_children_and_spares_others() {
         .await
         .expect("cleanup cascade")
         .expect("bystander exists");
+}
+
+/// §5.4.2: derived rows do not block the empty-delete channel but are still
+/// cleared; mask policies and admin change history block it until cascade=true.
+#[tokio::test]
+async fn tenant_delete_empty_channel_cleans_derived_rows_but_blocks_on_owned_data() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+
+    // Derived-only tenant: column_masks (no FK) + tenant_tags (FK cascade).
+    let derived = tenants
+        .create(NewTenant::new(uid(), "derived-only"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO column_masks (tenant_id, datasource_id, column_name, strategy) \
+         VALUES ($1, $2, 'email', 'full')",
+    )
+    .bind(&derived.id)
+    .bind(uid())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO tenant_tags (tenant_id, name) VALUES ($1, 'legacy')")
+        .bind(&derived.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert!(tenants.delete_if_empty(&derived.id).await.unwrap());
+    assert_eq!(count_in(&pool, "column_masks", &derived.id).await, 0);
+    assert_eq!(count_in(&pool, "tenant_tags", &derived.id).await, 0);
+    assert!(tenants.get(&derived.id).await.unwrap().is_none());
+
+    // Mask policy: blocks the empty channel, cleared by the cascade.
+    let policy_tenant = tenants
+        .create(NewTenant::new(uid(), "policy-only"))
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO mask_policies (id, tenant_id, name) VALUES ($1, $2, 'p')")
+        .bind(uid())
+        .bind(&policy_tenant.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let err = tenants
+        .delete_if_empty(&policy_tenant.id)
+        .await
+        .expect_err("mask policy must block the empty channel");
+    assert!(matches!(err, PlatformError::Conflict(_)), "got {err:?}");
+    let counts = tenants
+        .delete_cascade(&policy_tenant.id)
+        .await
+        .unwrap()
+        .expect("policy tenant exists");
+    assert_eq!(counts.mask_policies, 1);
+    assert_eq!(count_in(&pool, "mask_policies", &policy_tenant.id).await, 0);
+
+    // Admin change history: same rule.
+    let changes_tenant = tenants
+        .create(NewTenant::new(uid(), "changes-only"))
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO admin_changes (tenant_id, actor_role, action) \
+         VALUES ($1, 'admin', 'tenant.test')",
+    )
+    .bind(&changes_tenant.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let err = tenants
+        .delete_if_empty(&changes_tenant.id)
+        .await
+        .expect_err("admin change history must block the empty channel");
+    assert!(matches!(err, PlatformError::Conflict(_)), "got {err:?}");
+    let counts = tenants
+        .delete_cascade(&changes_tenant.id)
+        .await
+        .unwrap()
+        .expect("changes tenant exists");
+    assert_eq!(counts.admin_changes, 1);
+    assert_eq!(
+        count_in(&pool, "admin_changes", &changes_tenant.id).await,
+        0
+    );
 }
 
 /// FE1 (§2.1): users and tenants honour the whitelisted sort, and equal keys

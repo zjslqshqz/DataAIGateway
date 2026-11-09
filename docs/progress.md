@@ -1058,6 +1058,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未执行**：cargo / 前端 / e2e / 真 PG（本次仅配置与文档，原 `ifModify` 不触发；本地无 Rust 工具链）。
     - **恢复条件**：配额恢复后取消注释，回改本项与 §10.5 / ci-playbook §3.1，并用普通代码 PR 复验。
 
+102. **删除路径数据清理（2026-11-09，阶段 1）**：`TenantRepo::delete_if_empty` 判空新增 `mask_policies` / `admin_changes`，删除租户前清理派生 `column_masks`（`tenant_tags` 由 FK 级联）；`TenantRepo::delete_cascade` 按 §5.4.1 扩展顺序新增 4 张表与 `deleted` 计数；`DataSourceRepo::delete_cascade` 的删除语句补 `tenant_id` 条件并清理该源 `column_masks`；迁移 `020_data_cleanup.sql` 一次性删除孤儿掩码。契约见 `interfaces.md §5.4.2 / §16.1`。
+    - **本地验证（云 CI 停用期）**：`cargo fmt --all --check`、`clippy --workspace --all-targets -- -D warnings`、`check --workspace --all-targets` 通过；`cargo test --workspace` 全绿；真 PG16（`TEST_DATABASE_URL`）`platform-storage --test repos` **31/31**、`platform-admin --test tenant_api` **11/11**；`--test-threads=1` 规避 §7 #15 的已知 flaky。
+    - **反向验证**：临时删除 `mask_policies` 判空行后 `tenant_delete_empty_channel_cleans_derived_rows_but_blocks_on_owned_data` FAILED（空租户被误删）；恢复后通过。
+    - **未执行**：前端 / e2e / 镜像（本次无对应改动）。
+
 ---
 
 ## 8. 配置与环境变量

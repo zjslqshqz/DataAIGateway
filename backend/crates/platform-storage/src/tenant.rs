@@ -35,7 +35,7 @@ impl NewTenant {
 }
 
 /// Row counts removed by [`TenantRepo::delete_cascade`] (BE4,
-/// `docs/interfaces.md` §5.4.1, frozen 2026-10-27).
+/// `docs/interfaces.md` §5.4.1, expanded by §5.4.2 on 2026-11-09).
 ///
 /// One field per table, named after the table, so the admin API can expose this
 /// struct verbatim as `data.deleted`. Every field is a `DELETE` row count; a
@@ -50,6 +50,10 @@ pub struct TenantCascadeCounts {
     pub api_keys: u64,
     pub external_mcp_targets: u64,
     pub datasources: u64,
+    pub column_masks: u64,
+    pub admin_changes: u64,
+    pub mask_policies: u64,
+    pub tenant_tags: u64,
     pub users: u64,
     pub tenants: u64,
 }
@@ -198,9 +202,11 @@ impl TenantRepo {
     ///
     /// The emptiness check and the delete share one transaction, so a concurrent
     /// insert cannot slip between them. It covers the FK-backed tables
-    /// (`users` / `datasources` / `api_keys` / `external_mcp_targets`) *and* the
-    /// tenant-scoped tables that carry `tenant_id` without a foreign key, so a
-    /// delete never leaves orphans behind.
+    /// (`users` / `datasources` / `api_keys` / `external_mcp_targets`), the
+    /// tenant-scoped tables without a foreign key, and the owned policy / change
+    /// history (`mask_policies` / `admin_changes`, §5.4.2). Derived `column_masks`
+    /// does not block the delete but is removed in the same transaction;
+    /// `tenant_tags` cascades from `tenants`, so neither is left behind.
     pub async fn delete_if_empty(&self, id: &str) -> Result<bool, PlatformError> {
         let mut tx = self.pool.begin().await?;
 
@@ -215,6 +221,8 @@ impl TenantRepo {
                 UNION ALL SELECT 1 FROM tool_policies        WHERE tenant_id = $1
                 UNION ALL SELECT 1 FROM role_grants          WHERE tenant_id = $1
                 UNION ALL SELECT 1 FROM tool_usage_daily    WHERE tenant_id = $1
+                UNION ALL SELECT 1 FROM mask_policies       WHERE tenant_id = $1
+                UNION ALL SELECT 1 FROM admin_changes       WHERE tenant_id = $1
             )",
         )
         .bind(id)
@@ -226,6 +234,14 @@ impl TenantRepo {
                 "tenant `{id}` still owns rows; empty it before deleting"
             )));
         }
+
+        // `column_masks` is derived data: it does not block the delete above,
+        // but it has no foreign key and would otherwise be left behind. The
+        // other derived table (`tenant_tags`) cascades from `tenants`.
+        sqlx::query("DELETE FROM column_masks WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
 
         let result = sqlx::query("DELETE FROM tenants WHERE id = $1")
             .bind(id)
@@ -245,8 +261,13 @@ impl TenantRepo {
     /// `tenants` row — so the FK-backed tables (`users`, `datasources`,
     /// `api_keys`, `external_mcp_targets`) never trip `23503`:
     ///
-    /// `tool_usage_daily → role_grants → tool_policies → settings → audit_logs
-    /// → api_keys → external_mcp_targets → datasources → users → tenants`.
+    /// `column_masks → admin_changes → tool_usage_daily → role_grants →
+    /// tool_policies → settings → audit_logs → api_keys → external_mcp_targets →
+    /// datasources → mask_policies → tenant_tags → users → tenants`.
+    ///
+    /// `mask_policies` follows `datasources` because `datasources.mask_policy_id`
+    /// is `ON DELETE RESTRICT`; `column_masks` / `admin_changes` have no foreign
+    /// key and are deleted explicitly (§5.4.2).
     ///
     /// Any failing statement aborts the transaction, so either every table is
     /// cleared or nothing changes. The tenant row is locked (`FOR UPDATE`) for
@@ -272,6 +293,17 @@ impl TenantRepo {
             tx.rollback().await?;
             return Ok(None);
         }
+
+        let column_masks = sqlx::query("DELETE FROM column_masks WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let admin_changes = sqlx::query("DELETE FROM admin_changes WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
 
         let tool_usage_daily = sqlx::query("DELETE FROM tool_usage_daily WHERE tenant_id = $1")
             .bind(id)
@@ -314,6 +346,16 @@ impl TenantRepo {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+        let mask_policies = sqlx::query("DELETE FROM mask_policies WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let tenant_tags = sqlx::query("DELETE FROM tenant_tags WHERE tenant_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         let users = sqlx::query("DELETE FROM users WHERE tenant_id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -335,6 +377,10 @@ impl TenantRepo {
             api_keys,
             external_mcp_targets,
             datasources,
+            column_masks,
+            admin_changes,
+            mask_policies,
+            tenant_tags,
             users,
             tenants,
         }))
@@ -478,6 +524,10 @@ mod tests {
             api_keys: 6,
             external_mcp_targets: 7,
             datasources: 8,
+            column_masks: 10,
+            admin_changes: 11,
+            mask_policies: 12,
+            tenant_tags: 13,
             users: 9,
             tenants: 1,
         };
@@ -493,6 +543,10 @@ mod tests {
                 "api_keys": 6,
                 "external_mcp_targets": 7,
                 "datasources": 8,
+                "column_masks": 10,
+                "admin_changes": 11,
+                "mask_policies": 12,
+                "tenant_tags": 13,
                 "users": 9,
                 "tenants": 1,
             })

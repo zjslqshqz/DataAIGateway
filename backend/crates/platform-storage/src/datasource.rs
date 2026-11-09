@@ -348,8 +348,9 @@ impl DataSourceRepo {
     /// (`docs/interfaces.md` §16.1).
     ///
     /// Removes the source's per-tool policies (`tool_policies` keyed by
-    /// `(tenant_id, datasource_id)`) and its `kind = 'datasource'` role grants
-    /// (keyed by `(tenant_id, target)`). `kind = 'tool'` and `'operation'`
+    /// `(tenant_id, datasource_id)`), its `kind = 'datasource'` role grants
+    /// (keyed by `(tenant_id, target)`), and its column masks (`column_masks`,
+    /// no foreign key since migration 014). `kind = 'tool'` and `'operation'`
     /// grants are cross-cutting and left untouched. The tables carry no foreign
     /// keys (§10/§11), so this explicit cleanup is what makes the delete atomic:
     /// if any statement fails the transaction rolls back and nothing is deleted.
@@ -359,8 +360,11 @@ impl DataSourceRepo {
     pub async fn delete_cascade(&self, tenant_id: &str, id: &str) -> Result<bool, PlatformError> {
         let mut tx = self.pool.begin().await?;
 
-        let deleted = sqlx::query("DELETE FROM datasources WHERE id = $1")
+        // Tenant predicate is part of the delete, not only the caller's
+        // pre-check: a wrong tenant can never remove another tenant's source.
+        let deleted = sqlx::query("DELETE FROM datasources WHERE id = $1 AND tenant_id = $2")
             .bind(id)
+            .bind(tenant_id)
             .execute(&mut *tx)
             .await?;
         if deleted.rows_affected() == 0 {
@@ -382,6 +386,12 @@ impl DataSourceRepo {
         .bind(id)
         .execute(&mut *tx)
         .await?;
+
+        sqlx::query("DELETE FROM column_masks WHERE tenant_id = $1 AND datasource_id = $2")
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
 
         tx.commit().await?;
         Ok(true)
