@@ -595,6 +595,11 @@ export default {
     maskPolicySaved: '策略已保存，绑定源下一次调用即生效',
     maskPolicyDeleted: '策略已删除',
     maskPolicyDeleteConfirm: '删除策略「{name}」？仍被绑定时会被拒绝。',
+    maskPolicyMode: '编辑方式',
+    maskPolicyModeForm: '表单',
+    maskPolicyModeJson: 'JSON',
+    maskPolicyJsonHint: '粘贴规则数组，例如 [{"column":"phone","strategy":"partial"}]；批量设置更快。',
+    maskPolicyJsonInvalid: 'JSON 格式或内容不合法',
   },
   error: {
     '403': '无权限访问',

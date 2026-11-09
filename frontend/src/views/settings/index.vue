@@ -131,7 +131,37 @@
         <a-form-item :label="$t('settings.maskPolicyName')">
           <a-input v-model:value="policyForm.name" :maxlength="64" data-testid="mask-policy-name" />
         </a-form-item>
-        <a-form-item :label="$t('settings.maskPolicyRules')">
+        <a-form-item :label="$t('settings.maskPolicyMode')">
+          <a-radio-group
+            v-model:value="policyMode"
+            data-testid="mask-policy-mode"
+            @change="onPolicyModeChange"
+          >
+            <a-radio-button value="form" data-testid="mask-policy-mode-form">
+              {{ $t('settings.maskPolicyModeForm') }}
+            </a-radio-button>
+            <a-radio-button value="json" data-testid="mask-policy-mode-json">
+              {{ $t('settings.maskPolicyModeJson') }}
+            </a-radio-button>
+          </a-radio-group>
+        </a-form-item>
+        <a-form-item v-if="policyMode === 'json'" :label="$t('settings.maskPolicyRules')">
+          <a-textarea
+            v-model:value="policyJson"
+            :rows="12"
+            data-testid="mask-policy-json"
+            @input="policyJsonError = ''"
+          />
+          <div class="json-hint">{{ $t('settings.maskPolicyJsonHint') }}</div>
+          <a-alert
+            v-if="policyJsonError"
+            type="error"
+            :message="policyJsonError"
+            show-icon
+            class="json-error"
+          />
+        </a-form-item>
+        <a-form-item v-if="policyMode === 'form'" :label="$t('settings.maskPolicyRules')">
           <div v-for="(rule, idx) in policyForm.rules" :key="idx" class="rule-row">
             <a-input v-model:value="rule.column" :placeholder="$t('masks.column')" />
             <a-select v-model:value="rule.strategy" style="width: 140px">
@@ -195,6 +225,10 @@ const policyOpen = ref(false)
 const policySaving = ref(false)
 const policyEditing = ref<MaskPolicySummary | null>(null)
 const policyForm = reactive<{ name: string; rules: MaskRule[] }>({ name: '', rules: [] })
+type PolicyMode = 'form' | 'json'
+const policyMode = ref<PolicyMode>('form')
+const policyJson = ref('[]')
+const policyJsonError = ref('')
 
 async function load() {
   loading.value = true
@@ -236,6 +270,57 @@ async function loadPolicies() {
   }
 }
 
+function formRules(): MaskRule[] {
+  return policyForm.rules
+    .filter((rule) => rule.column.trim())
+    .map((rule) => ({ column: rule.column.trim(), strategy: rule.strategy }))
+}
+
+function parsePolicyJson(text: string): MaskRule[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error(t('settings.maskPolicyJsonInvalid'))
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error(t('settings.maskPolicyJsonInvalid'))
+  }
+  const seen = new Set<string>()
+  return parsed.map((item, index) => {
+    const suffix = ` (#${index + 1})`
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(t('settings.maskPolicyJsonInvalid') + suffix)
+    }
+    const record = item as Record<string, unknown>
+    const column = typeof record.column === 'string' ? record.column.trim() : ''
+    const strategy = record.strategy
+    if (!column || !STRATEGIES.includes(strategy as MaskStrategy)) {
+      throw new Error(t('settings.maskPolicyJsonInvalid') + suffix)
+    }
+    if (seen.has(column.toLowerCase())) {
+      throw new Error(t('settings.maskPolicyJsonInvalid') + suffix)
+    }
+    seen.add(column.toLowerCase())
+    return { column, strategy: strategy as MaskStrategy }
+  })
+}
+
+function onPolicyModeChange(event: { target: { value?: unknown } }) {
+  if (event.target.value === 'json') {
+    policyJson.value = JSON.stringify(formRules(), null, 2)
+    policyJsonError.value = ''
+    return
+  }
+  try {
+    policyForm.rules = parsePolicyJson(policyJson.value)
+    policyJsonError.value = ''
+  } catch (error) {
+    policyJsonError.value = (error as Error).message
+    policyMode.value = 'json'
+  }
+}
+
 function addPolicyRule() {
   policyForm.rules.push({ column: '', strategy: 'full' })
 }
@@ -244,6 +329,9 @@ function openPolicyCreate() {
   policyEditing.value = null
   policyForm.name = ''
   policyForm.rules = []
+  policyMode.value = 'form'
+  policyJson.value = '[]'
+  policyJsonError.value = ''
   policyOpen.value = true
 }
 
@@ -252,18 +340,27 @@ async function openPolicyEdit(record: MaskPolicySummary) {
   policyEditing.value = record
   policyForm.name = detail.name
   policyForm.rules = detail.rules.map((rule) => ({ ...rule }))
+  policyMode.value = 'form'
+  policyJson.value = JSON.stringify(policyForm.rules, null, 2)
+  policyJsonError.value = ''
   policyOpen.value = true
 }
 
 async function onPolicySave() {
   policySaving.value = true
   try {
-    const body = {
-      name: policyForm.name.trim(),
-      rules: policyForm.rules
-        .filter((rule) => rule.column.trim())
-        .map((rule) => ({ column: rule.column.trim(), strategy: rule.strategy })),
+    let rules: MaskRule[]
+    if (policyMode.value === 'json') {
+      try {
+        rules = parsePolicyJson(policyJson.value)
+      } catch (error) {
+        policyJsonError.value = (error as Error).message
+        return
+      }
+    } else {
+      rules = formRules()
     }
+    const body = { name: policyForm.name.trim(), rules }
     if (policyEditing.value) await updatePolicy(policyEditing.value.id, body)
     else await createPolicy(body)
     policyOpen.value = false
@@ -344,5 +441,15 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
+}
+
+.json-hint {
+  margin-top: 6px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+}
+
+.json-error {
+  margin-top: 8px;
 }
 </style>
