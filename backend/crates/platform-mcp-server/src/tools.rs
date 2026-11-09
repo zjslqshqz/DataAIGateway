@@ -13,6 +13,7 @@ use platform_core::{
 };
 use platform_datasource::{
     DataSourceHandle, DataSourceRegistry, DatabaseAdapter, QueryLimits, StatementOutcome,
+    TableMetadata,
 };
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -57,7 +58,7 @@ pub struct ToolSpec {
 }
 
 /// Base tool names (without the data source prefix).
-pub const BASE_TOOLS: [&str; 10] = [
+pub const BASE_TOOLS: [&str; 11] = [
     "list_schemas",
     "list_tables",
     "describe_table",
@@ -68,6 +69,7 @@ pub const BASE_TOOLS: [&str; 10] = [
     "inspect_metadata",
     "sample_tables",
     "table_stats",
+    "schema_snapshot",
 ];
 
 /// The global diagnostics tool (interfaces.md §8.5). It has no `<ds>_`
@@ -205,6 +207,18 @@ fn schema_for(base: &str) -> Value {
                 "checksum": { "type": "boolean" }
             },
             "required": ["table"],
+            "additionalProperties": false
+        }),
+        "schema_snapshot" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": ["string", "null"] },
+                "tables": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "maxItems": 50
+                }
+            },
             "additionalProperties": false
         }),
         "execute_statement" => json!({
@@ -376,6 +390,15 @@ fn output_schema_for(base: &str) -> Option<Value> {
                 "index_length": { "type": ["integer", "null"] },
                 "auto_increment": { "type": ["integer", "null"] },
                 "checksum": { "type": ["string", "null"] }
+            }
+        }),
+        "schema_snapshot" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": "string" },
+                "hash": { "type": "string" },
+                "table_count": { "type": "integer" },
+                "tables": { "type": "array" }
             }
         }),
         "execute_statement" => json!({
@@ -896,6 +919,44 @@ impl DatabaseTools {
                             .table_stats(schema.as_deref(), &table, checksum)
                             .await?
                     )
+                }
+                "schema_snapshot" => {
+                    let schema = opt_str(args, "schema");
+                    let tables = metadata_tables(args)?;
+                    let mut all = Vec::new();
+                    let mut after: Option<String> = None;
+                    let mut resolved;
+                    loop {
+                        let page = adapter
+                            .inspect_metadata(schema.as_deref(), &tables, after.as_deref(), 200)
+                            .await?;
+                        resolved = page.schema.clone();
+                        if page.tables.is_empty() {
+                            break;
+                        }
+                        let last = page.tables.last().map(|table| table.table.clone());
+                        all.extend(page.tables);
+                        if !page.truncated {
+                            break;
+                        }
+                        if all.len() >= 10_000 {
+                            return Err(PlatformError::BadRequest(
+                                "schema_too_large: more than 10000 tables".into(),
+                            ));
+                        }
+                        after = last;
+                        if after.is_none() {
+                            break;
+                        }
+                    }
+                    let normalized = normalize_snapshot(all);
+                    let hash = snapshot_hash(&resolved, &normalized);
+                    json!({
+                        "schema": resolved,
+                        "hash": hash,
+                        "table_count": normalized.len(),
+                        "tables": normalized
+                    })
                 }
                 other => return Err(PlatformError::ToolNotFound(other.to_string())),
             };
@@ -1664,6 +1725,59 @@ fn sample_tables_arg(args: &Value) -> Result<Vec<String>, PlatformError> {
     Ok(tables)
 }
 
+fn normalize_snapshot(mut tables: Vec<TableMetadata>) -> Vec<Value> {
+    tables.sort_by(|a, b| {
+        (a.schema.as_str(), a.table.as_str()).cmp(&(b.schema.as_str(), b.table.as_str()))
+    });
+    tables
+        .into_iter()
+        .map(|table| {
+            let mut columns = table.columns;
+            columns.sort_by_key(|column| column.ordinal);
+            let mut indexes = table.indexes;
+            indexes.sort_by(|a, b| a.name.cmp(&b.name));
+            let mut foreign_keys = table.foreign_keys;
+            foreign_keys.sort_by(|a, b| {
+                (a.name.as_deref(), a.referenced_table.as_str())
+                    .cmp(&(b.name.as_deref(), b.referenced_table.as_str()))
+            });
+            json!({
+                "schema": table.schema,
+                "table": table.table,
+                "table_type": table.table_type,
+                "columns": columns.into_iter().map(|column| json!({
+                    "name": column.name,
+                    "ordinal": column.ordinal,
+                    "data_type": column.data_type.trim().to_ascii_lowercase(),
+                    "nullable": column.nullable,
+                    "default": column.default,
+                    "comment": column.comment
+                })).collect::<Vec<_>>(),
+                "primary_key": table.primary_key,
+                "indexes": indexes.into_iter().map(|index| json!({
+                    "name": index.name,
+                    "unique": index.unique,
+                    "columns": index.columns
+                })).collect::<Vec<_>>(),
+                "foreign_keys": foreign_keys.into_iter().map(|foreign_key| json!({
+                    "name": foreign_key.name,
+                    "columns": foreign_key.columns,
+                    "referenced_schema": foreign_key.referenced_schema,
+                    "referenced_table": foreign_key.referenced_table,
+                    "referenced_columns": foreign_key.referenced_columns
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+
+fn snapshot_hash(schema: &str, tables: &[Value]) -> String {
+    let payload = json!({ "schema": schema, "tables": tables });
+    let bytes = serde_json::to_vec(&payload).expect("snapshot serialises");
+    let digest = Sha256::digest(&bytes);
+    format!("sha256:{}", to_hex(digest.as_slice()))
+}
+
 fn sample_error(table: &str, code: &str, message: impl Into<String>) -> Value {
     json!({
         "table": table,
@@ -1962,6 +2076,56 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, PlatformError::BadRequest(_)), "{err:?}");
         assert!(err.to_string().contains("table_not_found"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn schema_snapshot_is_stable_and_tracks_ddl() {
+        let (tools, dir) = sqlite_tools().await;
+        let path = dir.path().join("tools.db").to_string_lossy().to_string();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite://{path}"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let first = tools
+            .call(
+                &ctx,
+                "prod-pg_schema_snapshot",
+                &json!({ "tables": ["items"] }),
+            )
+            .await
+            .unwrap();
+        let second = tools
+            .call(
+                &ctx,
+                "prod-pg_schema_snapshot",
+                &json!({ "tables": ["items"] }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["schema"], "main");
+        assert_eq!(first["table_count"], 1);
+        assert_eq!(first["hash"], second["hash"]);
+        assert!(first["hash"].as_str().unwrap().starts_with("sha256:"));
+
+        sqlx::query("ALTER TABLE items ADD COLUMN extra TEXT")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let third = tools
+            .call(
+                &ctx,
+                "prod-pg_schema_snapshot",
+                &json!({ "tables": ["items"] }),
+            )
+            .await
+            .unwrap();
+        assert_ne!(first["hash"], third["hash"]);
     }
 
     #[test]

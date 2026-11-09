@@ -62,7 +62,7 @@ config/   默认配置 default.yaml
 ### 3.2 MCP 能力（platform-mcp-server / platform-gateway）
 
 - **只读 SQL 守卫**（基于 `sqlparser` AST，非关键字黑名单）：仅放行单条只读语句（`SELECT`/`SHOW`/`EXPLAIN`），**递归检查 CTE/子查询内的写操作**，拒绝 `SELECT ... INTO`、危险函数（`pg_sleep`/`pg_read_file`/`dblink`/`load_extension` 等）。
-- **十个只读工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`、`search_schema_page`（分页，§8.4）、`inspect_metadata`（按表聚合元数据，§41）、`sample_tables`（批量采样，§42）、`table_stats`（表统计，§43）。
+- **十一个只读工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`、`search_schema_page`（分页，§8.4）、`inspect_metadata`（按表聚合元数据，§41）、`sample_tables`（批量采样，§42）、`table_stats`（表统计，§43）、`schema_snapshot`（无状态快照，§44）。
   对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。**M10 P0-1 起先做租户硬边界（`handle.tenant_id == ctx.tenant_id`）再走授权**，跨租户一律 404；`resources/*`、`prompts/get` 同规则（`interfaces.md §18.1`）。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
@@ -1092,6 +1092,11 @@ docker compose up -d          # 界面 http://<host>:8080
 108. **B3-01 `table_stats`（2026-11-09）**：新增第 10 个只读工具 `<ds>_table_stats`，契约见 `interfaces.md §43`；MySQL 返回 engine / estimated_rows / data_length / index_length / auto_increment，`checksum=true` 时执行 `CHECKSUM TABLE`；PG 返回 reltuples / relation size / index size；SQLite 统计字段全 null。白名单、`missing_schema`、`table_not_found` 与现有 discovery 工具一致。
     - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` 全绿；真 PG16 + MySQL 容器 **2/2**（PG size、MySQL engine/auto_increment/checksum、隐藏 schema Forbidden）；前端 `pnpm --dir frontend verify` 全绿。
     - **反向用例**：受限 schema 的 `table_stats` 必须 `Forbidden`；未知表 `table_not_found`；`checksum=false` 为 null、`true` 才扫表。
+    - **未执行**：e2e / 镜像（本次无对应改动）。
+
+109. **B3-02 `schema_snapshot`（2026-11-09）**：新增第 11 个只读工具 `<ds>_schema_snapshot`，契约见 `interfaces.md §44`；内部复用 `inspect_metadata`（200 表/页，最多 50 页），按 schema/table/columns/indexes/foreign_keys 归一化，排除 engine / 行估计 / size / auto_increment / checksum / charset / collation，输出 `sha256:<hex>`；不建表、不持久化。
+    - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` 全绿；`tools_e2e` **2/2**（11 工具逐 schema）；前端 `pnpm --dir frontend verify` 全绿。
+    - **反向用例**：同一 schema 连续两次快照 hash 相同；`ALTER TABLE ADD COLUMN` 后 hash 变化；隐藏 schema 经 `inspect_metadata` 路径返回 Forbidden。
     - **未执行**：e2e / 镜像（本次无对应改动）。
 
 ---

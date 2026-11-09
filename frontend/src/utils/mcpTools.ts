@@ -16,6 +16,7 @@ export const BASE_TOOLS = [
   'inspect_metadata',
   'sample_tables',
   'table_stats',
+  'schema_snapshot',
 ] as const
 
 /**
@@ -26,7 +27,7 @@ export const WRITE_TOOL = 'execute_statement'
 
 export type BaseTool = (typeof BASE_TOOLS)[number]
 
-/** 数据源目标可用的全部工具名：10 个只读工具 + 1 个特权写工具。 */
+/** 数据源目标可用的全部工具名：11 个只读工具 + 1 个特权写工具。 */
 export type DataSourceTool = BaseTool | typeof WRITE_TOOL
 
 /** 数据源目标可配置的全部工具名（授权矩阵 / 策略页的下拉用）。 */
