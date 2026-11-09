@@ -1123,6 +1123,10 @@ docker compose up -d          # 界面 http://<host>:8080
 115. **B3-03 S5：迁移与弃用说明（2026-11-09）**：新增 `docs/error-codes-migration.md`，说明 REST / MCP 429 / MCP 非 429 的读取位置、19 个业务码的客户端动作、`data` 从 null 变对象的唯一破坏点、message 弃用与回滚步骤。B3-03 Phase 1 文档收口。
     - 未改代码 / 契约 / wire。
 
+116. **脱敏策略 JSON 批量编辑（2026-11-09）**：设置页策略编辑器新增「表单 / JSON」切换；JSON 模式直接编辑/粘贴规则数组（`[{column,strategy}]`），保存前校验数组形状、列名非空、策略枚举、大小写重复，错误就地提示；切换模式时在表单与 JSON 之间同步规则。补充 i18n 与 e2e spec（JSON 批量导入 → 保存 → 重开可见）。
+    - **验证**：`pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。
+    - **未执行**：e2e（本地无完整栈；spec 已加入 `19-column-masks.spec.ts`）。
+
 ---
 
 ## 8. 配置与环境变量

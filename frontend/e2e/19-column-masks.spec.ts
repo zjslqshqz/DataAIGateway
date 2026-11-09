@@ -110,3 +110,37 @@ test('脱敏策略：建策略 → 绑定 → 继承规则 → 本地覆盖标�
   await page.getByTestId('mask-add').click()
   await expect(page.getByText('覆盖策略')).toBeVisible({ timeout: 10_000 })
 })
+/** §37：设置页用 JSON 批量导入脱敏规则。 */
+test('脱敏策略：JSON 批量导入规则', async ({ page }) => {
+  const policyName = uniqueId('e2e-policy-json')
+
+  await uiLogin(page)
+  await page.goto('/settings')
+  await page.getByRole('tab', { name: '脱敏策略' }).click()
+  await page.getByTestId('mask-policy-create').click()
+  const policyModal = page.locator('.ant-modal', { has: page.getByTestId('mask-policy-name') })
+  await expect(policyModal).toBeVisible()
+  await page.getByTestId('mask-policy-name').fill(policyName)
+  await page.getByTestId('mask-policy-mode-json').click()
+
+  const rules = [
+    { column: 'phone', strategy: 'partial' },
+    { column: 'email', strategy: 'full' },
+    { column: 'id_card', strategy: 'null' },
+  ]
+  await page.getByTestId('mask-policy-json').fill(JSON.stringify(rules, null, 2))
+  await policyModal.locator('.ant-modal-footer button.ant-btn-primary').click()
+  await expect(policyModal).toBeHidden()
+
+  const row = page.locator('[data-testid="mask-policies-table"] tr', { hasText: policyName }).first()
+  await expect(row).toBeVisible({ timeout: 10_000 })
+
+  // 重开：JSON 模式保留完整规则数组
+  await row.getByText('编辑').click()
+  await expect(policyModal).toBeVisible()
+  await page.getByTestId('mask-policy-mode-json').click()
+  const text = await page.getByTestId('mask-policy-json').inputValue()
+  expect(text).toContain('phone')
+  expect(text).toContain('email')
+  expect(text).toContain('id_card')
+})

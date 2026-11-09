@@ -629,6 +629,12 @@ export default {
     maskPolicySaved: 'Policy saved; bound sources use it on the next call',
     maskPolicyDeleted: 'Policy deleted',
     maskPolicyDeleteConfirm: 'Delete policy "{name}"? It is refused while still bound.',
+    maskPolicyMode: 'Editing mode',
+    maskPolicyModeForm: 'Form',
+    maskPolicyModeJson: 'JSON',
+    maskPolicyJsonHint:
+      'Paste a rules array, e.g. [{"column":"phone","strategy":"partial"}]; faster for bulk edits.',
+    maskPolicyJsonInvalid: 'Invalid JSON or rule content',
   },
   error: {
     '403': 'Access denied',
