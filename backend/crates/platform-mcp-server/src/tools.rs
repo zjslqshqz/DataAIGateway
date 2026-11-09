@@ -1440,7 +1440,7 @@ fn error_code(err: &PlatformError) -> &'static str {
         PlatformError::ToolNotFound(_) => "ToolNotFound",
         PlatformError::TransactionNotFound(_) => "TransactionNotFound",
         PlatformError::TransactionRejected(_) => "TransactionRejected",
-        PlatformError::TransactionLimitReached(_) => "TransactionLimitReached",
+        PlatformError::TransactionLimitReached { .. } => "TransactionLimitReached",
         PlatformError::Internal(_) => "Internal",
         _ => "Error",
     }

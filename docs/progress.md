@@ -1102,6 +1102,11 @@ docker compose up -d          # 界面 http://<host>:8080
 
 110. **B3-03 结构化错误码设计提案（2026-11-09，未开工）**：新增 `docs/design-structured-error-codes.md`。现状 `code` 等于 HTTP 状态码、只能靠 message 区分；提案为 additive：保留状态码与旧 envelope，新增 `data.error.{code,message,retryable,details}`，MCP 业务码放 `error.data.code`，附 18 个候选业务码、三期迁移与反向用例。**未冻结契约、未改代码**，待评审确认 data 形状 / 词表 / details 范围后再开 S1。
 
+111. **B3-03 S1：结构化错误码映射（2026-11-09）**：`platform-core` 新增 `ErrorCode`（§45 的 18 个业务码）、`PlatformError::error_code()` 与 `error_details()`；`TransactionLimitReached` 改为携带 `datasource_id` + `limit`，以便冻结 details。**不改任何 wire 形状**。
+    - **验证**：fmt / clippy / check 全绿；`cargo test -p platform-core` **40/40**；`cargo test --workspace` 全绿。
+    - **反向/穷举**：16 个 `PlatformError` 变体逐一断言业务码、HTTP、retryable；未识别变体回落 `internal_error` 的设计保留。
+    - **未执行**：S2/S3 wire 变更（需后续独立 PR）。
+
 ---
 
 ## 8. 配置与环境变量

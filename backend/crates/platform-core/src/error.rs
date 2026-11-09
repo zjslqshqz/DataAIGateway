@@ -1,6 +1,82 @@
 //! Unified error type shared by every crate in the platform.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Stable business error code for the structured `data.error.code` field
+/// (interfaces §45). The string values are frozen: never reuse or rename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    Unauthorized,
+    Forbidden,
+    DatasourceNotFound,
+    CredentialNotFound,
+    ToolNotFound,
+    TransactionNotFound,
+    SqlRejected,
+    SqlParseError,
+    InvalidArgument,
+    ConfirmationRequired,
+    Conflict,
+    TransactionRejected,
+    TransactionLimitReached,
+    QuotaExceeded,
+    RateLimited,
+    ConfigError,
+    DatabaseError,
+    InternalError,
+}
+
+impl ErrorCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unauthorized => "unauthorized",
+            Self::Forbidden => "forbidden",
+            Self::DatasourceNotFound => "datasource_not_found",
+            Self::CredentialNotFound => "credential_not_found",
+            Self::ToolNotFound => "tool_not_found",
+            Self::TransactionNotFound => "transaction_not_found",
+            Self::SqlRejected => "sql_rejected",
+            Self::SqlParseError => "sql_parse_error",
+            Self::InvalidArgument => "invalid_argument",
+            Self::ConfirmationRequired => "confirmation_required",
+            Self::Conflict => "conflict",
+            Self::TransactionRejected => "transaction_rejected",
+            Self::TransactionLimitReached => "transaction_limit_reached",
+            Self::QuotaExceeded => "quota_exceeded",
+            Self::RateLimited => "rate_limited",
+            Self::ConfigError => "config_error",
+            Self::DatabaseError => "database_error",
+            Self::InternalError => "internal_error",
+        }
+    }
+
+    pub fn retryable(self) -> bool {
+        matches!(
+            self,
+            Self::TransactionLimitReached | Self::QuotaExceeded | Self::RateLimited
+        )
+    }
+
+    pub fn http_status(self) -> u16 {
+        match self {
+            Self::Unauthorized => 401,
+            Self::Forbidden => 403,
+            Self::DatasourceNotFound
+            | Self::CredentialNotFound
+            | Self::ToolNotFound
+            | Self::TransactionNotFound => 404,
+            Self::SqlRejected
+            | Self::SqlParseError
+            | Self::InvalidArgument
+            | Self::TransactionRejected => 400,
+            Self::ConfirmationRequired | Self::Conflict | Self::TransactionLimitReached => 409,
+            Self::QuotaExceeded | Self::RateLimited => 429,
+            Self::ConfigError | Self::DatabaseError | Self::InternalError => 500,
+        }
+    }
+}
 
 /// Errors surfaced across the platform.
 ///
@@ -54,8 +130,8 @@ pub enum PlatformError {
     /// The data source already holds its maximum number of open transactions.
     /// Never queued: a queue would surface as one unexplained timeout later
     /// (section 20.5.3 #8) → HTTP 409.
-    #[error("transaction limit reached for `{0}`")]
-    TransactionLimitReached(String),
+    #[error("transaction limit reached for `{datasource_id}` (limit {limit})")]
+    TransactionLimitReached { datasource_id: String, limit: usize },
 
     /// The caller exhausted a per-tool daily quota → HTTP 429. Kept distinct
     /// from the gateway's QPS `RateLimited` so the message can name the budget
@@ -88,7 +164,7 @@ impl PlatformError {
             PlatformError::Forbidden => 403,
             PlatformError::ConfirmationRequired(_)
             | PlatformError::Conflict(_)
-            | PlatformError::TransactionLimitReached(_) => 409,
+            | PlatformError::TransactionLimitReached { .. } => 409,
             PlatformError::QuotaExceeded(_) => 429,
             PlatformError::DataSourceNotFound(_)
             | PlatformError::CredentialNotFound(_)
@@ -108,6 +184,76 @@ impl PlatformError {
     pub fn api_code(&self) -> i64 {
         self.http_status() as i64
     }
+
+    /// Stable business code for `data.error.code` (interfaces §45).
+    pub fn error_code(&self) -> ErrorCode {
+        match self {
+            PlatformError::Unauthorized => ErrorCode::Unauthorized,
+            PlatformError::Forbidden => ErrorCode::Forbidden,
+            PlatformError::DataSourceNotFound(_) => ErrorCode::DatasourceNotFound,
+            PlatformError::CredentialNotFound(_) => ErrorCode::CredentialNotFound,
+            PlatformError::ToolNotFound(_) => ErrorCode::ToolNotFound,
+            PlatformError::TransactionNotFound(_) => ErrorCode::TransactionNotFound,
+            PlatformError::SqlRejected(_) => ErrorCode::SqlRejected,
+            PlatformError::SqlParseError(_) => ErrorCode::SqlParseError,
+            PlatformError::BadRequest(_) => ErrorCode::InvalidArgument,
+            PlatformError::ConfirmationRequired(_) => ErrorCode::ConfirmationRequired,
+            PlatformError::Conflict(_) => ErrorCode::Conflict,
+            PlatformError::TransactionRejected(_) => ErrorCode::TransactionRejected,
+            PlatformError::TransactionLimitReached { .. } => ErrorCode::TransactionLimitReached,
+            PlatformError::QuotaExceeded(_) => ErrorCode::QuotaExceeded,
+            PlatformError::Config(_) => ErrorCode::ConfigError,
+            PlatformError::DatabaseError(_) => ErrorCode::DatabaseError,
+            PlatformError::Internal(_) => ErrorCode::InternalError,
+        }
+    }
+
+    /// Frozen `data.error.details` payload (interfaces §45.2).
+    pub fn error_details(&self) -> serde_json::Value {
+        match self {
+            PlatformError::DataSourceNotFound(id) | PlatformError::CredentialNotFound(id) => {
+                serde_json::json!({ "datasource_id": id })
+            }
+            PlatformError::ToolNotFound(tool) | PlatformError::ConfirmationRequired(tool) => {
+                serde_json::json!({ "tool": tool })
+            }
+            PlatformError::SqlRejected(message) => {
+                serde_json::json!({ "reason": sql_reject_reason(message) })
+            }
+            PlatformError::SqlParseError(_) => serde_json::json!({ "position": null }),
+            PlatformError::BadRequest(_) => serde_json::json!({ "field": null }),
+            PlatformError::Conflict(_) => serde_json::json!({ "resource": null }),
+            PlatformError::TransactionRejected(message) => {
+                serde_json::json!({ "reason": message })
+            }
+            PlatformError::TransactionLimitReached {
+                datasource_id,
+                limit,
+            } => serde_json::json!({ "datasource_id": datasource_id, "limit": limit }),
+            PlatformError::QuotaExceeded(_) => serde_json::json!({
+                "quota_remaining": null,
+                "reset_at": null,
+                "retry_after_secs": null
+            }),
+            PlatformError::DatabaseError(_) => serde_json::json!({ "db_type": null }),
+            _ => serde_json::json!({}),
+        }
+    }
+}
+
+fn sql_reject_reason(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("system schema") {
+        "system_schema"
+    } else if lower.contains("schema") && lower.contains("not allowed") {
+        "schema_not_allowed"
+    } else if lower.contains("write")
+        || (lower.contains("not allowed") && !lower.contains("select"))
+    {
+        "write_statement"
+    } else {
+        "rejected"
+    }
 }
 
 #[cfg(test)]
@@ -120,6 +266,140 @@ mod tests {
         assert!(e.to_string().contains("prod-pg"));
         let e = PlatformError::SqlRejected("INSERT is not allowed".into());
         assert!(e.to_string().contains("INSERT"));
+    }
+
+    #[test]
+    fn error_code_mapping_is_stable() {
+        let cases = [
+            (PlatformError::Unauthorized, ErrorCode::Unauthorized),
+            (PlatformError::Forbidden, ErrorCode::Forbidden),
+            (
+                PlatformError::DataSourceNotFound("prod".into()),
+                ErrorCode::DatasourceNotFound,
+            ),
+            (
+                PlatformError::CredentialNotFound("prod".into()),
+                ErrorCode::CredentialNotFound,
+            ),
+            (
+                PlatformError::ToolNotFound("prod_execute_query".into()),
+                ErrorCode::ToolNotFound,
+            ),
+            (
+                PlatformError::TransactionNotFound("tx".into()),
+                ErrorCode::TransactionNotFound,
+            ),
+            (
+                PlatformError::SqlRejected("write".into()),
+                ErrorCode::SqlRejected,
+            ),
+            (
+                PlatformError::SqlParseError("bad".into()),
+                ErrorCode::SqlParseError,
+            ),
+            (
+                PlatformError::BadRequest("field".into()),
+                ErrorCode::InvalidArgument,
+            ),
+            (
+                PlatformError::ConfirmationRequired("execute_statement".into()),
+                ErrorCode::ConfirmationRequired,
+            ),
+            (
+                PlatformError::Conflict("duplicate".into()),
+                ErrorCode::Conflict,
+            ),
+            (
+                PlatformError::TransactionRejected("nested BEGIN".into()),
+                ErrorCode::TransactionRejected,
+            ),
+            (
+                PlatformError::TransactionLimitReached {
+                    datasource_id: "prod".into(),
+                    limit: 4,
+                },
+                ErrorCode::TransactionLimitReached,
+            ),
+            (
+                PlatformError::QuotaExceeded("quota".into()),
+                ErrorCode::QuotaExceeded,
+            ),
+            (PlatformError::Config("bad".into()), ErrorCode::ConfigError),
+            (
+                PlatformError::Internal("boom".into()),
+                ErrorCode::InternalError,
+            ),
+        ];
+        for (error, expected) in cases {
+            assert_eq!(error.error_code(), expected, "{error:?}");
+            assert_eq!(error.error_code().as_str(), expected.as_str());
+            assert_eq!(error.error_code().http_status(), error.http_status());
+        }
+    }
+
+    #[test]
+    fn error_details_are_frozen() {
+        assert_eq!(
+            PlatformError::DataSourceNotFound("prod".into()).error_details(),
+            serde_json::json!({ "datasource_id": "prod" })
+        );
+        assert_eq!(
+            PlatformError::ToolNotFound("prod_execute_query".into()).error_details(),
+            serde_json::json!({ "tool": "prod_execute_query" })
+        );
+        assert_eq!(
+            PlatformError::SqlRejected("system schema pg_catalog is not allowed".into())
+                .error_details(),
+            serde_json::json!({ "reason": "system_schema" })
+        );
+        assert_eq!(
+            PlatformError::SqlRejected("schema secret is not allowed".into()).error_details(),
+            serde_json::json!({ "reason": "schema_not_allowed" })
+        );
+        assert_eq!(
+            PlatformError::SqlRejected("INSERT is not allowed".into()).error_details(),
+            serde_json::json!({ "reason": "write_statement" })
+        );
+        assert_eq!(
+            PlatformError::TransactionLimitReached {
+                datasource_id: "prod".into(),
+                limit: 4,
+            }
+            .error_details(),
+            serde_json::json!({ "datasource_id": "prod", "limit": 4 })
+        );
+        assert_eq!(
+            PlatformError::QuotaExceeded("quota".into()).error_details(),
+            serde_json::json!({
+                "quota_remaining": null,
+                "reset_at": null,
+                "retry_after_secs": null
+            })
+        );
+        assert!(PlatformError::Internal("boom".into())
+            .error_details()
+            .as_object()
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn retryable_codes_are_explicit() {
+        for code in [
+            ErrorCode::TransactionLimitReached,
+            ErrorCode::QuotaExceeded,
+            ErrorCode::RateLimited,
+        ] {
+            assert!(code.retryable(), "{code:?}");
+        }
+        for code in [
+            ErrorCode::Unauthorized,
+            ErrorCode::Forbidden,
+            ErrorCode::SqlRejected,
+            ErrorCode::InternalError,
+        ] {
+            assert!(!code.retryable(), "{code:?}");
+        }
     }
 
     #[test]
