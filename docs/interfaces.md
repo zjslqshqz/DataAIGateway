@@ -13,7 +13,8 @@
   ```json
   { "code": <status>, "data": null, "message": "<PlatformError 的 Display>" }
   ```
-  即 `code = PlatformError::api_code()`，非 0 代表业务错误。前端 `request.ts` 只在 `code === 0` 时返回 `data`，否则 `message.error(message)`；HTTP 401 清 token 跳登录，403 提示无权限。
+  即 `code = PlatformError::api_code()`，非 0 代表业务错误。
+  **2026-11-09 修订（§45）**：失败时 `data` 不再固定为 `null`，改为 `{ "error": { "code", "message", "retryable", "details" } }`；429 同时在 `data` 保留 `retry_after_secs` / `quota_remaining` / `reset_at`。顶层 `code` / `message` / HTTP 状态码不变。前端 `request.ts` 只在 `code === 0` 时返回 `data`，否则 `message.error(message)`；HTTP 401 清 token 跳登录，403 提示无权限。
 
 ## 2. 分页约定（BE-10 / 所有列表端点）
 
@@ -3156,3 +3157,106 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 - 加列 / 改索引后再次快照 ⇒ `hash` 变化；只改易变统计（行数、size）⇒ `hash` 不变。
 - 白名单：隐藏 schema 的 `schema_snapshot` 必须 `Forbidden`；未知表被跳过。
 - **反向**：把 `estimated_rows` 纳入哈希 ⇒ 仅统计变化时 hash 变红；去掉排序 ⇒ 同 schema 两次快照 hash 不稳定。
+
+## 45. 结构化错误码（B3-03 Phase 1，2026-11-09 冻结，additive）
+
+> 修订 §1：失败响应不再固定 `data: null`，而是携带 `data.error`；HTTP 状态码、顶层 `code`、`message` 均不变。MCP 面业务码放 `error.data.code`，JSON-RPC 协议码不变。
+
+### 45.1 形状
+
+HTTP：
+
+```json
+{
+  "code": 400,
+  "data": {
+    "error": {
+      "code": "sql_rejected",
+      "message": "SQL rejected by read-only guard: INSERT is not allowed",
+      "retryable": false,
+      "details": { "reason": "write_statement" }
+    }
+  },
+  "message": "SQL rejected by read-only guard: INSERT is not allowed"
+}
+```
+
+- `data.error.code`：下表的稳定字符串码；发布后**永不复用**。
+- `data.error.message`：与顶层 `message` 相同，人类可读，**不承诺稳定**。
+- `data.error.retryable`：布尔；客户端可据此决定是否重试。
+- `data.error.details`：**冻结对象**；字段按下表固定出现，未知/不可得值为 `null`，不得新增未登记字段。
+- 429 时 `data` 同时保留 §10.3 的 `retry_after_secs` / `quota_remaining` / `reset_at` 顶层字段。
+
+MCP：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": {
+    "code": -32602,
+    "message": "SQL rejected by read-only guard: INSERT is not allowed",
+    "data": {
+      "code": "sql_rejected",
+      "retryable": false,
+      "details": { "reason": "write_statement" }
+    }
+  }
+}
+```
+
+- `error.code` 仍是 JSON-RPC 协议码；业务码只在 `error.data`。
+
+### 45.2 词表与 details（冻结）
+
+| 业务码 | 来源 | HTTP | retryable | details 字段 |
+|---|---|---:|---|---|
+| `unauthorized` | `Unauthorized` / `GatewayError::Unauthorized` | 401 | false | `{}` |
+| `forbidden` | `Forbidden` | 403 | false | `{}` |
+| `datasource_not_found` | `DataSourceNotFound` | 404 | false | `datasource_id: string` |
+| `credential_not_found` | `CredentialNotFound` | 404 | false | `datasource_id: string` |
+| `tool_not_found` | `ToolNotFound` | 404 | false | `tool: string` |
+| `transaction_not_found` | `TransactionNotFound` | 404 | false | `{}` |
+| `sql_rejected` | `SqlRejected` | 400 | false | `reason: string` |
+| `sql_parse_error` | `SqlParseError` | 400 | false | `position: integer\|null` |
+| `invalid_argument` | `BadRequest` | 400 | false | `field: string\|null` |
+| `confirmation_required` | `ConfirmationRequired` | 409 | false | `tool: string` |
+| `conflict` | `Conflict` | 409 | false | `resource: string\|null` |
+| `transaction_rejected` | `TransactionRejected` | 400 | false | `reason: string` |
+| `transaction_limit_reached` | `TransactionLimitReached` | 409 | true | `datasource_id: string`、`limit: integer` |
+| `quota_exceeded` | `QuotaExceeded` / `GatewayError::QuotaExceeded` | 429 | true | `quota_remaining: integer\|null`、`reset_at: string\|null`、`retry_after_secs: integer\|null` |
+| `rate_limited` | `GatewayError::RateLimited` | 429 | true | `retry_after_secs: integer`、`quota_remaining: null`、`reset_at: null` |
+| `config_error` | `Config` | 500 | false | `{}` |
+| `database_error` | `DatabaseError` | 500 | false | `db_type: string\|null` |
+| `internal_error` | `Internal` / 未分类 | 500 | false | `{}` |
+
+- 未识别变体一律回落 `internal_error`（fail-safe，不 panic）。
+- `details` 只放调用者已可见的标识；禁止所有者、租户内部 id、SQL 全文、凭证、配置值。
+- `sql_rejected.reason` 使用稳定类别（如 `write_statement` / `system_schema` / `schema_not_allowed`），不是完整错误文案。
+
+### 45.3 兼容性
+
+- 顶层 `code` 仍是 HTTP 状态码；`message` 不变；HTTP 状态码不变。
+- **唯一破坏点**：失败时 `data` 从 `null` 变为对象；旧客户端若严格断言 `data === null` 需适配。发布说明与 Skill 必须标注。
+- 本阶段不改顶层 `code` 的类型；字符串化属未来 major，不在 v0.1.x。
+- 新增字段只增不改；业务码发布后不复用、不改名。
+
+### 45.4 实施切片
+
+| 切片 | 内容 | 改 wire |
+|---|---|---|
+| S1 | `platform-core` 的 `ErrorCode` 枚举、`PlatformError::error_code()` / `details()` 与穷举映射 | 否 |
+| S2 | admin `data.error`（含 429 legacy 字段） | 是 |
+| S3 | MCP `error.data.code` / `retryable` / `details` | 是 |
+| S4 | 前端 / Skill / SDK 改用业务码 | 否 |
+| S5 | 文档与弃用说明 | 否 |
+
+S2 / S3 各自独立 PR，本契约已冻结其形状。
+
+### 45.5 验收与反向用例
+
+- 穷举 `PlatformError` / `GatewayError` 变体 → 18 个业务码唯一、`retryable` 与 HTTP 状态固定；未知变体回落 `internal_error`。
+- HTTP 400/401/403/404/409/429/500 各一条 golden：`data.error.code` 存在、旧 `code` / `message` 逐字不变。
+- 429：`data.error.details` 与顶层 `retry_after_secs` / `quota_remaining` / `reset_at` 数值一致。
+- MCP：协议码仍为 -32602 / -32603 等；`error.data.code` 与 REST 同码。
+- **反向**：去掉 `data.error` ⇒ 新客户端用例变红；把 message 改成随机文案 ⇒ 业务码断言仍绿。
