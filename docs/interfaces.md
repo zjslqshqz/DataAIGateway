@@ -161,7 +161,7 @@
 - 创建时 `id` 已存在 ⇒ **409**（含 Postgres `23505` 并发兜底）。
 - `{id}` 不存在 ⇒ **404**。
 - 删除 `default` 租户 ⇒ **409**。
-- 删除**仍有行**的租户 ⇒ **409**。判定覆盖：`users` / `datasources` / `api_keys` / `external_mcp_targets`（FK 表）**以及** `audit_logs` / `settings` / `tool_policies` / `role_grants` / `tool_usage_daily`（仅带 `tenant_id`、无 FK 的表），避免留孤儿行。
+- 删除**仍有行**的租户 ⇒ **409**。判定覆盖：`users` / `datasources` / `api_keys` / `external_mcp_targets`（FK 表），`audit_logs` / `settings` / `tool_policies` / `role_grants` / `tool_usage_daily`（仅带 `tenant_id`、无 FK 的表），以及 2026-11-09 起纳入判空的 `mask_policies` / `admin_changes`（见 §5.4.2）。`column_masks` / `tenant_tags` 属派生数据，不参与判空，由级联删除显式清理。
 - **DELETE 默认不级联**：不传 `cascade` 时不做级联删除。理由：上述前 4 张表是 `REFERENCES tenants(id)` 且**无** `ON DELETE CASCADE`，强删要么 `23503`、要么在无 FK 的表留孤儿；且静默删除租户的 `audit_logs` 与 B3 归档策略冲突。显式级联通道见 §5.4.1（2026-10-27 另开契约，需 `cascade=true` + `confirm`）。
 - 「查空 + 删」在**单事务**内完成，防止并发插入绕过判定。
 
@@ -199,7 +199,9 @@
 
 **删除顺序（单事务）**
 
-`tool_usage_daily → role_grants → tool_policies → settings → audit_logs → api_keys → external_mcp_targets → datasources → users → tenants`
+`column_masks → admin_changes → tool_usage_daily → role_grants → tool_policies → settings → audit_logs → api_keys → external_mcp_targets → datasources → mask_policies → tenant_tags → users → tenants`
+
+> **2026-11-09 修订**：本次纳入 4 张表。`mask_policies` 必须排在 `datasources` 之后——`datasources.mask_policy_id` 为 `ON DELETE RESTRICT`，先删策略会失败。详见 §5.4.2。
 
 **响应 `data`**（仅 `cascade=true`；非级联仍为 `null`，与旧版一致）
 
@@ -219,13 +221,17 @@
     "api_keys": 0,
     "external_mcp_targets": 0,
     "datasources": 1,
+    "mask_policies": 2,
+    "tenant_tags": 4,
+    "column_masks": 5,
+    "admin_changes": 3,
     "users": 4,
     "tenants": 1
   }
 }
 ```
 
-- `deleted` 每个表都出现（无行时为 `0`，不省略）；`archive.rows` 等于 `deleted.audit_logs`。
+- `deleted` 每张表都出现（含 §5.4.2 新增的 4 张；无行时为 `0`，不省略）；`archive.rows` 等于 `deleted.audit_logs`。
 - `tenants` 恒为 `1`（成功删除）。
 
 **运行时副作用**
@@ -237,8 +243,36 @@
 **并发语义**：事务内先对 `tenants` 行取 `FOR UPDATE`，加锁后 FK 表上的并发插入会等待并最终因父行消失而失败；`audit_logs` / `settings` 等无 FK 表在归档与删除之间若被并发写入，这些行会被删除但不在 CSV 中（与 §17 保留任务「归档窗口」同类语义，不额外加锁）。
 
 **需实现方补齐（BE4）** —— 已由本次实现完成
-- 存储层：`TenantRepo::delete_cascade`（返回 `TenantCascadeCounts`，未知租户返回 `None`）、`AuditRepo::fetch_all_for_tenant`（id 游标分批）。`delete_if_empty` 保留不变。
+- 存储层：`TenantRepo::delete_cascade`（返回 `TenantCascadeCounts`，未知租户返回 `None`）、`AuditRepo::fetch_all_for_tenant`（id 游标分批）。`delete_if_empty` 的判空集合与派生数据清理按 §5.4.2 扩展（2026-11-09）。
 - `platform-admin`：`handlers/tenants.rs::delete` 按 `cascade` 分支；路由不变（仍为 `DELETE /api/v1/tenants/{id}`）。
+
+### 5.4.2 租户删除的新增表清理（2026-11-09 冻结，additive）
+
+**背景**：`012_admin_changes.sql` / `014_column_masks.sql` / `017_datasource_tags.sql` / `019_mask_policies.sql` 新增的表未进入 §5.4 的判空集合与 §5.4.1 的级联清单；只有策略或变更记录的租户会被判为「空」，级联后会留下 `column_masks` / `admin_changes` 孤儿行。
+
+**判空（`DELETE` 不带 `cascade`）**
+- 在 §5.4 原有 9 张表之外，`mask_policies`、`admin_changes` 任一有行 ⇒ **409**。
+- `column_masks`、`tenant_tags` 是派生数据（随数据源写入 / 注册产生），**不参与判空**，避免历史孤儿行把租户永久锁死；级联时显式清理。
+- 取舍理由：策略集是用户显式配置、变更记录是审计历史，静默删除不可接受；派生数据无独立管理入口，可由数据源重建。
+- 非级联路径也必须在同一事务内清理该租户的 `column_masks`（无外键，不会随 `tenants` 行删除）；`tenant_tags` 由 `ON DELETE CASCADE` 处理。
+
+**级联（`cascade=true`）**
+- 删除顺序按 §5.4.1（含本次新增 4 张表）。
+- `column_masks`、`admin_changes` 无外键，必须显式 `DELETE ... WHERE tenant_id = $1`；`mask_policies`、`tenant_tags` 虽有 `ON DELETE CASCADE`，仍显式删除并计数，避免依赖隐式行为。
+- `mask_policies` 在 `datasources` 之后删除（`ON DELETE RESTRICT`）。
+- 响应 `deleted` 新增 `column_masks` / `admin_changes` / `mask_policies` / `tenant_tags` 四个整数键；无行时为 `0`。
+- 存量孤儿 `column_masks` 由一次性数据清理迁移删除（`datasource` 已不存在的行，取号 `020`）；`admin_changes` 属审计历史，不自动清理。
+
+**兼容性**
+- 端点、查询参数、错误码不变。
+- `cascade=false` 的 409 集合扩大：只影响「仅有策略集 / 变更记录」的租户（此前会被误删）。
+- `cascade=true` 响应仅新增 4 个键，既有键含义不变；旧客户端忽略未知键即可。
+- 不新增表、不改现有列。
+
+**验收与反向用例**
+- 只有 `mask_policies` 的租户：默认删除 ⇒ 409；`cascade=true` ⇒ 策略、标签、掩码、变更记录均无残留。
+- 删除数据源后 `column_masks` 无残留；同租户同 id 重建数据源不继承旧掩码。
+- 反向：去掉任一新增的 `EXISTS` / `DELETE` ⇒ 对应用例立即变红。
 
 ## 6. 运行端口
 
@@ -430,6 +464,8 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 7. 错误码不变，仍为 `SqlRejected`，新增 reason 文本 `schema \`<name>\` is not allowed`。
 8. **schema 不存在（2026-11-06 增补；同日 v2 修订）**：`list_tables` / `describe_table` / `sample_data` 对**解析后的 schema**（省略时的默认值，或显式传入值）查询 catalog；不存在则返回 `BadRequest`，消息以 `missing_schema` 开头；schema 存在但为空 → 正常返回空结果。显式值仍**先**过 §8.1 `guarded_schema` 白名单（不在白名单 → `Forbidden`，先于存在性判定）。判定必须查 catalog（PG `pg_namespace`、MySQL `information_schema.schemata`、SQLite `PRAGMA database_list`），不得用「表数为 0」代替。**兼容性（v2）**：v1 只在默认 schema 缺失时报错，显式不存在的 schema 返回空数组 / 空结构；v2 起显式与默认同口径，统一报 `missing_schema`。只改变错误路径，合法请求的返回形状不变。
 9. **`search_schema` 去重（缺陷修复，2026-11-06）**：表名命中时每个 `(schema, table)` 仅返回一条 `match_type = "table"`；列名命中时每个 `(schema, table, column)` 返回一条 `match_type = "column"`；同一表可同时出现一条 table 与多条 column。返回仍为数组，字段不变，**条数会减少**。
+10. **结果上限与过滤顺序（2026-11-09 冻结，缺陷修复）**：`search_schema` / `search_schema_page` 的 `allowed_schemas` 过滤必须在 `LIMIT` / 分页之前生效（SQL 侧或流式过滤），**不得先取固定 1001 行再在内存过滤**——否则不可见 schema 的匹配行会挤掉可见结果并造成静默漏报。取消 `LIMIT 1001` 硬上限。旧 `search_schema` 为便捷入口，固定返回**去重后的前 200 条**（`schema, table, column, match_type` 排序）；需要完整结果时使用 `search_schema_page`。200 条是显式上限，不随工具策略变化。
+    兼容性：旧 `search_schema` 自 2026-11-06 实现起即最多 200 条，本次只把该事实写进契约；1001 行源上限从未在契约中声明，删除它不改变 wire 形状。
 
 **兼容性**：未配置 `allowed_schemas`（默认空）的存量数据源，唯一可见变化是 `execute_query` 不能再直接读系统 schema；
 确有需要时把该 schema 加入白名单即可。SQLite 数据源若配置了 `allowed_schemas`，其可取值是 `main` / `temp` 等附库名，
@@ -441,6 +477,8 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 - 工具名：`<ds>_search_schema_page`（第 7 个 per-data-source 工具）。
 - 入参：`{ keyword: string, cursor?: string|null, limit?: integer }`；`limit` 缺省 **200**，clamp 到 `[1, 1000]` 与策略上限的较小值。
+- **完整性（2026-11-09 修订）**：必须先应用 `allowed_schemas` 再分页；禁止使用固定源行上限（如 `LIMIT 1001`）。`limit` 的 `[1, 1000]` 上限只约束**单页条数**，不约束可翻取的总量。
+- `truncated` 按「本页之后是否还有匹配」判定（多取一行），不得用被截断的 `total` 推断；`next_cursor` 仅在 `truncated=true` 时非 `null`。
 - 出参：`{ matches: SearchResult[], truncated: boolean, next_cursor: string|null }`；`matches` 的字段与 `search_schema` 完全一致，去重规则同 §8.3 #9。
 - 游标语义同 §19.1.1：TTL 600s、`OFFSET` 重放、best-effort、非快照一致；数据变化可能重复 / 漏行。
 - 旧 `search_schema` 保持数组形状，不新增字段；新工具是它的分页版本。
@@ -956,10 +994,13 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 
 - 删除数据源（`DELETE /api/v1/datasources/{id}`）**必须同时清理**该源的：
   - `tool_policies` 中 `(tenant_id, datasource_id = 该源)` 的全部行；
-  - `role_grants` 中 `kind = 'datasource'` 且 `target = 该源` 的全部行。
+  - `role_grants` 中 `kind = 'datasource'` 且 `target = 该源` 的全部行；
+  - `column_masks` 中 `(tenant_id, datasource_id = 该源)` 的全部行（`014_column_masks.sql` 无外键；2026-11-09 增补）。
 - **同一事务内**完成；清理失败则整个删除回滚并返回错误（不把「清理不干净」当成功）。
+- 删除语句必须带 `tenant_id` 条件（`DELETE FROM datasources WHERE id = $1 AND tenant_id = $2`），不得只按 id 删除（2026-11-09 增补）。
 - `role_grants` 里 `kind = 'tool'`（跨源）与 `'operation'` **不清理**。
-- 说明：两张表仍**不设外键**（§10/§11 的理由不变），改用显式清理达成同等效果。
+- 说明：上述表仍**不设外键**（§10/§11 的理由不变），改用显式清理达成同等效果。
+- 存量孤儿 `column_masks` 由一次性数据清理迁移处理（§5.4.2，`020`）；不改 wire 形状。
 - 归属：本批 `platform-storage/**` 临时划给 **be-admin**（be-storage 缺位，§14 同步注记）。
 
 ### 16.2 工具 `output_schema`（Agent 侧可靠性）
@@ -2666,7 +2707,7 @@ CREATE TABLE tenant_tags (
 ```sql
 CREATE TABLE mask_policies (
     id TEXT PRIMARY KEY,
-    tenant_id TEXT NOT NULL REFERENCES tenants(id),
+    tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -2684,6 +2725,7 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 ```
 
 - 迁移：`019_mask_policies.sql`（按落地顺序取号）。
+- **DDL 文案订正（2026-11-09）**：迁移 `019` 实际为 `tenant_id ... ON DELETE CASCADE`，本节原示例漏写；仅订正文案，无 schema 变更。租户级联删除时策略随租户删除，绑定的数据源先由 §5.4.2 删除。
 - 列名规范化与匹配同 §25.1（小写、按列名、不区分大小写）。
 - 绑定是**引用**：改策略规则后所有绑定源**下一次调用即生效**，无需重存数据源。
 
