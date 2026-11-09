@@ -66,7 +66,7 @@ config/   默认配置 default.yaml
   对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。**M10 P0-1 起先做租户硬边界（`handle.tenant_id == ctx.tenant_id`）再走授权**，跨租户一律 404；`resources/*`、`prompts/get` 同规则（`interfaces.md §18.1`）。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
-- **六个工具声明 `output_schema`**（§16.2）：`tools/list` 报文携带 `outputSchema`，与真实 `structured_content` 形状一致（查询类含 `columns`/`rows`/`row_count`/`truncated`/`duration_ms`；`describe_table` 含 §15.2 新字段），便于 Agent 稳定解析。
+- **七个工具声明 `output_schema`**（§16.2）：`tools/list` 报文携带 `outputSchema`，与真实 `structured_content` 形状一致（查询类含 `columns`/`rows`/`row_count`/`truncated`/`duration_ms`；`describe_table` 含 §15.2 新字段），便于 Agent 稳定解析。
 - **schema 白名单真生效（M11 B1，2026-10-28，`interfaces.md §8.3`）**：`execute_query` 在只读守卫之外增加**关系级 schema 检查**——AST 中每个限定名（`schema.table`，MySQL 三段取倒数第二段）必须在数据源的 `allowed_schemas` 内，否则 `SqlRejected`；`pg_catalog` / `information_schema` 等系统 schema 在空白名单下**默认拒**，显式列入才放行。`list_schemas` / `search_schema` 只返回白名单内 schema；三个方言的 `list_tables` / `describe_table` / `sample_data` 的 `schema` 参数统一走 `guarded_schema`（SQLite 此前完全忽略）。
 - **特权写工具（M12，§20；P2b 2026-10-28）**：第七个工具 `<datasource_id>_execute_statement`，独立**写池**，四重门（全局 `mcp.privileged_write_enabled` → 数据源 `write_enabled` → `db:write` → **显式配置且启用**的策略），多语句按顺序执行；TCL 默认 400，打开 `mcp.session_transactions_enabled` 后可按 §20.5 用平台签发的 `transaction_id` 显式开启 / 提交 / 回滚（空闲 60s、总时长 600s、单源并发上限，超限 409）。
 - **按工具治理策略**（interfaces v2 §10）：`enabled` 关闭则工具**从 `tools/list` 消失**且直接调用得 404；`confirm_required` 要求调用带 `{"confirm": true}` 否则 409；`max_rows`/`max_bytes`/`timeout_secs`/`qps` **覆盖全局默认**。未配置策略的工具行为完全不变。
@@ -110,6 +110,10 @@ config/   默认配置 default.yaml
 | POST | `/api/v1/datasources/test` | 未保存数据源的连通性测试（表单「测试连接」，body 同创建入参） |
 | GET/PUT | `/api/v1/datasources/{id}/column-masks` | 列脱敏策略读写（`datasource:read` / `datasource:write`；`PUT` 整体替换，空数组 = 清空；跨租户 404）—— M12 B4，见 `interfaces.md §25.3` |
 | POST | `/api/v1/datasources/{id}/column-masks/preview` | 掩码策略试算（`datasource:read`；`value` ≤ 256 字符，与调用出口共用同一实现）—— 见 `interfaces.md §25.8` |
+| GET/PUT/DELETE | `/api/v1/tags[/{name}]` | 租户标签：列表（`datasource:read`）/ 改名（404/409）/ 删除（引用中 409，`?force=true` 级联解绑）；`datasource:write`—— §36.2 |
+| GET/POST | `/api/v1/mask-policies` | 脱敏策略集列表 / 创建（`datasource:read` / `datasource:write`）—— §37.2 |
+| GET/PUT/DELETE | `/api/v1/mask-policies/{id}` | 读取 / 整体替换 / 删除（被绑定 409）—— §37.2 |
+| GET/PUT | `/api/v1/datasources/{id}/mask-policy` | 读取 / 绑定或解绑策略集（`{policy_id: string|null}`；跨租户 404）—— §37.2 |
 | GET | `/api/v1/mcp/tools` | 当前租户可见工具列表（**被策略禁用的工具不出现在列表中**） |
 | POST | `/api/v1/mcp/tools/{name}/call` | 调用工具（`{"arguments": {...}}`；`confirm_required` 的策略要求带 `confirm: true`，否则 409） |
 | GET | `/api/v1/mcp/tools/{name}/policy` | 单个工具的合成后策略（未配置则回全局默认） |
@@ -143,7 +147,7 @@ config/   默认配置 default.yaml
 
 ### 3.6 平台存储（platform-storage，PostgreSQL）
 
-16 个迁移（`001_initial`–`016_state_version`），表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`、`tool_policies`、`role_grants`、`tool_usage_daily`、`admin_changes`、`column_masks`、`support_sessions`、`platform_state_version`；启动时自动迁移并创建 `default` 租户。`PLATFORM_SKIP_MIGRATE=1` 时只校验不迁移，schema 落后即拒绝启动（§7 #27）；schema 超前默认也拒绝，`PLATFORM_ALLOW_SCHEMA_AHEAD=1` 可放行。
+20 个迁移（`001_initial`–`020_data_cleanup`），表：`tenants`、`users`、`datasources`、`audit_logs`、`api_keys`、`settings`、`external_mcp_targets`、`tool_policies`、`role_grants`、`tool_usage_daily`、`admin_changes`、`column_masks`、`support_sessions`、`platform_state_version`、`tenant_tags`、`mask_policies`、`mask_policy_rules`；启动时自动迁移并创建 `default` 租户。`PLATFORM_SKIP_MIGRATE=1` 时只校验不迁移，schema 落后即拒绝启动（§7 #27）；schema 超前默认也拒绝，`PLATFORM_ALLOW_SCHEMA_AHEAD=1` 可放行。
 
 ### 3.7 运维命令行（platform-cli）
 
@@ -463,7 +467,7 @@ docker compose up -d          # 界面 http://<host>:8080
     - **下一波**：~~`interfaces.md §19.2` C2（迁移回滚守卫 + `db status`）~~：✅ 已交付（2026-10-28，见 §7 #27）；~~§19.3 A4~~：✅ 已交付（2026-10-28，见 §7 #28）；~~§19.4 D2~~：✅ 已交付（2026-10-28，见 §7 #29）——**M11 第二批（§19）全部收口**；后续转入 M12 剩余（A1 的 v1/v2 已交付，其余资源记录为 v3；A3/B4/C1/E1–E3）。
 
 20. **M12 特权写操作（`execute_statement`）契约冻结（2026-10-28）**：用户要求「让 Agent 能操作数据源的全部能力」，按仓库规矩**契约先行**——`docs/interfaces.md §20` 已冻结；P1 实现另开 PR。
-    - **形态**：新增第 7 个工具 `<datasource_id>_execute_statement`（`BASE_TOOLS` 六个只读工具不变），独立**读写连接池**，`sqlparser` 拆分多语句在同一连接顺序执行（不用数据库原生多语句协议）。
+    - **形态**：新增第 7 个工具 `<datasource_id>_execute_statement`（`BASE_TOOLS` 只读工具不变），独立**读写连接池**，`sqlparser` 拆分多语句在同一连接顺序执行（不用数据库原生多语句协议）。
     - **四重门**：全局 `mcp.privileged_write_enabled`（缺省 false）→ 数据源 `write_enabled`（新列，缺省 false，且要求 `readonly=false`）→ 新权限点 `db:write`（`Permission` 6→7，回退矩阵仅 admin）→ 该工具**必须显式配置策略且 enabled**（对 §10「未配置策略行为不变」的唯一例外）。任一门不满足即从 `tools/list` 消失、直调 404。
     - **安全边界**：租户硬边界不变（跨租户 404）；schema 允许列表沿用 §8.3；**主机能力 denylist 恒拒**（`COPY … PROGRAM`、`pg_read_file` 系列、`lo_import/export`、`LOAD_FILE`、`LOAD DATA INFILE`、`INTO OUTFILE/DUMPFILE`、SQLite `ATTACH/VACUUM INTO`）——这些是主机文件/进程能力，不属数据面。
     - **分期**：P1 = 单/多语句自动提交（DML/DDL/CALL），**TCL 恒 400**（`TransactionControlUnsupported`），避免假事务；P2 = 会话级事务（`Mcp-Session-Id` + 连接钉住，空闲 60s / 单事务 10min，重启即丢弃）。
