@@ -375,6 +375,7 @@ pub struct DataSourceSpec {
     async fn execute_readonly(&self, sql: &str, limit: usize) -> Result<QueryResult, PlatformError>;
     async fn sample_data(&self, schema: Option<&str>, table: &str, limit: usize) -> Result<QueryResult, PlatformError>;
     async fn search_schema(&self, keyword: &str) -> Result<Vec<SearchResult>, PlatformError>;
+    // §41 另增 inspect_metadata；签名与出参以 §41 为准。
 }
 
 pub struct DataSourceHandle;  // Clone
@@ -427,9 +428,11 @@ impl DatabaseTools {
 }
 ```
 
-六个 base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
+base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）与 `inspect_metadata`（§41）。
 
 > **第 1 批增补（2026-11-06 冻结）**：新增第 7 个 per-data-source 工具 `<ds>_search_schema_page`（§8.4），以及**全局工具** `gateway_status`（无 `<ds>_` 前缀，§8.5）。原 6 个工具的名称、入参、返回形状不变。
+>
+> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）；`BASE_TOOLS` 由 7 个增至 8 个。
 
 ### 8.3 `allowed_schemas` 生效语义（M11 B1，2026-10-28 冻结）
 
@@ -521,7 +524,7 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 - `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
   **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
-- `tool_total` 仅统计 **7 个只读 base 工具**（含 `search_schema_page`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
+- `tool_total` 仅统计 **8 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
 - `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；前两者按 `scope` 互斥（`key` → `datasource_not_found`，`tenant` → `no_datasource`），其余按顺序。
 - `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户；不得借 `reason` 暗示作用域外资源是否存在。
 - `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。
@@ -617,7 +620,7 @@ platform-cli credential reencrypt --from-version N
 - 策略**不在请求路径上查库**：服务端启动时把全表加载进内存（`platform-core::PolicyStore`），`PUT` 成功后即时刷新。
 - `GET` 返回**合成后**的策略（未配置时给出全局默认值：`enabled=true`、其余 `null`/`false`），供前端直接渲染。
 - **权限**：`GET` 需 `can_read_datasource()`（三种角色皆可），`PUT` 需 `can_manage_settings()`（仅 `admin`）。
-- **工具入参 Schema**：为满足 §10 的 `{"confirm": true}`，六个工具的 `input_schema` 均新增可选的 `confirm: boolean`（`additionalProperties` 仍为 `false`）。
+- **工具入参 Schema**：为满足 §10 的 `{"confirm": true}`，各 base 工具的 `input_schema` 均新增可选的 `confirm: boolean`（`additionalProperties` 仍为 `false`）。
 - `DatabaseTools` 新增 `with_policies(PolicyStore)` 构造器（**新增而非改签名**，§8.2 的 `new`/`list`/`call` 保持不变）。
 - `PUT` 的业务校验：`max_rows`/`max_bytes`/`timeout_secs`/`qps`/`daily_quota` 若显式传 `0` 一律 **400**（省略即表示「不覆盖」；对 `daily_quota` 即「不限额」）。
 
@@ -1420,7 +1423,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 ### 20.1 命名、暴露与四重门
 
-1. 新 base tool `execute_statement`，对 Agent 暴露为 `<datasource_id>_execute_statement`。`BASE_TOOLS`（6 个只读工具）**不变**，只读语义不变。
+1. 新 base tool `execute_statement`，对 Agent 暴露为 `<datasource_id>_execute_statement`。`BASE_TOOLS` 的原有只读工具**不变**，只读语义不变。
 2. 以下**全部满足**才进 `tools/list` 且可调：
    - 全局 `mcp.privileged_write_enabled = true`（`config/default.yaml` + `AppConfig`，缺省 `false`；可用 `PLATFORM_MCP_PRIVILEGED_WRITE_ENABLED` 覆盖，见 §7）；
    - 数据源 `write_enabled = true`（新列，缺省 `false`，§20.2）；
@@ -2847,3 +2850,99 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 
 - 真 PG16：租户 A 持有 id `X`，租户 B `POST` 同 id ⇒ **409**；A 的行租户不变，B 无该行。
 - 反向：去掉租户检查 ⇒ `save` 的 upsert 会把行改到调用者租户，用例变红。
+
+## 41. `inspect_metadata`（2026-11-09 冻结，additive）
+
+### 41.1 工具与可见性
+
+- 工具名：`<ds>_inspect_metadata`，第 **8** 个 per-data-source 只读工具；加入 `BASE_TOOLS`。
+- 可见性、策略（`enabled` / `confirm_required` / `max_rows` / `timeout_secs` / `qps` / `daily_quota`）、租户硬边界与审计完全复用现有工具路径；跨租户 404。
+- 不返回任何行数据；只读 catalog。
+
+### 41.2 入参
+
+```json
+{
+  "schema": "public",
+  "tables": ["users", "orders"],
+  "cursor": null,
+  "limit": 50
+}
+```
+
+- `schema`：可选；省略按 §8.3 #5 解析默认值。显式值先过 `guarded_schema`（不在白名单 → `Forbidden`）；不存在 → `BadRequest: missing_schema`。
+- `tables`：可选；元素为 plain identifier（同 `safe_ident` 字符集），最多 **50** 个；重复元素去重。未提供的表**静默跳过**，不报错；空数组 = 该 schema 全部表。
+- `limit`：每页表数，缺省 **50**，clamp 到 `[1, 200]`。
+- `cursor`：keyset 游标，编码 `(schema, table)`；TTL 600s，绝对过期；绑定数据源 + schema + `tables` 过滤集合。错误消息以 `invalid cursor` / `cursor expired` 开头。
+
+### 41.3 出参
+
+```json
+{
+  "schema": "public",
+  "tables": [
+    {
+      "schema": "public",
+      "table": "users",
+      "table_type": "BASE TABLE",
+      "engine": null,
+      "charset": null,
+      "comment": null,
+      "estimated_rows": null,
+      "data_length": null,
+      "index_length": null,
+      "columns": [
+        {
+          "name": "id",
+          "ordinal": 1,
+          "data_type": "integer",
+          "nullable": false,
+          "default": null,
+          "comment": null,
+          "charset": null,
+          "collation": null
+        }
+      ],
+      "primary_key": ["id"],
+      "indexes": [
+        { "name": "users_pkey", "unique": true, "columns": ["id"] }
+      ],
+      "foreign_keys": [
+        {
+          "name": "orders_user_id_fkey",
+          "columns": ["user_id"],
+          "referenced_schema": "public",
+          "referenced_table": "users",
+          "referenced_columns": ["id"]
+        }
+      ]
+    }
+  ],
+  "truncated": false,
+  "next_cursor": null
+}
+```
+
+- 所有字段固定出现；不支持的能力返回 `null` 或 `[]`，不省略键。
+- `primary_key`：无主键为 `[]`；`indexes` / `foreign_keys` 无则为 `[]`。
+- 排序固定 `schema ASC, table ASC`；`truncated` 表示本页之后仍有表；`next_cursor` 仅在该情况下非 `null`。
+- SQLite：`engine` / `charset` / `comment` / `estimated_rows` / `data_length` / `index_length` 为 `null`；索引与 FK 从 `PRAGMA index_list/index_info`、`PRAGMA foreign_key_list` 读取。
+- PG / MySQL：从 `information_schema` 与 catalog 读取；无权限或不可得的统计字段为 `null`。
+
+### 41.4 安全与限制
+
+- 只返回 `allowed_schemas` 内的对象；过滤必须在下发/分页前生效（同 §8.3 #10 的缺陷口径）。
+- 表名、索引名、约束名均按 plain identifier 处理，不拼接未校验的 SQL。
+- 单表列数、索引数不设额外截断；由分页控制表数量，响应仍受 `max_bytes` 出口预算约束。
+
+### 41.5 兼容性
+
+- 纯加法：现有 7 个工具的名称、入参、返回形状不变；`BASE_TOOLS` 由 7 个增至 8 个，`gateway_status.tool_total` 与前端工具计数同步。
+- 无迁移、无 schema 变更。
+
+### 41.6 验收与反向用例
+
+- 真 PG / MySQL 容器：建带主键、唯一索引、外键、列注释的表，断言 `columns` / `primary_key` / `indexes` / `foreign_keys` 字段与值；SQLite 单测覆盖同样结构。
+- 白名单：`secret` schema 的表不出现在结果；过滤后分页。
+- 游标：limit=1 连续取两页，不重复、不遗漏；换 schema / tables 后旧游标报错。
+- **反向**：去掉 `allowed_schemas` 过滤 ⇒ 隐藏 schema 的表出现在结果，用例变红。
