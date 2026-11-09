@@ -57,7 +57,7 @@ pub struct ToolSpec {
 }
 
 /// Base tool names (without the data source prefix).
-pub const BASE_TOOLS: [&str; 9] = [
+pub const BASE_TOOLS: [&str; 10] = [
     "list_schemas",
     "list_tables",
     "describe_table",
@@ -67,6 +67,7 @@ pub const BASE_TOOLS: [&str; 9] = [
     "search_schema_page",
     "inspect_metadata",
     "sample_tables",
+    "table_stats",
 ];
 
 /// The global diagnostics tool (interfaces.md §8.5). It has no `<ds>_`
@@ -194,6 +195,16 @@ fn schema_for(base: &str) -> Value {
                 "max_bytes": { "type": "integer", "minimum": 1024 }
             },
             "required": ["tables"],
+            "additionalProperties": false
+        }),
+        "table_stats" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": ["string", "null"] },
+                "table": { "type": "string" },
+                "checksum": { "type": "boolean" }
+            },
+            "required": ["table"],
             "additionalProperties": false
         }),
         "execute_statement" => json!({
@@ -352,6 +363,19 @@ fn output_schema_for(base: &str) -> Option<Value> {
                     }
                 },
                 "truncated": { "type": "boolean" }
+            }
+        }),
+        "table_stats" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": "string" },
+                "table": { "type": "string" },
+                "engine": { "type": ["string", "null"] },
+                "estimated_rows": { "type": ["integer", "null"] },
+                "data_length": { "type": ["integer", "null"] },
+                "index_length": { "type": ["integer", "null"] },
+                "auto_increment": { "type": ["integer", "null"] },
+                "checksum": { "type": ["string", "null"] }
             }
         }),
         "execute_statement" => json!({
@@ -860,6 +884,18 @@ impl DatabaseTools {
                         "samples": samples,
                         "truncated": budget_hit
                     })
+                }
+                "table_stats" => {
+                    let table = req_str(args, "table")?;
+                    let checksum = args
+                        .get("checksum")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    json!(
+                        adapter
+                            .table_stats(schema.as_deref(), &table, checksum)
+                            .await?
+                    )
                 }
                 other => return Err(PlatformError::ToolNotFound(other.to_string())),
             };
@@ -1883,6 +1919,49 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(dup, PlatformError::BadRequest(_)), "{dup:?}");
+    }
+
+    #[tokio::test]
+    async fn table_stats_reports_nulls_for_sqlite() {
+        let (tools, dir) = sqlite_tools().await;
+        let path = dir.path().join("tools.db").to_string_lossy().to_string();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite://{path}"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE stats_table (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let value = tools
+            .call(
+                &ctx,
+                "prod-pg_table_stats",
+                &json!({ "table": "stats_table", "checksum": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["schema"], "main");
+        assert_eq!(value["table"], "stats_table");
+        for field in [
+            "engine",
+            "estimated_rows",
+            "data_length",
+            "index_length",
+            "auto_increment",
+            "checksum",
+        ] {
+            assert!(value[field].is_null(), "{field} should be null: {value}");
+        }
+
+        let err = tools
+            .call(&ctx, "prod-pg_table_stats", &json!({ "table": "missing" }))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)), "{err:?}");
+        assert!(err.to_string().contains("table_not_found"), "{err}");
     }
 
     #[test]

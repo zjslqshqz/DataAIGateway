@@ -172,6 +172,13 @@ async fn postgres_builds_pool_and_lists_tables() {
             .await,
         Err(PlatformError::Forbidden)
     ));
+    assert!(matches!(
+        restricted
+            .adapter()
+            .table_stats(Some("secret"), "hidden", false)
+            .await,
+        Err(PlatformError::Forbidden)
+    ));
 
     // §8.3 #10: aaa_hidden has 1100 matching columns and sorts before public.
     // The old LIMIT 1001 fetched only those and silently dropped needle_target.
@@ -245,6 +252,19 @@ async fn postgres_builds_pool_and_lists_tables() {
         .expect("child metadata");
     assert_eq!(child.foreign_keys[0].referenced_table, "seeded");
     assert_eq!(child.primary_key, vec!["id"]);
+
+    // §43: PG size/estimate stats; engine / auto_increment / checksum are null.
+    let stats = handle
+        .adapter()
+        .table_stats(Some("public"), "seeded", false)
+        .await
+        .expect("table stats");
+    assert_eq!(stats.schema, "public");
+    assert_eq!(stats.table, "seeded");
+    assert!(stats.data_length.is_some());
+    assert!(stats.engine.is_none());
+    assert!(stats.auto_increment.is_none());
+    assert!(stats.checksum.is_none());
 
     // B2 (`docs/interfaces.md` §19.1): a capped read stops at the cap and
     // says so, while an exact fit is reported as complete — the control half
@@ -418,6 +438,15 @@ async fn mysql_builds_pool_and_lists_tables() {
         .execute(&pool)
         .await
         .expect("create table");
+    for stmt in [
+        "CREATE TABLE stats_auto (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(64))",
+        "INSERT INTO stats_auto (name) VALUES ('one')",
+    ] {
+        sqlx::query(stmt)
+            .execute(&pool)
+            .await
+            .expect("seed stats table");
+    }
     for id in 0..100 {
         sqlx::query("INSERT INTO seeded (id, name) VALUES (?, ?)")
             .bind(id)
@@ -471,6 +500,26 @@ async fn mysql_builds_pool_and_lists_tables() {
         .columns
         .iter()
         .any(|column| column.name == "name"));
+
+    // §43: MySQL reports engine / size / auto_increment, and CHECKSUM on demand.
+    let stats = handle
+        .adapter()
+        .table_stats(Some("test"), "seeded", false)
+        .await
+        .expect("table stats");
+    assert_eq!(stats.table, "seeded");
+    assert!(stats.engine.is_some());
+    assert!(stats.estimated_rows.is_some());
+    assert!(stats.data_length.is_some());
+    assert!(stats.auto_increment.is_none());
+    assert!(stats.checksum.is_none());
+    let stats = handle
+        .adapter()
+        .table_stats(Some("test"), "stats_auto", true)
+        .await
+        .expect("table stats with checksum");
+    assert!(stats.auto_increment.is_some());
+    assert!(stats.checksum.is_some(), "{stats:?}");
 
     // B2 (§19.1): the derived-table wrapper still streams and stops at the cap.
     let capped = handle
