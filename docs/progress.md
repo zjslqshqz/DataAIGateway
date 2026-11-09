@@ -1053,6 +1053,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未验证**：无（发布 PR 路径已实测）；`security-ci` 的 27s 为依赖审计保留。
     - **经验沉淀**：`docs/ci-playbook.md`（条件机制、发布链、排查命令、踩坑清单）。
 
+101. **云 CI 停用，PR 改本地验证（2026-11-09）**：CNB 配额耗尽，`.cnb.yml` 的 `main.pull_request` 9 条流水线整段注释，PR 不再触发云 CI；`pull_request.merged` 自动打 tag、`$.tag_push` 发布、`web_trigger_release` 按钮不变。开发流程改为按 `docs/ci-local-verification.md` 在本地执行验证矩阵，PR body 的「验证」小节作为合并证据；停用期流程见 `team-collaboration §10.5` 与 `ci-playbook §3.1`。
+    - **本地已验证（2026-11-09）**：YAML 解析（`main.pull_request` 已移除、`tag_push` 保留）+ 14 个 stage script `bash -n`；`sh -n deploy/ci/*.sh`（4 个）；docs sanity；`git diff --check`；两份 compose `config`（补 `JWT_SECRET` / `MASTER_KEY` 占位值后通过）。详见 `docs/ci-local-verification.md §3`。
+    - **未执行**：cargo / 前端 / e2e / 真 PG（本次仅配置与文档，原 `ifModify` 不触发；本地无 Rust 工具链）。
+    - **恢复条件**：配额恢复后取消注释，回改本项与 §10.5 / ci-playbook §3.1，并用普通代码 PR 复验。
+
 ---
 
 ## 8. 配置与环境变量

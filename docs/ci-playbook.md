@@ -13,6 +13,7 @@
 | 源分支更新则跳过当前 Job | `skipIfModify: true`（仅 Job） | 既有用法 |
 | 按 Job 级 `if` 读 PR 标题 / `git diff` 决定是否执行 | **不要用** | 实测未生效（#271/#273） |
 | `[ci skip]` 跳过 PR 流水线 | **不适用**，只对 push / commit.add / branch.create | 官方文档明确 |
+| PR 全跳过（2026-11-09 起，配额耗尽） | 注释 `main.pull_request` 整段 | 本地验证，见 `docs/ci-local-verification.md` |
 
 ## 2. CNB 条件机制（按可靠性排序）
 
@@ -85,6 +86,13 @@
 - 发布 PR 总耗时从约 10 分钟降到约 27 秒（security 占大头）。
 - `backend-ci` 不能整作业跳过：它是唯一验证 `Cargo.lock` 与工作区编译的作业；用 stage 标记秒退，普通 PR 仍全跑。
 
+### 3.1 云 CI 停用期（2026-11-09 起）
+
+- **状态**：CNB 配额耗尽，`.cnb.yml` 的 `main.pull_request` 整段已注释；PR 不触发任何云 CI。`pull_request.merged` 自动打 tag、`$.tag_push` 发布与 `web_trigger_release` 按钮保持不变。
+- **本地替代**：按 `docs/ci-local-verification.md` 执行；PR body 必带真实命令与输出（`## 验证`）。
+- **本仓实测（2026-11-09）**：YAML 解析 + `bash -n`（14 个 stage script）、`sh -n`（4 个 `deploy/ci/*.sh`）、docs sanity、两份 compose config 均通过；详见该文档 §3。
+- **恢复**：删除注释块每行开头的 `# `（保留缩进），回改本文、`team-collaboration §10.5`、`progress §7 #101`，再用普通代码 PR 复验流水线。
+
 ## 4. 页面发布按钮与自动 tag
 
 - 按钮：`.cnb/web_trigger.yml`（仅 `main`、master 可见，输入 `version`，不带 `v`）。
@@ -130,6 +138,8 @@ grep -nE "error|FAILED|TimeoutError|at /workspace" /tmp/cnb-api/xxx.bin
 5. 更新 `docs/release-runbook.md` 与 `docs/progress.md`；
 6. 清理临时 worktree / 分支 / 本地 `.cargo-cache`。
 
+> **2026-11-09 起停用期**：第 3–4 步（临时 PR 验证 skip 行为）无法执行；恢复云 CI 后用普通代码 PR 复验。
+
 ## 8. 踩坑清单
 
 1. **Job 级 `if` 不可靠**：本仓实测不生效，别用；用 `ifModify` 或 stage 级 `if`。
@@ -148,9 +158,11 @@ grep -nE "error|FAILED|TimeoutError|at /workspace" /tmp/cnb-api/xxx.bin
 | 流水线定义 | `.cnb.yml`（`backend-ci` / `release-ci` / `web_trigger_release` / `pull_request.merged` / `tag_push`） |
 | 发布脚本 | `deploy/ci/release-prepare.sh`、`release-tag.sh`、`release-check.sh` |
 | 发布流程 | `docs/release-runbook.md` §3–§4 |
-| 进度记录 | `docs/progress.md §7 #94 / #99 / #100` |
+| 进度记录 | `docs/progress.md §7 #94 / #99 / #100 / #101` |
+| 本地 CI 停用期流程与记录 | `docs/ci-local-verification.md` |
 | CNB 文档 | `https://docs.cnb.cool/zh/build/trigger-rule.md`、`/zh/build/grammar.md`、`/zh/build/web-trigger.md`、`/zh/build/skip-pipeline.md`、`/zh/build/build-in-env.md`、`/zh/develops/cnb-cli.md` |
 
 ## 10. 变更记录
 
 - 2026-11-06 首版：记录 Job `if` 失效、`ifModify` 排除、stage 标记秒退、发布按钮/build-arg 与排查命令。
+- 2026-11-09：CNB 配额耗尽，`main.pull_request` 整段注释；PR 改本地验证，流程与首批结果见 `docs/ci-local-verification.md`。

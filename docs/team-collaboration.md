@@ -110,7 +110,7 @@
 
 1. **组长自检（commit 前）**：`git diff --check`、改动范围核对、YAML/shell 语法、i18n key 中英一致、无无关文件。
 2. **集成验证（协调员串行）**：合并到集成分支后**一次性**跑，不按组重复编译。
-3. **PR 门禁**：推送分支 → 开 PR（body 写命令与输出）→ CI 全绿。
+3. **PR 门禁**：推送分支 → 开 PR（body 写命令与输出）→ **云 CI 停用期（2026-11-09 起）改为本地验证全绿并记录，见 §10.5**；恢复云 CI 后仍以 CI 全绿为准。
 4. **合并回验**：合并后核对 `git log` / 关键行为 / 文档基线，再更新 progress。
 
 ### 10.2 验证矩阵（最低要求）
@@ -120,7 +120,7 @@
 | Rust lib / handler | `cargo fmt --check` + `clippy -D warnings` + `cargo check --workspace --all-targets` + 相关单测 |
 | DB / storage / admin | 上述 + 真实 PostgreSQL 16（`TEST_DATABASE_URL`）跑对应 `--test`，并确认用例未静默 skip |
 | 前端 | `pnpm verify`（format/lint/stylelint/type-check/build）+ 受影响 e2e |
-| CI | YAML 解析 + stage 顺序/清理检查 + PR backend-ci 实跑 |
+| CI | YAML 解析 + 全部 stage 的 `bash -n` + `sh -n deploy/ci/*.sh`；云 CI 停用期不跑 `backend-ci`，代码 PR 按本表各行本地执行 |
 | Docker / deploy | `docker compose config` + 镜像构建 + 非 root 时 `nginx -t` / 启动冒烟 |
 | 文档 / 契约 | 引用路径存在、契约小节存在、消费者测试通过；纯文档 PR 跑 docs-ci（重作业按 §10.4 跳过） |
 
@@ -135,12 +135,20 @@
 - **纯文档 PR**（仅 `docs/**`、`README.md`、`**/*.md`，且不改 `.cnb.yml` / 代码 / `deploy/**` / `config/**`）：
   - `backend-ci` / `frontend-ci` / `e2e-ci` / `security-ci` / `coverage-ci` / `image-build-ci` 由 `ifModify` 跳过；
   - `docs-ci` 运行轻量检查（合并冲突标记 + 关键文档存在）。
-- **纯配置 PR**（仅 `.cnb.yml`，2026-11-04 新增）：重作业的 `ifModify` 已移除 `.cnb.yml`，只跑轻量 `cnb-config-ci`（约 30s）：校验 `main.pull_request` / `$.tag_push` 结构，并对**全部 stage 的 script** 执行 `bash -n`。
+- **纯配置 PR**（仅 `.cnb.yml`，2026-11-04 新增）：重作业的 `ifModify` 已移除 `.cnb.yml`，只跑轻量 `cnb-config-ci`（约 30s）：校验 `main.pull_request` / `$.tag_push` 结构，并对**全部 stage 的 script** 执行 `bash -n`。**2026-11-09 起停用期该作业也不运行**，改在本地执行同一脚本，见 §10.5。
 - **混合 PR**：只要触及 `backend/**`、`frontend/**`、`config/**`、`deploy/**`、`docker-compose*.yml` 任一，对应重作业恢复运行；`.cnb.yml` 与上述任一同时改动时同样恢复。不允许以「主要是文档 / 配置」为由跳过。
 - **代价**：`docs/interfaces.md` 的契约变更不会触发代码测试，必须由 reviewer 检查消费者；若分支保护要求固定 check，保留 `docs-ci` 作为 required check。
 - **本地最低自查**：`git diff --check`、冲突标记、关键文档存在、相对链接指向仓库内文件。
 - **观察口径**：纯文档 PR 从「backend 4m + e2e 3m + frontend 1m」降为只跑 docs-ci（约秒级），节省的额度用于并行开发。
 - **CI 条件机制与排查**：见 `docs/ci-playbook.md`（Job 级 `if` 不可用、`ifModify` 排除、stage 标记秒退、发布 PR 实测 27s）。
+
+### 10.5 云 CI 停用期的本地验证（2026-11-09 起）
+
+- **触发**：CNB 配额耗尽；`.cnb.yml` 的 `main.pull_request` 整段已注释，PR 不再触发任何云 CI；`pull_request.merged` 自动打 tag 与 `$.tag_push` 镜像发布保持不变。
+- **强制**：每个 PR 按 §10.2 对应行的命令在本地执行，把真实命令与输出摘要写进 PR body 的「验证」小节；未执行项逐条列「未验证」。没有本地证据的 PR 不得合并。
+- **记录**：停用期流程与本批执行结果见 `docs/ci-local-verification.md`；后续代码 PR 只需在 PR body 留证据，不再逐条回填该文件。
+- **顺序**：重型任务同时最多 1 个（全量编译 / 真 PG / e2e / 镜像），与其它重型串行；等待固定 30s 且有上限（§14.1 #16）。
+- **恢复**：配额恢复后取消 `.cnb.yml` 注释，回改本节与 `ci-playbook §3.1`、`progress §7 #101`，并用一个普通代码 PR 确认流水线恢复。
 
 ## 11. M9 复盘（2026-10-27）
 

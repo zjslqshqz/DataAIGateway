@@ -1,895 +1,900 @@
 # OPS-06: 持续集成 + 制品发布
-# - PR（目标分支 main）：全量校验（后端 fmt/clippy/test，前端 install/lint/build 等）
+# - PR（目标分支 main）：**2026-11-09 起停用云 CI**（CNB 配额耗尽）。PR 校验改在本地执行，
+#   流程与记录见 docs/ci-local-verification.md；下方 pull_request 整段已注释，恢复时取消注释。
 # - 推送 Tag：构建「单镜像制品」（内置前端静态站点 + 后端 API/MCP + nginx），
 #   以 **Tag 名** 推送多架构镜像到 CNB Docker 制品库（同时更新 :latest）。
 #   —— main 分支的普通 push 不再构建/发布（2026-10-15 起改为「仅 Tag 触发」）。
 #   部署方无需源码，直接：
 #     docker compose -f docker-compose.deploy.yml up -d
 main:
-  pull_request:
-    - name: backend-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      # 资源优化（2026-10-27）：纯文档 PR 不跑后端；代码/配置/流水线变化仍全跑。
-      ifModify:
-        - backend/**
-        - config/**
-        # E1a（§28）：只改 fixture 的 PR 也必须重跑回放。
-        - fixtures/**
-        # CI 脚本自身改动必须跑一次 backend-ci，否则 db-tests 的新脚本
-        # 只能等下一次后端改动才被验证。
-        - deploy/ci/**
-      # testcontainers 需要 Docker-in-Docker
-      services:
-        - docker
-      docker:
-        # 仅作为 `docker:cache` 构建缓存镜像时的基底；真正的编译阶段改用缓存镜像
-        # （见 stages 的 `image: $BACKEND_CACHE_IMAGE`）。
-        image: rust:1.94-slim
-        volumes:
-          # 只缓存 target。注意：**不再挂 /usr/local/cargo/registry** —— 依赖已随缓存
-          # 镜像固化，再挂一个空的节点级卷反而会遮蔽镜像内已 fetch 的 registry。
-          - /workspace/backend/target:copy-on-write
-      env:
-        # config 加载要求 PLATFORM_JWT_SECRET ≥16 字符且非占位词（fail-fast，interfaces §19.3a）；CI 用够长的固定值
-        PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
-        # 主密钥在 platform-server 启动时才读取（cargo test 本身不需要）；
-        # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
-        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-        # 与缓存镜像一致：关掉增量编译，保证两侧 fingerprint 一致、且省磁盘
-        CARGO_INCREMENTAL: "0"
-      stages:
-        - name: release-skip check
-          image: alpine:3.20
-          script: |
-            set -eu
-            case "$CNB_PULL_REQUEST_TITLE$CNB_COMMIT_MESSAGE_TITLE" in
-              *"chore(release): v"*)
-                echo "release PR -> skip heavy stages"
-                touch .release-skip
-                ;;
-              *)
-                echo "normal PR -> run heavy stages"
-                ;;
-            esac
-        # 跨节点缓存：把 toolchain / native-deps / registry / 预热 target 固化成镜像。
-        # 版本键 = sha1(deploy/ci/backend-cache.Dockerfile + backend/Cargo.lock)——
-        # **只有 Cargo.lock（或该 Dockerfile）变化才重建**，源码变更不触发重建，于是
-        # 冷节点也能复用第三方依赖的编译产物（消掉「冷节点全量重编」这一最坏情况）。
-        # `sync: true` 确保镜像 push 完成后再进入后续阶段。
-        # ── CI1：timeout 取值依据 PR #29–#33 的 `get-ci-timing` 实测（2026-10-17）：
-        #    backend-ci 稳态 ~1m（#29），冷节点最坏 6m5s（#32：target 全量重编）。
-        #    注意：声明 timeout 会同时顶替默认 10m 无输出超时；编译类 stage 输出连续，不会误杀。
-        - name: backend cache image
-          if: |
-            [ ! -f .release-skip ]
-          type: docker:cache
-          # 仅在 Cargo.lock/Dockerfile 变化时重建；冷首建要编译全量第三方依赖（分钟级）
-          timeout: 10m
-          options:
-            dockerfile: deploy/ci/backend-cache.Dockerfile
-            by:
-              - backend
-            versionBy:
-              - backend/Cargo.lock
-            sync: true
-          exports:
-            name: BACKEND_CACHE_IMAGE
-        # 把镜像内预热的 target 回填到作业的 copy-on-write 卷。
-        # 仅在**冷节点**（卷为空）时才回填：热节点的卷里已有上一次的依赖产物，直接复用即可，
-        # 避免每次都拷一份数 GB 的 target。镜像里产物位于 /cache-target（该路径在 CI 会被卷遮蔽）。
-        - name: hydrate warm target
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 热节点 489ms（#29）；冷节点要拷 GB 级 target，给 5m 防挂起
-          timeout: 5m
-          script: |
-            if [ -z "$(ls -A /workspace/backend/target/debug/deps 2>/dev/null)" ]; then
-              echo "cold node → hydrate warm target from cache image"
-              mkdir -p /workspace/backend/target
-              cp -a /cache-target/. /workspace/backend/target/
-            else
-              echo "warm node → reuse existing target volume"
-            fi
-        # 以下编译阶段统一使用缓存镜像：自带 clippy/rustfmt、原生构建依赖与已 fetch 的 registry。
-        - name: fmt
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 实测 593ms（#29）；5m 已是 8 倍余量（防磁盘/节点抖动）
-          timeout: 5m
-          script: cd backend && cargo fmt --all -- --check
-        - name: clippy
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 实测 947ms（#29 热节点）；冷节点 hydrate 后重编可达数分钟，取 8m
-          timeout: 8m
-          script: cd backend && cargo clippy --workspace --all-targets -- -D warnings
-        - name: test
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 实测 5.4s（#29 热节点）；冷节点重编 + 288 个用例，取 8m
-          timeout: 8m
-          script: cd backend && cargo test --workspace
-        # ── M8 DB 集成测试门禁（2026-10-27 新增）：
-        # M8 的 BE4 级联删除 / BE5 跨租户对账 / tenant_api / audit_sink /
-        # sql_precheck 等真实 PG 用例此前只在本地 Docker 跑过：上面的 `test` 在
-        # 没有 TEST_DATABASE_URL 时用例会**静默 skip**（setup() 拿不到 URL 即 early
-        # return），container-tests 又只覆盖 platform-datasource，于是 M8 的关键 DB
-        # 行为没有回归门禁。这里用 DinD 起一次性 PG，显式注入 URL 让它们真跑。
-        - name: db-tests
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 22 suites, each on its own database, 4 workers. The long suites
-          # (reencrypt/per-replica/schema-ahead) overlap; the rest fill gaps.
-          # 10m leaves room for cold-node hydration but should normally be ~2m.
-          timeout: 10m
-          script: bash deploy/ci/db-tests.sh
-        # C4：容器集成用例（testcontainers：PG / MySQL / Vault）。默认 `#[ignore]`，
-        # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
-        # 注：本沙箱（CNB 云开发）与 CNB Runner 均只放行白名单宿主端口，随机端口不可达，
-        # 故把容器固定映射到白名单端口（见下方 env 与 docs/local-dev.md §10.1）。
-        - name: container-tests
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 实测 42.9s（#29）；冷节点要拉 PG/MySQL/Vault 三镜像 + 重编 3 个测试二进制，取 10m。
-          # （DinD 起容器属启动类抖动高发段，但按 CI1 范围重试只加在 e2e 启动阶段。）
-          timeout: 10m
-          env:
-            # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
-            # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
-            PLATFORM_TESTCONTAINERS_HOST: "127.0.0.1"
-            # 宿主只放行白名单端口，随机端口不可达 ⇒ connect to seed: PoolTimedOut。
-            # 把每组容器固定到不同白名单端口；必须互不相同——同一作业内 PG/MySQL
-            # 是并行起容器的，复用同一端口会撞 "port is already allocated"。
-            # 映射由 tests/support::with_optional_port 施加（未设则退回随机端口，本地照常）。
-            # 白名单见 docs/local-dev.md §10.1；若某端口未放行，改这里的值即可。
-            PLATFORM_TESTCONTAINERS_PG_PORT: "5432"
-            PLATFORM_TESTCONTAINERS_MYSQL_PORT: "8080"
-            PLATFORM_TESTCONTAINERS_VAULT_PORT: "3001"
-          # 只跑 platform-datasource 的容器用例（全仓唯一一组 `#[ignore]` 用例）；
-          # 不再 `--workspace -- --ignored` 空跑其余测试二进制。
-          script: >-
-            cd backend && cargo test -p platform-datasource
-            --test containers --test describe_table_containers --test vault
-            --test statement_timeout_containers
-            -- --ignored
-        # E1a（interfaces §28）：审计回放回归集 —— 确定性种子 + 3 条只读用例。
-        # 与 db-tests 同源（PG16 + 本仓二进制），但用独立端口 5433，避免与
-        # container-tests 的 5432/8080/3001 抢占；退出码 0/1/2 直接决定成败（阻断）。
-        - name: replay
-          if: |
-            [ ! -f .release-skip ]
-          image: $BACKEND_CACHE_IMAGE
-          # 增量成本：起 PG + 起服务 + 3 次调用；db-tests 已把二进制编好，取 6m 上限。
-          timeout: 6m
-          env:
-            PLATFORM_REPLAY_USERNAME: replay
-            PLATFORM_REPLAY_PASSWORD: replay-pass-1
-            # sqlite 不需要密码，但凭证解析要求变量存在（§8.1）。
-            REPLAY_UNUSED: unused
-          script: |
-            set -eu
-            cleanup() { docker rm -f replay-pg >/dev/null 2>&1 || true; }
-            trap cleanup EXIT
-            docker run -d --name replay-pg \
-              -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform_replay \
-              -p 5433:5432 postgres:16
-            ready=0
-            for i in $(seq 1 60); do
-              if docker exec replay-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform_replay >/dev/null 2>&1; then
-                ready=1; break
-              fi
-              sleep 1
-            done
-            if [ "$ready" -ne 1 ]; then
-              echo "postgres 未在 60s 内就绪" >&2
-              docker logs --tail 50 replay-pg || true
-              exit 1
-            fi
-
-            cd backend
-            cargo build -p platform-server -p platform-cli
-            export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/platform_replay
-            ./target/debug/platform-cli db migrate
-            ./target/debug/platform-cli replay seed --out /tmp/replay
-            # 输出很长（整个数据源记录），只保留 stderr；失败时退出码仍会中断 stage。
-            ./target/debug/platform-cli datasource add \
-              --id demo_sqlite --type sqlite --database /tmp/replay/demo.sqlite \
-              --credential-ref '{"type":"env","var":"REPLAY_UNUSED"}' > /dev/null
-            # 每次都是全新的 PG 容器；这里仍写成幂等，便于局部重跑同一 stage。
-            ./target/debug/platform-cli user add \
-              --username "$PLATFORM_REPLAY_USERNAME" \
-              --password "$PLATFORM_REPLAY_PASSWORD" --role admin \
-              || echo "replay user already present, continuing"
-
-            ./target/debug/platform-server -f ../config/default.yaml > /tmp/replay-server.log 2>&1 &
-            started=0
-            for i in $(seq 1 40); do
-              # 显式走 bash：/dev/tcp 是 bash 特性，作业外壳若是 dash 会静默失败。
-              if bash -c '(exec 3<>/dev/tcp/127.0.0.1/3000)' 2>/dev/null; then started=1; break; fi
-              sleep 1
-            done
-            if [ "$started" -ne 1 ]; then
-              echo "platform-server 未在 40s 内监听 3000" >&2
-              tail -40 /tmp/replay-server.log || true
-              exit 1
-            fi
-
-            ./target/debug/platform-cli replay run --file ../fixtures/replay/demo-sqlite.json
-
-
-    # 发布 PR / 版本文件变更：只做版本一致性校验，替代四个重作业。
-    - name: release-ci
-      skipIfModify: true
-      ifModify:
-        - backend/Cargo.lock
-        - backend/crates/*/Cargo.toml
-        - frontend/package.json
-        - deploy/helm/dataaigateway/Chart.yaml
-      docker:
-        image: rust:1.94-slim
-      timeout: 10m
-      stages:
-        - name: verify versions
-          script: |
-            set -eu
-            sh deploy/ci/release-check.sh
-    - name: frontend-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      # 资源优化（2026-10-27）：纯文档 PR 不跑前端；版本-only PR（只改 package.json）也跳过。
-      ifModify:
-        - frontend/**
-        - "!(frontend/package.json)"
-      docker:
-        image: node:20-alpine
-        volumes:
-          # 只缓存 **平台无关的 pnpm store**（tar 包级），不缓存 node_modules——
-          # node_modules 里的原生 binding 与平台绑定（alpine/musl），跨平台复用会炸
-          # （见下方注释）。节点卷按 copy-on-write 语义在并发构建间隔离。
-          - /workspace/.pnpm-store:copy-on-write
-        # ⚠️ 不要挂 /workspace/frontend/node_modules 卷：该卷会残留**别的平台**的原生
-        #    binding（历史上被 glibc 版 e2e-ci 共用过），而本作业是 alpine/**musl**；
-        #    pnpm 对**已存在**的 node_modules 不会补装可选原生依赖（npm/cli#4828）→
-        #    `rolldown` 报 `Cannot find module '@rolldown/binding-linux-x64-musl'`，
-        #    且陈旧卷不会自愈。改为每次在干净 node_modules 上 `pnpm install`
-        #    （node_modules 不是可靠缓存对象——平台相关；如需加速应缓存平台无关的 pnpm store）。
-      # ── CI1：frontend-ci 无跨节点缓存镜像，install 是最大头（实测 57.6s，#29；
-      #    整作业稳态 ~1m17s）。timeout 同样顶替无输出超时，pnpm 下载期间输出连续。
-      stages:
-        - name: install
-          # 实测 57.6s（#29 热节点）；冷 registry 更慢，取 8m
-          timeout: 8m
-          script: |
-            cd frontend
-            corepack enable
-            # store-dir 指向节点卷：命中时只做链接，不重复下载（57.6s → 秒级）；
-            # 未命中时按原样全量下载，行为与改动前一致。
-            pnpm install --frozen-lockfile --store-dir /workspace/.pnpm-store
-        - name: format-check
-          # 实测 2.2s（#29）；取 3m 防节点抖动
-          timeout: 3m
-          script: cd frontend && pnpm format:check
-        - name: lint
-          # 实测 2.6s（#29）；取 3m
-          timeout: 3m
-          script: cd frontend && pnpm lint
-        - name: stylelint
-          # 实测 3.1s（#29）；取 3m
-          timeout: 3m
-          script: cd frontend && pnpm stylelint
-        - name: type-check
-          # 实测 531ms（#29 热）；vue-tsc 冷启更慢，取 5m
-          timeout: 5m
-          script: cd frontend && pnpm type-check
-        - name: build
-          # 实测 3.6s（#29 热）；vite build 冷启取 5m
-          timeout: 5m
-          script: cd frontend && pnpm build
-
-    # ── 文档门禁（2026-10-27 新增）：纯文档 PR 跳过重作业后，至少保留一个轻量检查。
-    #    只做「冲突标记 + 关键文档存在」；不做 markdownlint（存量文档规则噪音太大）。
-    - name: docs-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      ifModify:
-        - docs/**
-        - README.md
-        - "**/*.md"
-      docker:
-        image: debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
-      stages:
-        - name: docs-sanity
-          timeout: 3m
-          script: |
-            set -eu
-            if grep -rnE '^(<<<<<<<|=======$|>>>>>>>)' docs README.md; then
-              echo "docs: merge conflict marker found" >&2
-              exit 1
-            fi
-            for f in docs/progress.md docs/dev-plan-v3.md docs/interfaces.md docs/team-collaboration.md; do
-              test -f "$f" || { echo "docs: missing $f" >&2; exit 1; }
-            done
-            echo "docs sanity OK"
-
-    # 只改 `.cnb.yml` 的 PR：不跑后端 / 前端 / 镜像 / e2e 重作业，只做配置静态门禁。
-    # 覆盖 YAML 结构与全部 stage 的 shell 语法（`bash -n`），避免语法错误带到 tag 发布。
-    - name: cnb-config-ci
-      skipIfModify: true
-      ifModify:
-        - .cnb.yml
-      docker:
-        image: debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
-      stages:
-        - name: config-sanity
-          timeout: 5m
-          script: |
-            set -eu
-            apt-get update
-            apt-get install -y --no-install-recommends python3-yaml
-            python3 - <<'PY'
-            import subprocess
-            import sys
-            import yaml
-
-            with open(".cnb.yml", encoding="utf-8") as fh:
-                docs = [d for d in yaml.safe_load_all(fh) if isinstance(d, dict)]
-            root = next((d for d in docs if "main" in d), None)
-            if root is None:
-                sys.exit("cnb.yml: missing `main` section")
-            if not isinstance(root["main"].get("pull_request"), list):
-                sys.exit("cnb.yml: main.pull_request must be a list")
-            if not isinstance(root.get("$", {}).get("tag_push"), list):
-                sys.exit("cnb.yml: `$.tag_push` must be a list")
-
-            count = 0
-            def walk(node):
-                global count
-                if isinstance(node, list):
-                    for item in node:
-                        walk(item)
-                elif isinstance(node, dict):
-                    script = node.get("script")
-                    if isinstance(script, str):
-                        count += 1
-                        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
-                    for value in node.values():
-                        walk(value)
-
-            walk(root)
-            print(f"cnb.yml OK: {count} stage scripts parsed")
-            PY
-
-    # ── CI3：供应链门禁（2026-10-27 起**阻断合并**；此前为「仅报告」）。
-    #    策略：
-    #    · `cargo audit`：新 advisory 直接判红；无法在本仓修复的存量项逐条登记在
-    #      `backend/.cargo/audit.toml`（每条写明被哪条依赖链锁死）。
-    #    · `trivy fs`：vuln / secret / misconfig 三类 HIGH·CRITICAL 全部判红，
-    #      已知存量项登记在仓库根的 `.trivyignore.yaml`（带理由 + `expired_at`，
-    #      到期自动重新报错）。漏洞用 `--ignore-unfixed`：**只拦「有修复版本却没升」**，
-    #      上游尚未发布修复的不算本仓欠账（仍会出现在报告里）。
-    #    · 首轮收紧（本批）顺带把能升的都升了：ctutils / rustls 0.23 / rustls-webpki
-    #      0.103 / webpki-roots 1.0 / webpki-root-certs / body-parser，漏洞数 18→10
-    #      （cargo audit）/ 2→1（trivy fs），剩余项全部因 reqwest 0.11 上游锁定。
-    #    设计取舍：
-    #    · 与 backend-ci / frontend-ci 并行，不占 PR 关键路径；
-    #    · ifModify 只在「依赖清单 / 构建定义 / 白名单」变化时触发——纯源码 PR 直接跳过；
-    #      代价是「依赖漂移但锁文件没变」这类问题由 release 阶段的镜像扫描兜底；
-    #    · 镜像本身的扫描放在 release-amd64 / release-arm64（镜像已进制品库、可按引用
-    #      远程扫描），不在 PR 里做：DinD 下 `docker save` 的产物无法 bind mount 进扫描容器。
-    - name: security-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      ifModify:
-        - backend/Cargo.lock
-        - backend/Cargo.toml
-        - "**/Cargo.toml"
-        - backend/.cargo/audit.toml
-        - frontend/pnpm-lock.yaml
-        - deploy/**
-        - .trivyignore.yaml
-      docker:
-        image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
-        volumes:
-          # cargo-audit 编译出来的二进制缓存在节点级卷上：首次 ~3-5min，之后秒级
-          - /workspace/.ci-cache:copy-on-write
-      env:
-        CARGO_INCREMENTAL: "0"
-        # trivy 的漏洞库（vuln.db / metadata）默认落在容器内 ~/.cache/trivy，
-        # 每次运行都要重新下载（数十秒且依赖网络）。改指节点卷后第二次起直接复用；
-        # 卷未挂上的场景下 trivy 会自建目录，行为与改动前一致（不引入失败面）。
-        TRIVY_CACHE_DIR: /workspace/.ci-cache/trivy
-      stages:
-        - name: cargo audit (blocking)
-          # 首次要编译 cargo-audit（依赖树较大，且 cargo-audit 的 git2 依赖需要
-          # pkg-config + libssl-dev —— rust:*-slim 不自带，下面显式装）
-          timeout: 15m
-          script: |
-            set -eu
-            BIN=/workspace/.ci-cache/audit/bin/cargo-audit
-            if [ ! -x "$BIN" ]; then
-              echo "cargo-audit 未缓存 → 首次安装（apt 装 git2 的构建依赖 + cargo install）"
-              apt-get update
-              apt-get install -y --no-install-recommends pkg-config libssl-dev
-              rm -rf /var/lib/apt/lists/*
-              cargo install cargo-audit --locked --root /workspace/.ci-cache/audit
-            fi
-            cd backend
-            # 阻断：有未登记的 RUSTSEC advisory 即 exit 1（合并被拦）。
-            # 存量项在 backend/.cargo/audit.toml 的 [advisories] ignore 里逐条登记，
-            # cargo-audit 会自动加载该文件（git 仓库内的 .cargo/audit.toml）。
-            # 「unmaintained」类只作 warning 不判红——它没有修复版本，属于重构议题。
-            "$BIN" audit
-        - name: trivy fs (vuln/secret/misconfig, blocking)
-          # 官方 trivy 镜像按 digest 固定（与基础镜像同一策略：tag 会被上游重指）
-          image: aquasec/trivy@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8
-          timeout: 10m
-          script: |
-            # 阻断：三类扫描的 HIGH/CRITICAL 命中即 exit 1。
-            #   vuln：Cargo.lock / pnpm-lock.yaml 的已知 CVE（--ignore-unfixed：
-            #         只拦「已有修复版本」的，上游没修的不算本仓欠账）；
-            #   secret：仓库里误提交的密钥（不设 severity 门槛，命中即红）；
-            #   misconfig：Dockerfile / k8s / compose 的配置类问题。
-            # 已复核、暂不修的存量项在仓库根 .trivyignore.yaml（理由 + expired_at）。
-            trivy fs \
-              --scanners vuln,secret,misconfig \
-              --severity HIGH,CRITICAL \
-              --ignore-unfixed \
-              --ignorefile .trivyignore.yaml \
-              --exit-code 1 \
-              --no-progress \
-              --skip-dirs .git \
-              --skip-dirs frontend/node_modules \
-              --skip-dirs backend/target \
-              /workspace
-
-            # 兜底自检：白名单文件如果被写坏（缩进/字段名）trivy 会静默不忽略，
-            # 表现为「一改白名单就红」；反过来若整份白名单被误删，上面的命令会
-            # 因存量项报错而红——两种情况都能在 PR 里立刻看到，无需额外断言。
-        # ── CI5b-3（2026-10-27）：Kubernetes 清单 / Chart 静态校验。
-        # 为什么放在 security-ci：它已由 `deploy/**` 触发，且有独立的镜像 stage，
-        # 不必再开一条作业。纯静态（helm lint + template + OpenAPI schema），秒级、不连集群。
-        # kubeconform 是「真集群 server-side dry-run」的静态替代：-strict 会把未知字段、
-        # 类型错误判红。真集群才能覆盖的只剩运行时行为（能否调度 / 探针是否被 NetworkPolicy
-        # 拒 / HPA 实际扩缩），见 docs/progress.md §7。
-        - name: helm lint/template + kubeconform (k8s)
-          # alpine/helm 3.16.3，digest 与其它基础镜像同一策略（tag 会被上游重指）
-          image: alpine/helm:3.16.3@sha256:ed9dfc49d43d034df3f9880eb777caf0183e5156508672478b80412c63f3db4f
-          timeout: 5m
-          script: |
-            set -eu
-
-            # kubeconform 没有官方带 shell 的镜像（distroless，CNB stage 跑不了），
-            # 这里按「版本 + sha256」装一次，只用于本 stage，不进任何制品。
-            # 架构固定 amd64：本作业没有 arch tag，跑在默认 x86_64 池上。
-            KC_VERSION=0.6.7
-            KC_SHA256=95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
-            [ "$(uname -m)" = "x86_64" ] || {
-              echo "kubeconform 只备了 amd64 二进制，当前是 $(uname -m)" >&2
-              exit 1
-            }
-            wget -qO /tmp/kubeconform.tgz \
-              "https://github.com/yannh/kubeconform/releases/download/v$KC_VERSION/kubeconform-linux-amd64.tar.gz"
-            echo "$KC_SHA256  /tmp/kubeconform.tgz" | sha256sum -c -
-            tar -xzf /tmp/kubeconform.tgz -C /usr/local/bin kubeconform
-            kubeconform -v
-
-            helm lint deploy/helm/dataaigateway
-
-            # 三种典型形态都要能渲染：默认单副本 / 开 HPA（RWX 卷）/ 精简（无迁移、无入口）
-            helm template smoke deploy/helm/dataaigateway > /tmp/render-default.yaml
-            helm template smoke deploy/helm/dataaigateway \
-              --set autoscaling.enabled=true \
-              --set persistence.audit.accessMode=ReadWriteMany > /tmp/render-hpa.yaml
-            helm template smoke deploy/helm/dataaigateway \
-              --set migrate.enabled=false \
-              --set ingress.enabled=false \
-              --set networkPolicy.enabled=false > /tmp/render-min.yaml
-            # P2b：拆数据面（控制面 control + 数据面 data，/mcp 直连数据面 Service）
-            helm template smoke deploy/helm/dataaigateway \
-              --set dataPlane.enabled=true > /tmp/render-data.yaml
-
-            # 反向用例 1：HPA + ReadWriteOnce 必须被模板拒绝（否则上线就是 Multi-Attach）
-            if helm template smoke deploy/helm/dataaigateway \
-                 --set autoscaling.enabled=true > /tmp/render-bad.yaml 2>/dev/null; then
-              echo "FAIL: autoscaling + ReadWriteOnce 应被模板 fail 拦住" >&2
-              exit 1
-            fi
-
-            # 跨文件断言：迁移 Job 存在且用对命令；默认注入 PLATFORM_SKIP_MIGRATE；精简形态不注入
-            grep -q "kind: Job" /tmp/render-default.yaml
-            grep -q "/usr/local/bin/platform-cli" /tmp/render-default.yaml
-            grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-default.yaml
-            ! grep -q "kind: Job" /tmp/render-min.yaml
-            ! grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-min.yaml
-            grep -q "kind: HorizontalPodAutoscaler" /tmp/render-hpa.yaml
-            grep -q "kind: Job" /tmp/render-hpa.yaml
-
-            # P2b 拆数据面：必须有 data Deployment/Service/NetworkPolicy 与 role=control 的控制面；
-            # 默认形态不得出现这些资源（否则单容器部署会被意外改变）。
-            grep -q "name: app-data" /tmp/render-data.yaml
-            grep -q "PLATFORM_RUNTIME_ROLE" /tmp/render-data.yaml
-            grep -q "value: control" /tmp/render-data.yaml
-            grep -q "value: data" /tmp/render-data.yaml
-            grep -q "path: /mcp" /tmp/render-data.yaml
-            ! grep -q "component: data" /tmp/render-default.yaml
-            ! grep -q "PLATFORM_RUNTIME_ROLE" /tmp/render-default.yaml
-
-            # digest 固定（生产推荐）：设置 image.digest 后必须渲染成 repo@sha256:...，而不是 repo:tag
-            helm template smoke deploy/helm/dataaigateway \
-              --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
-              | grep -q "@sha256:0"
-
-            # 手写清单 + chart 三种形态，全部按 k8s 1.31 的 OpenAPI 严格校验
-            kubeconform -strict -summary -kubernetes-version 1.31.0 \
-              -ignore-missing-schemas \
-              deploy/k8s/*.yaml \
-              /tmp/render-default.yaml /tmp/render-hpa.yaml /tmp/render-min.yaml /tmp/render-data.yaml
-
-            # 反向用例 2：拼错字段必须被判红，证明 schema 校验不是恒真
-            printf "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: bad\nspec:\n  replicas: 1\n  selector:\n    matchLabels: {app: bad}\n  template:\n    metadata:\n      labels: {app: bad}\n    spec:\n      containers:\n        - name: c\n          image: nginx\n          imagePullPolicyy: Always\n" > /tmp/bad.yaml
-            if kubeconform -strict -summary -kubernetes-version 1.31.0 /tmp/bad.yaml >/dev/null 2>&1; then
-              echo "FAIL: 未知字段应当被 kubeconform -strict 拒绝" >&2
-              exit 1
-            fi
-
-            echo "k8s 校验通过（3 种渲染形态 + 9 个手写清单 + 2 个反向用例）"
-
-        # ── CI5b-2：Prometheus 配置门禁（2026-10-27 新增）：
-        # CI5a 交付的 prometheus.yml / alerts.yaml 从未被校验过——PromQL 写错或
-        # YAML 缩进坏了，只会在部署后、告警该响时不响才暴露。这里用官方 promtool
-        # 做纯静态解析（不连网络、不起服务），秒级完成。
-        # 配置错误必须拦合并，故**不设** allowFailure（与上面两个 stage 同一口径：
-        # 本作业内所有 stage 均为阻断型，没有「只报告」的）。
-        - name: promtool
-          # digest 为 Docker Hub v2.54.1 的 tag digest（2024-08-27 核对），
-          # 保留 tag 便于人读；与 trivy / rust 基础镜像同一「按 digest 固定」策略。
-          image: prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94
-          # 纯解析、无网络；2m 已是秒级任务的余量
-          timeout: 2m
-          script: |-
-            set -eu
-            cd deploy/prometheus
-            # check config 会顺带解析 rule_files 引用的 alerts.yaml；
-            # 再单独 check rules，让规则错误信息更聚焦（也覆盖「只改 alerts」的场景）。
-            promtool check config prometheus.yml
-            promtool check rules alerts.yaml
-
-    # ── CI4：后端覆盖率上报（cargo-llvm-cov；**只看趋势、不设阈值**）。
-    #    为什么不塞进 backend-ci：llvm-cov 要用 instrumented RUSTFLAGS 重编，
-    #    与缓存镜像里「非 instrumented」的 target 指纹不匹配 ⇒ 必然全量重编；
-    #    放进 PR 关键路径会把门禁作业拖长数分钟。独立作业 + 专属 target 卷
-    #    （target-cov）既能隔离两种产物，热节点又能复用。
-    - name: coverage-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      # 版本-only PR 跳过；依赖/源码变更仍跑。
-      ifModify:
-        - backend/**
-        - "!(backend/Cargo.lock)"
-        - "!(backend/crates/*/Cargo.toml)"
-      docker:
-        image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
-        volumes:
-          # 覆盖率产物与非 instrumented 的 build 产物分开，互不污染指纹
-          - /workspace/backend/target-cov:copy-on-write
-          # cargo-llvm-cov 二进制缓存（首次编译数分钟，之后秒级）
-          - /workspace/.ci-cache:copy-on-write
-      env:
-        CARGO_INCREMENTAL: "0"
-        # 与 backend-ci 一致：config 加载要求非空（fail-fast），CI 用占位值
-        PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
-        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      stages:
-        - name: install cargo-llvm-cov
-          timeout: 20m
-          script: |
-            set -eu
-            # llvm-cov / llvm-profdata 来自 rustup 组件，rust:*-slim 不自带
-            rustup component add llvm-tools-preview
-            if [ ! -x /workspace/.ci-cache/cov/bin/cargo-llvm-cov ]; then
-              echo "cargo-llvm-cov 未缓存 → 首次安装（数分钟，之后走节点卷）"
-              cargo install cargo-llvm-cov --locked --root /workspace/.ci-cache/cov
-            fi
-        - name: coverage
-          # 冷节点要全量重编（instrumented）；热节点复用 target-cov，约等于 cargo test 的耗时
-          timeout: 25m
-          allowFailure: true
-          script: |
-            set -eu
-            export PATH="/workspace/.ci-cache/cov/bin:$PATH"
-            export CARGO_TARGET_DIR=/workspace/backend/target-cov
-            mkdir -p coverage
-            cd backend
-            # lcov 给机器读（后续可接趋势图/第三方），summary 给人读（stage 日志）
-            cargo llvm-cov --workspace --lcov --output-path ../coverage/lcov.info
-            cargo llvm-cov report --summary-only | tee ../coverage/summary.txt
-        - name: upload coverage
-          # 与 e2e 失败产物同一套附件机制；ttl 30 天自动清理
-          image: cnbcool/attachments:latest
-          timeout: 5m
-          allowFailure: true
-          settings:
-            attachments:
-              - ./coverage/*
-            ttl: 30
-
-    # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
-    # 防止 Dockerfile（原生依赖 / glibc / pnpm 策略等）在合并后才发现回归。
-    # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
-    # frontend-ci 覆盖，避免每次 PR 都与 main 的两架构发布构建重复。
-    - name: image-build-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      # 触发精确化（2026-10-27）：只认 allinone 构建**真正读取**的输入。
-      # deploy/k8s、deploy/prometheus、deploy/ci/*、Dockerfile.dev、entrypoint.dev.sh
-      # 都不是本镜像的构建输入；原先的 `deploy/**` + `**/Dockerfile*` 会让这些改动
-      # 白跑一次 ~5min 的多阶段构建（k8s/prometheus 改动实测只该走 docs+nothing）。
-      # config/** 是新增项：Dockerfile 里 `COPY config/ /etc/platform/`，改配置本会改变镜像。
-      ifModify:
-        - deploy/Dockerfile.allinone
-        - deploy/entrypoint.sh
-        - deploy/nginx.allinone.conf
-        - config/**
-        - .dockerignore
-      services:
-        - docker
-      docker:
-        image: rust:1.94-slim
-      stages:
-        # 层缓存（2026-11-01）：只用 `--cache-from`、不给 `--cache-to`（PR 令牌有 pull 无 push）。
-        # 两个来源，命中能力差别很大：
-        #   1) `app:buildcache-amd64` —— 发布作业导出的**真正的 buildx 缓存体**
-        #      （`mode=min,image-manifest=true`）。mode=min 只含最终阶段层，故命中集中在
-        #      运行镜像的 apt / COPY 层；本地实测 4 个 CACHED。
-        #   2) `app:latest` —— 普通镜像。BuildKit 对它只能做镜像层复用，实测**几乎不命中**
-        #      （同一份源码 0 个 CACHED，见 `cnb-sqh-1k6b4rab8-006`）；保留作兜底，无副作用。
-        # 本地空缓存对照：只给 latest → 2m45s / 0 CACHED；加 `buildcache-amd64` → 2m23s / 4 CACHED。
-        # `--progress=plain` 让 CI 日志可直接数 CACHED 行，便于持续核对命中率（此前是默认 tty 输出，看不到）。
-        - name: registry login (read-only)
-          timeout: 3m
-          script: |
-            set -eu
-            echo "$CNB_TOKEN" | docker login --password-stdin \
-              -u "$CNB_TOKEN_USER_NAME" "$CNB_DOCKER_REGISTRY"
-        - name: build all-in-one image
-          timeout: 12m
-          script: |
-            set -eu
-            REG="$CNB_DOCKER_REGISTRY/$CNB_REPO_SLUG_LOWERCASE/app"
-            docker buildx build \
-              --progress=plain \
-              --platform linux/amd64 \
-              --cache-from "type=registry,ref=$REG:buildcache-amd64" \
-              --cache-from "type=registry,ref=$REG:latest" \
-              -f deploy/Dockerfile.allinone \
-              -t local/dataaigateway-app:ci \
-              --load .
-
-    # C4：前端 e2e 门禁（Playwright，12 个 spec）。
-    # 在同一作业容器内：起 PG（DinD）→ 源码构建并启动 platform-server（复用 target 缓存）
-    # → 建 viewer 账号 → 由 Playwright 自动拉起 Vite dev server(5173) 跑全量 e2e。
-    # 说明：后端进程与 PG 需在同网络内可互达；默认 DinD 下经 localhost:5432 即可。
-    # 若集群为远程 DOCKER_HOST(tcp://)，需把 database.url 改指到 daemon 主机（见 docs/local-dev.md §10.1）。
-    - name: e2e-ci
-      # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
-      # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
-      skipIfModify: true
-      # 资源优化（2026-10-27）：纯文档 PR 不跑端到端；版本-only PR 也跳过。
-      ifModify:
-        - backend/**
-        - frontend/**
-        - config/**
-        - "!(backend/Cargo.lock)"
-        - "!(backend/crates/*/Cargo.toml)"
-        - "!(frontend/package.json)"
-        - "!(deploy/helm/dataaigateway/Chart.yaml)"
-      services:
-        - docker
-      docker:
-        image: node:20-bookworm
-        # ⚠️ 不要挂 /workspace/backend/target 卷：它与 backend-ci **共用同一节点级卷**，
-        #    而 backend-ci 是 rust:1.94-slim(trixie, **glibc 2.41**)、本作业是
-        #    node:20-bookworm(**glibc 2.36**)。混用时 e2e 会链到 2.41 编的产物
-        #    （含 glibc≥2.38 的 `__isoc23_sscanf`）→ `undefined symbol`。
-        #    本作业 target 一律由 hydrate 从本镜像回填（bookworm 一致）。
-      env:
-        # config 加载要求非空 JWT secret（fail-fast）；CI 用占位值
-        PLATFORM_JWT_SECRET: e2e-only-not-a-real-secret
-        # 主密钥：合法占位（base64 32B，仅测试）
-        PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-        # 与缓存镜像（deploy/ci/e2e-cache.Dockerfile）保持一致，保证后端产物指纹命中
-        CARGO_INCREMENTAL: "0"
-        # 启动引导管理员（default 租户），与 e2e 默认账号一致
-        PLATFORM_BOOTSTRAP_ADMIN_USERNAME: admin
-        PLATFORM_BOOTSTRAP_ADMIN_PASSWORD: admin123
-        E2E_USER: admin
-        E2E_PASSWORD: admin123
-        E2E_VIEWER_USER: viewer
-        E2E_VIEWER_PASSWORD: viewer123
-        E2E_METRICS: "1"
-        # 置 CI=1 使 Playwright 串行(workers=1)+重试(retries=1)：
-        # 04/05/10/11 依赖「02 已注册的数据源」，并行会因时序 skip（见 frontend/e2e/README）。
-        CI: "1"
-      stages:
-        # 跨节点缓存镜像：把 Rust 工具链 + 原生/浏览器系统依赖 + node_modules + Chromium
-        # + 预热后端 target 固化；versionBy 只含两把锁 ⇒ 源码变更不触发重建。
-        # ── CI1：e2e-ci 取值依据 get-ci-timing 实测（#29：整作业 2m53s；#30 最坏 6m15s；
-        #    冷首建缓存镜像 4m28s，progress.md §5.3）。e2e 是「起 PG→起后端→Playwright」
-        #    全在一阶段的长作业，挂起即烧配额，故 timeout 从紧、并对启动类阶段重试一次。
-        - name: e2e cache image
-          type: docker:cache
-          # 冷首建实测 4m28s（含拉 Chromium/编译依赖）；热复用 42.1s（#29）
-          timeout: 10m
-          # 镜像构建是纯网络/构建抖动高发段（拉层失败等），重试 1 次（间隔 1s,2s,4s…）
-          retry: 1
-          options:
-            dockerfile: deploy/ci/e2e-cache.Dockerfile
-            by:
-              - backend
-              - frontend
-            versionBy:
-              - backend/Cargo.lock
-              - frontend/pnpm-lock.yaml
-            sync: true
-          exports:
-            name: E2E_CACHE_IMAGE
-        # 冷节点回填：把镜像内预热的 node_modules / target 拷进作业的 copy-on-write 卷；
-        # 热节点卷非空则跳过（避免每次拷 GB 级数据）。
-        - name: hydrate
-          image: $E2E_CACHE_IMAGE
-          # 实测 8.4s（#29 热）；冷节点拷 node_modules+target（GB 级），取 5m
-          timeout: 5m
-          # 启动类阶段：拷贝失败多为节点 IO 抖动，重试 1 次
-          retry: 1
-          script: |
-            # node_modules：无条件从镜像回填（与镜像同 lockfile，含各平台原生可选依赖，
-            #   如 rolldown 的 binding-*.node）。**不要再 `pnpm install`**——重装会触发
-            #   optionalDependencies 的已知 bug（npm/cli#4828），丢掉原生 binding 导致 vite 起不来。
-            mkdir -p /workspace/frontend/node_modules
-            cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
-            # 后端 target：本作业无节点级卷，始终从镜像回填（bookworm 一致，避免与
-            #   backend-ci 的 trixie/glibc 2.41 产物混用）。
-            if [ -z "$(ls -A /workspace/backend/target 2>/dev/null)" ]; then
-              mkdir -p /workspace/backend/target
-              cp -a /cache-target/. /workspace/backend/target/
-            fi
-        # 关键：PG/后端与 e2e 必须在同一 stage 内——后台进程不跨 stage 存活。
-        # 工具链 / Chromium / 依赖均来自缓存镜像（不再 apt / rustup / install）。
-        - name: e2e
-          image: $E2E_CACHE_IMAGE
-          # 实测 1m54s（#29）/ 冷节点整作业至 6m15s（#30）。12m 覆盖冷节点 + 启动等待；
-          # 代价：真失败时会多重跑一轮（≤12m）才判红——接受，换取 PG/后端/vite 启动抖动不误杀。
-          # （Playwright 自身 CI=1 已带 retries=1，这里是第二层：只管进程/容器级启动。）
-          timeout: 12m
-          # 启动类阶段：起 PG（pg_isready 等待）、起后端（health 等待）、vite dev server
-          # 均在本 stage 内，偶发网络/浏览器启动抖动直接判红是历史痛点，故整段重试 1 次
-          retry: 1
-          script: |
-            set -eu
-            # CI2：进程/日志不跨 stage 存活（/tmp 随 stage 容器销毁），失败后 failStages
-            # 只能拿到工作区文件。用 EXIT trap 把后端日志落到工作区根目录——任何一步
-            # 失败（起 PG/编译/起服务/跑 e2e）都能留下 platform-server.log 供排查。
-            WS="$PWD"
-            trap 'cp /tmp/platform-server.log "$WS/platform-server.log" 2>/dev/null || true' EXIT
-
-            # 1) PostgreSQL（固定端口 5432）
-            docker rm -f e2e-pg >/dev/null 2>&1 || true
-            docker run -d --name e2e-pg \
-              -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform \
-              -p 5432:5432 postgres:16
-            # 等 TCP 就绪。⚠️ 必须带 -h 127.0.0.1 强制走 TCP：不带 -h 时 pg_isready
-            # 走容器内 Unix socket，而官方镜像初始化阶段会先起一个只监听 socket 的
-            # 临时实例 → 探测提前成功，紧接着临时实例关闭、正式实例未起；这里原来
-            # 循环后还有一行不带 -h 的裸探测，正好撞进这个空窗，整段以
-            # "/var/run/postgresql:5432 - no response" 判红（PR #81 的 e2e-ci）。
-            # 与 db-tests（同文件 §db-tests）保持同一套探测口径与失败诊断。
-            ready=0
-            for i in $(seq 1 60); do
-              if docker exec e2e-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform >/dev/null 2>&1; then
-                ready=1
-                break
-              fi
-              sleep 1
-            done
-            if [ "$ready" -ne 1 ]; then
-              echo "PostgreSQL 未在 60s 内就绪（TCP 127.0.0.1:5432）" >&2
-              docker logs --tail 50 e2e-pg || true
-              exit 1
-            fi
-            echo "PostgreSQL 就绪（TCP 127.0.0.1:5432）"
-
-            # 2) 后端（config/default.yaml 的 database.url 即 localhost:5432/platform）
-            cd backend
-            cargo build -p platform-server -p platform-cli
-            ./target/debug/platform-server -f ../config/default.yaml > /tmp/platform-server.log 2>&1 &
-            for i in $(seq 1 30); do
-              if curl -sf http://127.0.0.1:3000/api/v1/health >/dev/null 2>&1; then break; fi
-              sleep 1
-            done
-            curl -sf http://127.0.0.1:3000/api/v1/health
-
-            # 3) viewer 账号（06-permissions 用例需要）
-            ./target/debug/platform-cli user add \
-              --database-url "postgres://postgres:postgres@127.0.0.1:5432/platform" \
-              --tenant default --username viewer --password viewer123 --role viewer
-
-            # 4) 前端：node_modules / Chromium 均随镜像 hydrate（不做 install，见 hydrate 说明）
-            cd ../frontend
-            ls node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@*/node_modules/@rolldown/binding-linux-x64-gnu/*.node >/dev/null 2>&1 \
-              && echo "rolldown native binding OK" \
-              || echo "WARN: rolldown native binding missing"
-            # 5) worker 数按用例数计算：每 20 个 test 1 个 worker（至少 1）。
-            #    --list 不启动 webServer；用例数从 JSON 报告递归统计（suites → specs）。
-            E2E_TESTS=$(pnpm exec playwright test --list --reporter=json 2>/dev/null \
-              | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);let n=0;const walk=x=>{for(const y of x.suites||[])walk(y);n+=(x.specs||[]).length};walk(j);process.stdout.write(String(n))}catch{process.stdout.write("0")}})')
-            E2E_WORKERS=$(( (E2E_TESTS + 19) / 20 ))
-            [ "$E2E_WORKERS" -ge 1 ] || E2E_WORKERS=1
-            echo "e2e: ${E2E_TESTS} tests → ${E2E_WORKERS} workers"
-            E2E_WORKERS="$E2E_WORKERS" pnpm e2e
-
-      # ── CI2：e2e 失败时把 Playwright 报告/trace 打包上传为 commit 附件。
-      #    背景：trace/video/screenshot 只在失败时产出（playwright.config.ts：
-      #    trace on-first-retry / video retain-on-failure / screenshot only-on-failure），
-      #    不上传则失败后报告全丢、只能靠日志猜。failStages 在本流水线任一 stage
-      #    失败后依次执行；stage 间只有工作区文件存活，报告/trace 可直接取到，
-      #    后端日志由上面 e2e stage 的 EXIT trap 落盘。
-      failStages:
-        - name: pack e2e artifacts
-          # 体积控制：playwright-report（HTML 全量）+ test-results（仅失败用例的
-          # trace/video/screenshot）分别 tar.gz 再传，通常 <100MB（附件上限 64GB）。
-          # 打包永不许失败：目录不存在（如 hydrate 阶段就挂了）时只留说明文件。
-          timeout: 5m
-          script: |
-            set -u
-            mkdir -p e2e-artifacts
-            packed=0
-            for d in playwright-report test-results; do
-              if [ -d "frontend/$d" ]; then
-                tar czf "e2e-artifacts/$d.tgz" -C frontend "$d" || true
-                echo "packed frontend/$d → e2e-artifacts/$d.tgz ($(du -h "e2e-artifacts/$d.tgz" | cut -f1))"
-                packed=1
-              else
-                echo "frontend/$d not found（e2e 可能在产出报告前就失败了）"
-              fi
-            done
-            if [ -f platform-server.log ]; then
-              cp platform-server.log e2e-artifacts/ && packed=1
-            fi
-            # 清单永存：保证上传阶段 glob 至少命中一个文件，并留下「无产物」面包屑
-            {
-              echo "e2e-ci 失败产物清单"
-              echo "event: ${CNB_EVENT_URL:-unknown}"
-              echo "commit: ${CNB_COMMIT:-unknown}"
-              echo "packed=$packed"
-              ls -lh e2e-artifacts/ 2>/dev/null || true
-            } > e2e-artifacts/MANIFEST.txt
-        - name: upload e2e artifacts
-          # CNB 官方附件插件 cnbcool/attachments：上传为 commit 附件（Commit 详情页
-          # 可下载）；pull_request 事件自动关联 $CNB_COMMIT，无需显式传 commit。
-          # ttl 30 天自动清理，避免失败调试附件无限堆积。
-          # allowFailure：附件上传是尽力而为的排查辅助，其失败绝不影响/掩盖真实失败信号。
-          image: cnbcool/attachments:latest
-          timeout: 5m
-          allowFailure: true
-          settings:
-            attachments:
-              - ./e2e-artifacts/*
-            ttl: 30
-
-  # 发布按钮（.cnb/web_trigger.yml）：输入版本号 → 创建版本同步 PR。
+# ── PR CI 已停用（2026-11-09）────────────────────────────────────────────
+# 原因：CNB 配额耗尽。PR 校验改在本地执行，流程与记录见 docs/ci-local-verification.md。
+# 恢复：删除下面整段每行开头的 "# "（保留原缩进），并同步回改 docs/ci-playbook.md。
+# ────────────────────────────────────────────────────────────────────────
+#   pull_request:
+#     - name: backend-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       # 资源优化（2026-10-27）：纯文档 PR 不跑后端；代码/配置/流水线变化仍全跑。
+#       ifModify:
+#         - backend/**
+#         - config/**
+#         # E1a（§28）：只改 fixture 的 PR 也必须重跑回放。
+#         - fixtures/**
+#         # CI 脚本自身改动必须跑一次 backend-ci，否则 db-tests 的新脚本
+#         # 只能等下一次后端改动才被验证。
+#         - deploy/ci/**
+#       # testcontainers 需要 Docker-in-Docker
+#       services:
+#         - docker
+#       docker:
+#         # 仅作为 `docker:cache` 构建缓存镜像时的基底；真正的编译阶段改用缓存镜像
+#         # （见 stages 的 `image: $BACKEND_CACHE_IMAGE`）。
+#         image: rust:1.94-slim
+#         volumes:
+#           # 只缓存 target。注意：**不再挂 /usr/local/cargo/registry** —— 依赖已随缓存
+#           # 镜像固化，再挂一个空的节点级卷反而会遮蔽镜像内已 fetch 的 registry。
+#           - /workspace/backend/target:copy-on-write
+#       env:
+#         # config 加载要求 PLATFORM_JWT_SECRET ≥16 字符且非占位词（fail-fast，interfaces §19.3a）；CI 用够长的固定值
+#         PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
+#         # 主密钥在 platform-server 启动时才读取（cargo test 本身不需要）；
+#         # 留一个合法占位值（base64 32B，仅测试），供将来启动服务端的 e2e 用例使用。
+#         PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+#         # 与缓存镜像一致：关掉增量编译，保证两侧 fingerprint 一致、且省磁盘
+#         CARGO_INCREMENTAL: "0"
+#       stages:
+#         - name: release-skip check
+#           image: alpine:3.20
+#           script: |
+#             set -eu
+#             case "$CNB_PULL_REQUEST_TITLE$CNB_COMMIT_MESSAGE_TITLE" in
+#               *"chore(release): v"*)
+#                 echo "release PR -> skip heavy stages"
+#                 touch .release-skip
+#                 ;;
+#               *)
+#                 echo "normal PR -> run heavy stages"
+#                 ;;
+#             esac
+#         # 跨节点缓存：把 toolchain / native-deps / registry / 预热 target 固化成镜像。
+#         # 版本键 = sha1(deploy/ci/backend-cache.Dockerfile + backend/Cargo.lock)——
+#         # **只有 Cargo.lock（或该 Dockerfile）变化才重建**，源码变更不触发重建，于是
+#         # 冷节点也能复用第三方依赖的编译产物（消掉「冷节点全量重编」这一最坏情况）。
+#         # `sync: true` 确保镜像 push 完成后再进入后续阶段。
+#         # ── CI1：timeout 取值依据 PR #29–#33 的 `get-ci-timing` 实测（2026-10-17）：
+#         #    backend-ci 稳态 ~1m（#29），冷节点最坏 6m5s（#32：target 全量重编）。
+#         #    注意：声明 timeout 会同时顶替默认 10m 无输出超时；编译类 stage 输出连续，不会误杀。
+#         - name: backend cache image
+#           if: |
+#             [ ! -f .release-skip ]
+#           type: docker:cache
+#           # 仅在 Cargo.lock/Dockerfile 变化时重建；冷首建要编译全量第三方依赖（分钟级）
+#           timeout: 10m
+#           options:
+#             dockerfile: deploy/ci/backend-cache.Dockerfile
+#             by:
+#               - backend
+#             versionBy:
+#               - backend/Cargo.lock
+#             sync: true
+#           exports:
+#             name: BACKEND_CACHE_IMAGE
+#         # 把镜像内预热的 target 回填到作业的 copy-on-write 卷。
+#         # 仅在**冷节点**（卷为空）时才回填：热节点的卷里已有上一次的依赖产物，直接复用即可，
+#         # 避免每次都拷一份数 GB 的 target。镜像里产物位于 /cache-target（该路径在 CI 会被卷遮蔽）。
+#         - name: hydrate warm target
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 热节点 489ms（#29）；冷节点要拷 GB 级 target，给 5m 防挂起
+#           timeout: 5m
+#           script: |
+#             if [ -z "$(ls -A /workspace/backend/target/debug/deps 2>/dev/null)" ]; then
+#               echo "cold node → hydrate warm target from cache image"
+#               mkdir -p /workspace/backend/target
+#               cp -a /cache-target/. /workspace/backend/target/
+#             else
+#               echo "warm node → reuse existing target volume"
+#             fi
+#         # 以下编译阶段统一使用缓存镜像：自带 clippy/rustfmt、原生构建依赖与已 fetch 的 registry。
+#         - name: fmt
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 实测 593ms（#29）；5m 已是 8 倍余量（防磁盘/节点抖动）
+#           timeout: 5m
+#           script: cd backend && cargo fmt --all -- --check
+#         - name: clippy
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 实测 947ms（#29 热节点）；冷节点 hydrate 后重编可达数分钟，取 8m
+#           timeout: 8m
+#           script: cd backend && cargo clippy --workspace --all-targets -- -D warnings
+#         - name: test
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 实测 5.4s（#29 热节点）；冷节点重编 + 288 个用例，取 8m
+#           timeout: 8m
+#           script: cd backend && cargo test --workspace
+#         # ── M8 DB 集成测试门禁（2026-10-27 新增）：
+#         # M8 的 BE4 级联删除 / BE5 跨租户对账 / tenant_api / audit_sink /
+#         # sql_precheck 等真实 PG 用例此前只在本地 Docker 跑过：上面的 `test` 在
+#         # 没有 TEST_DATABASE_URL 时用例会**静默 skip**（setup() 拿不到 URL 即 early
+#         # return），container-tests 又只覆盖 platform-datasource，于是 M8 的关键 DB
+#         # 行为没有回归门禁。这里用 DinD 起一次性 PG，显式注入 URL 让它们真跑。
+#         - name: db-tests
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 22 suites, each on its own database, 4 workers. The long suites
+#           # (reencrypt/per-replica/schema-ahead) overlap; the rest fill gaps.
+#           # 10m leaves room for cold-node hydration but should normally be ~2m.
+#           timeout: 10m
+#           script: bash deploy/ci/db-tests.sh
+#         # C4：容器集成用例（testcontainers：PG / MySQL / Vault）。默认 `#[ignore]`，
+#         # 需显式 `--ignored` 才跑；与上面的 `test` 同容器，复用已编译产物 + DinD。
+#         # 注：本沙箱（CNB 云开发）与 CNB Runner 均只放行白名单宿主端口，随机端口不可达，
+#         # 故把容器固定映射到白名单端口（见下方 env 与 docs/local-dev.md §10.1）。
+#         - name: container-tests
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 实测 42.9s（#29）；冷节点要拉 PG/MySQL/Vault 三镜像 + 重编 3 个测试二进制，取 10m。
+#           # （DinD 起容器属启动类抖动高发段，但按 CI1 范围重试只加在 e2e 启动阶段。）
+#           timeout: 10m
+#           env:
+#             # DinD 下 testcontainers 的 get_host() 返回 bridge 网关(172.x)不可达；
+#             # 经 tests/support/host_of 的 PLATFORM_TESTCONTAINERS_HOST 覆盖为作业 loopback。
+#             PLATFORM_TESTCONTAINERS_HOST: "127.0.0.1"
+#             # 宿主只放行白名单端口，随机端口不可达 ⇒ connect to seed: PoolTimedOut。
+#             # 把每组容器固定到不同白名单端口；必须互不相同——同一作业内 PG/MySQL
+#             # 是并行起容器的，复用同一端口会撞 "port is already allocated"。
+#             # 映射由 tests/support::with_optional_port 施加（未设则退回随机端口，本地照常）。
+#             # 白名单见 docs/local-dev.md §10.1；若某端口未放行，改这里的值即可。
+#             PLATFORM_TESTCONTAINERS_PG_PORT: "5432"
+#             PLATFORM_TESTCONTAINERS_MYSQL_PORT: "8080"
+#             PLATFORM_TESTCONTAINERS_VAULT_PORT: "3001"
+#           # 只跑 platform-datasource 的容器用例（全仓唯一一组 `#[ignore]` 用例）；
+#           # 不再 `--workspace -- --ignored` 空跑其余测试二进制。
+#           script: >-
+#             cd backend && cargo test -p platform-datasource
+#             --test containers --test describe_table_containers --test vault
+#             --test statement_timeout_containers
+#             -- --ignored
+#         # E1a（interfaces §28）：审计回放回归集 —— 确定性种子 + 3 条只读用例。
+#         # 与 db-tests 同源（PG16 + 本仓二进制），但用独立端口 5433，避免与
+#         # container-tests 的 5432/8080/3001 抢占；退出码 0/1/2 直接决定成败（阻断）。
+#         - name: replay
+#           if: |
+#             [ ! -f .release-skip ]
+#           image: $BACKEND_CACHE_IMAGE
+#           # 增量成本：起 PG + 起服务 + 3 次调用；db-tests 已把二进制编好，取 6m 上限。
+#           timeout: 6m
+#           env:
+#             PLATFORM_REPLAY_USERNAME: replay
+#             PLATFORM_REPLAY_PASSWORD: replay-pass-1
+#             # sqlite 不需要密码，但凭证解析要求变量存在（§8.1）。
+#             REPLAY_UNUSED: unused
+#           script: |
+#             set -eu
+#             cleanup() { docker rm -f replay-pg >/dev/null 2>&1 || true; }
+#             trap cleanup EXIT
+#             docker run -d --name replay-pg \
+#               -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform_replay \
+#               -p 5433:5432 postgres:16
+#             ready=0
+#             for i in $(seq 1 60); do
+#               if docker exec replay-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform_replay >/dev/null 2>&1; then
+#                 ready=1; break
+#               fi
+#               sleep 1
+#             done
+#             if [ "$ready" -ne 1 ]; then
+#               echo "postgres 未在 60s 内就绪" >&2
+#               docker logs --tail 50 replay-pg || true
+#               exit 1
+#             fi
+#
+#             cd backend
+#             cargo build -p platform-server -p platform-cli
+#             export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5433/platform_replay
+#             ./target/debug/platform-cli db migrate
+#             ./target/debug/platform-cli replay seed --out /tmp/replay
+#             # 输出很长（整个数据源记录），只保留 stderr；失败时退出码仍会中断 stage。
+#             ./target/debug/platform-cli datasource add \
+#               --id demo_sqlite --type sqlite --database /tmp/replay/demo.sqlite \
+#               --credential-ref '{"type":"env","var":"REPLAY_UNUSED"}' > /dev/null
+#             # 每次都是全新的 PG 容器；这里仍写成幂等，便于局部重跑同一 stage。
+#             ./target/debug/platform-cli user add \
+#               --username "$PLATFORM_REPLAY_USERNAME" \
+#               --password "$PLATFORM_REPLAY_PASSWORD" --role admin \
+#               || echo "replay user already present, continuing"
+#
+#             ./target/debug/platform-server -f ../config/default.yaml > /tmp/replay-server.log 2>&1 &
+#             started=0
+#             for i in $(seq 1 40); do
+#               # 显式走 bash：/dev/tcp 是 bash 特性，作业外壳若是 dash 会静默失败。
+#               if bash -c '(exec 3<>/dev/tcp/127.0.0.1/3000)' 2>/dev/null; then started=1; break; fi
+#               sleep 1
+#             done
+#             if [ "$started" -ne 1 ]; then
+#               echo "platform-server 未在 40s 内监听 3000" >&2
+#               tail -40 /tmp/replay-server.log || true
+#               exit 1
+#             fi
+#
+#             ./target/debug/platform-cli replay run --file ../fixtures/replay/demo-sqlite.json
+#
+#
+#     # 发布 PR / 版本文件变更：只做版本一致性校验，替代四个重作业。
+#     - name: release-ci
+#       skipIfModify: true
+#       ifModify:
+#         - backend/Cargo.lock
+#         - backend/crates/*/Cargo.toml
+#         - frontend/package.json
+#         - deploy/helm/dataaigateway/Chart.yaml
+#       docker:
+#         image: rust:1.94-slim
+#       timeout: 10m
+#       stages:
+#         - name: verify versions
+#           script: |
+#             set -eu
+#             sh deploy/ci/release-check.sh
+#     - name: frontend-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       # 资源优化（2026-10-27）：纯文档 PR 不跑前端；版本-only PR（只改 package.json）也跳过。
+#       ifModify:
+#         - frontend/**
+#         - "!(frontend/package.json)"
+#       docker:
+#         image: node:20-alpine
+#         volumes:
+#           # 只缓存 **平台无关的 pnpm store**（tar 包级），不缓存 node_modules——
+#           # node_modules 里的原生 binding 与平台绑定（alpine/musl），跨平台复用会炸
+#           # （见下方注释）。节点卷按 copy-on-write 语义在并发构建间隔离。
+#           - /workspace/.pnpm-store:copy-on-write
+#         # ⚠️ 不要挂 /workspace/frontend/node_modules 卷：该卷会残留**别的平台**的原生
+#         #    binding（历史上被 glibc 版 e2e-ci 共用过），而本作业是 alpine/**musl**；
+#         #    pnpm 对**已存在**的 node_modules 不会补装可选原生依赖（npm/cli#4828）→
+#         #    `rolldown` 报 `Cannot find module '@rolldown/binding-linux-x64-musl'`，
+#         #    且陈旧卷不会自愈。改为每次在干净 node_modules 上 `pnpm install`
+#         #    （node_modules 不是可靠缓存对象——平台相关；如需加速应缓存平台无关的 pnpm store）。
+#       # ── CI1：frontend-ci 无跨节点缓存镜像，install 是最大头（实测 57.6s，#29；
+#       #    整作业稳态 ~1m17s）。timeout 同样顶替无输出超时，pnpm 下载期间输出连续。
+#       stages:
+#         - name: install
+#           # 实测 57.6s（#29 热节点）；冷 registry 更慢，取 8m
+#           timeout: 8m
+#           script: |
+#             cd frontend
+#             corepack enable
+#             # store-dir 指向节点卷：命中时只做链接，不重复下载（57.6s → 秒级）；
+#             # 未命中时按原样全量下载，行为与改动前一致。
+#             pnpm install --frozen-lockfile --store-dir /workspace/.pnpm-store
+#         - name: format-check
+#           # 实测 2.2s（#29）；取 3m 防节点抖动
+#           timeout: 3m
+#           script: cd frontend && pnpm format:check
+#         - name: lint
+#           # 实测 2.6s（#29）；取 3m
+#           timeout: 3m
+#           script: cd frontend && pnpm lint
+#         - name: stylelint
+#           # 实测 3.1s（#29）；取 3m
+#           timeout: 3m
+#           script: cd frontend && pnpm stylelint
+#         - name: type-check
+#           # 实测 531ms（#29 热）；vue-tsc 冷启更慢，取 5m
+#           timeout: 5m
+#           script: cd frontend && pnpm type-check
+#         - name: build
+#           # 实测 3.6s（#29 热）；vite build 冷启取 5m
+#           timeout: 5m
+#           script: cd frontend && pnpm build
+#
+#     # ── 文档门禁（2026-10-27 新增）：纯文档 PR 跳过重作业后，至少保留一个轻量检查。
+#     #    只做「冲突标记 + 关键文档存在」；不做 markdownlint（存量文档规则噪音太大）。
+#     - name: docs-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       ifModify:
+#         - docs/**
+#         - README.md
+#         - "**/*.md"
+#       docker:
+#         image: debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+#       stages:
+#         - name: docs-sanity
+#           timeout: 3m
+#           script: |
+#             set -eu
+#             if grep -rnE '^(<<<<<<<|=======$|>>>>>>>)' docs README.md; then
+#               echo "docs: merge conflict marker found" >&2
+#               exit 1
+#             fi
+#             for f in docs/progress.md docs/dev-plan-v3.md docs/interfaces.md docs/team-collaboration.md; do
+#               test -f "$f" || { echo "docs: missing $f" >&2; exit 1; }
+#             done
+#             echo "docs sanity OK"
+#
+#     # 只改 `.cnb.yml` 的 PR：不跑后端 / 前端 / 镜像 / e2e 重作业，只做配置静态门禁。
+#     # 覆盖 YAML 结构与全部 stage 的 shell 语法（`bash -n`），避免语法错误带到 tag 发布。
+#     - name: cnb-config-ci
+#       skipIfModify: true
+#       ifModify:
+#         - .cnb.yml
+#       docker:
+#         image: debian:trixie-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+#       stages:
+#         - name: config-sanity
+#           timeout: 5m
+#           script: |
+#             set -eu
+#             apt-get update
+#             apt-get install -y --no-install-recommends python3-yaml
+#             python3 - <<'PY'
+#             import subprocess
+#             import sys
+#             import yaml
+#
+#             with open(".cnb.yml", encoding="utf-8") as fh:
+#                 docs = [d for d in yaml.safe_load_all(fh) if isinstance(d, dict)]
+#             root = next((d for d in docs if "main" in d), None)
+#             if root is None:
+#                 sys.exit("cnb.yml: missing `main` section")
+#             if not isinstance(root["main"].get("pull_request"), list):
+#                 sys.exit("cnb.yml: main.pull_request must be a list")
+#             if not isinstance(root.get("$", {}).get("tag_push"), list):
+#                 sys.exit("cnb.yml: `$.tag_push` must be a list")
+#
+#             count = 0
+#             def walk(node):
+#                 global count
+#                 if isinstance(node, list):
+#                     for item in node:
+#                         walk(item)
+#                 elif isinstance(node, dict):
+#                     script = node.get("script")
+#                     if isinstance(script, str):
+#                         count += 1
+#                         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+#                     for value in node.values():
+#                         walk(value)
+#
+#             walk(root)
+#             print(f"cnb.yml OK: {count} stage scripts parsed")
+#             PY
+#
+#     # ── CI3：供应链门禁（2026-10-27 起**阻断合并**；此前为「仅报告」）。
+#     #    策略：
+#     #    · `cargo audit`：新 advisory 直接判红；无法在本仓修复的存量项逐条登记在
+#     #      `backend/.cargo/audit.toml`（每条写明被哪条依赖链锁死）。
+#     #    · `trivy fs`：vuln / secret / misconfig 三类 HIGH·CRITICAL 全部判红，
+#     #      已知存量项登记在仓库根的 `.trivyignore.yaml`（带理由 + `expired_at`，
+#     #      到期自动重新报错）。漏洞用 `--ignore-unfixed`：**只拦「有修复版本却没升」**，
+#     #      上游尚未发布修复的不算本仓欠账（仍会出现在报告里）。
+#     #    · 首轮收紧（本批）顺带把能升的都升了：ctutils / rustls 0.23 / rustls-webpki
+#     #      0.103 / webpki-roots 1.0 / webpki-root-certs / body-parser，漏洞数 18→10
+#     #      （cargo audit）/ 2→1（trivy fs），剩余项全部因 reqwest 0.11 上游锁定。
+#     #    设计取舍：
+#     #    · 与 backend-ci / frontend-ci 并行，不占 PR 关键路径；
+#     #    · ifModify 只在「依赖清单 / 构建定义 / 白名单」变化时触发——纯源码 PR 直接跳过；
+#     #      代价是「依赖漂移但锁文件没变」这类问题由 release 阶段的镜像扫描兜底；
+#     #    · 镜像本身的扫描放在 release-amd64 / release-arm64（镜像已进制品库、可按引用
+#     #      远程扫描），不在 PR 里做：DinD 下 `docker save` 的产物无法 bind mount 进扫描容器。
+#     - name: security-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       ifModify:
+#         - backend/Cargo.lock
+#         - backend/Cargo.toml
+#         - "**/Cargo.toml"
+#         - backend/.cargo/audit.toml
+#         - frontend/pnpm-lock.yaml
+#         - deploy/**
+#         - .trivyignore.yaml
+#       docker:
+#         image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+#         volumes:
+#           # cargo-audit 编译出来的二进制缓存在节点级卷上：首次 ~3-5min，之后秒级
+#           - /workspace/.ci-cache:copy-on-write
+#       env:
+#         CARGO_INCREMENTAL: "0"
+#         # trivy 的漏洞库（vuln.db / metadata）默认落在容器内 ~/.cache/trivy，
+#         # 每次运行都要重新下载（数十秒且依赖网络）。改指节点卷后第二次起直接复用；
+#         # 卷未挂上的场景下 trivy 会自建目录，行为与改动前一致（不引入失败面）。
+#         TRIVY_CACHE_DIR: /workspace/.ci-cache/trivy
+#       stages:
+#         - name: cargo audit (blocking)
+#           # 首次要编译 cargo-audit（依赖树较大，且 cargo-audit 的 git2 依赖需要
+#           # pkg-config + libssl-dev —— rust:*-slim 不自带，下面显式装）
+#           timeout: 15m
+#           script: |
+#             set -eu
+#             BIN=/workspace/.ci-cache/audit/bin/cargo-audit
+#             if [ ! -x "$BIN" ]; then
+#               echo "cargo-audit 未缓存 → 首次安装（apt 装 git2 的构建依赖 + cargo install）"
+#               apt-get update
+#               apt-get install -y --no-install-recommends pkg-config libssl-dev
+#               rm -rf /var/lib/apt/lists/*
+#               cargo install cargo-audit --locked --root /workspace/.ci-cache/audit
+#             fi
+#             cd backend
+#             # 阻断：有未登记的 RUSTSEC advisory 即 exit 1（合并被拦）。
+#             # 存量项在 backend/.cargo/audit.toml 的 [advisories] ignore 里逐条登记，
+#             # cargo-audit 会自动加载该文件（git 仓库内的 .cargo/audit.toml）。
+#             # 「unmaintained」类只作 warning 不判红——它没有修复版本，属于重构议题。
+#             "$BIN" audit
+#         - name: trivy fs (vuln/secret/misconfig, blocking)
+#           # 官方 trivy 镜像按 digest 固定（与基础镜像同一策略：tag 会被上游重指）
+#           image: aquasec/trivy@sha256:91c3a842834563a6860dbaec5af7c1949df5caf988f9632ef5cbb0a5cd59d8f8
+#           timeout: 10m
+#           script: |
+#             # 阻断：三类扫描的 HIGH/CRITICAL 命中即 exit 1。
+#             #   vuln：Cargo.lock / pnpm-lock.yaml 的已知 CVE（--ignore-unfixed：
+#             #         只拦「已有修复版本」的，上游没修的不算本仓欠账）；
+#             #   secret：仓库里误提交的密钥（不设 severity 门槛，命中即红）；
+#             #   misconfig：Dockerfile / k8s / compose 的配置类问题。
+#             # 已复核、暂不修的存量项在仓库根 .trivyignore.yaml（理由 + expired_at）。
+#             trivy fs \
+#               --scanners vuln,secret,misconfig \
+#               --severity HIGH,CRITICAL \
+#               --ignore-unfixed \
+#               --ignorefile .trivyignore.yaml \
+#               --exit-code 1 \
+#               --no-progress \
+#               --skip-dirs .git \
+#               --skip-dirs frontend/node_modules \
+#               --skip-dirs backend/target \
+#               /workspace
+#
+#             # 兜底自检：白名单文件如果被写坏（缩进/字段名）trivy 会静默不忽略，
+#             # 表现为「一改白名单就红」；反过来若整份白名单被误删，上面的命令会
+#             # 因存量项报错而红——两种情况都能在 PR 里立刻看到，无需额外断言。
+#         # ── CI5b-3（2026-10-27）：Kubernetes 清单 / Chart 静态校验。
+#         # 为什么放在 security-ci：它已由 `deploy/**` 触发，且有独立的镜像 stage，
+#         # 不必再开一条作业。纯静态（helm lint + template + OpenAPI schema），秒级、不连集群。
+#         # kubeconform 是「真集群 server-side dry-run」的静态替代：-strict 会把未知字段、
+#         # 类型错误判红。真集群才能覆盖的只剩运行时行为（能否调度 / 探针是否被 NetworkPolicy
+#         # 拒 / HPA 实际扩缩），见 docs/progress.md §7。
+#         - name: helm lint/template + kubeconform (k8s)
+#           # alpine/helm 3.16.3，digest 与其它基础镜像同一策略（tag 会被上游重指）
+#           image: alpine/helm:3.16.3@sha256:ed9dfc49d43d034df3f9880eb777caf0183e5156508672478b80412c63f3db4f
+#           timeout: 5m
+#           script: |
+#             set -eu
+#
+#             # kubeconform 没有官方带 shell 的镜像（distroless，CNB stage 跑不了），
+#             # 这里按「版本 + sha256」装一次，只用于本 stage，不进任何制品。
+#             # 架构固定 amd64：本作业没有 arch tag，跑在默认 x86_64 池上。
+#             KC_VERSION=0.6.7
+#             KC_SHA256=95f14e87aa28c09d5941f11bd024c1d02fdc0303ccaa23f61cef67bc92619d73
+#             [ "$(uname -m)" = "x86_64" ] || {
+#               echo "kubeconform 只备了 amd64 二进制，当前是 $(uname -m)" >&2
+#               exit 1
+#             }
+#             wget -qO /tmp/kubeconform.tgz \
+#               "https://github.com/yannh/kubeconform/releases/download/v$KC_VERSION/kubeconform-linux-amd64.tar.gz"
+#             echo "$KC_SHA256  /tmp/kubeconform.tgz" | sha256sum -c -
+#             tar -xzf /tmp/kubeconform.tgz -C /usr/local/bin kubeconform
+#             kubeconform -v
+#
+#             helm lint deploy/helm/dataaigateway
+#
+#             # 三种典型形态都要能渲染：默认单副本 / 开 HPA（RWX 卷）/ 精简（无迁移、无入口）
+#             helm template smoke deploy/helm/dataaigateway > /tmp/render-default.yaml
+#             helm template smoke deploy/helm/dataaigateway \
+#               --set autoscaling.enabled=true \
+#               --set persistence.audit.accessMode=ReadWriteMany > /tmp/render-hpa.yaml
+#             helm template smoke deploy/helm/dataaigateway \
+#               --set migrate.enabled=false \
+#               --set ingress.enabled=false \
+#               --set networkPolicy.enabled=false > /tmp/render-min.yaml
+#             # P2b：拆数据面（控制面 control + 数据面 data，/mcp 直连数据面 Service）
+#             helm template smoke deploy/helm/dataaigateway \
+#               --set dataPlane.enabled=true > /tmp/render-data.yaml
+#
+#             # 反向用例 1：HPA + ReadWriteOnce 必须被模板拒绝（否则上线就是 Multi-Attach）
+#             if helm template smoke deploy/helm/dataaigateway \
+#                  --set autoscaling.enabled=true > /tmp/render-bad.yaml 2>/dev/null; then
+#               echo "FAIL: autoscaling + ReadWriteOnce 应被模板 fail 拦住" >&2
+#               exit 1
+#             fi
+#
+#             # 跨文件断言：迁移 Job 存在且用对命令；默认注入 PLATFORM_SKIP_MIGRATE；精简形态不注入
+#             grep -q "kind: Job" /tmp/render-default.yaml
+#             grep -q "/usr/local/bin/platform-cli" /tmp/render-default.yaml
+#             grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-default.yaml
+#             ! grep -q "kind: Job" /tmp/render-min.yaml
+#             ! grep -q "PLATFORM_SKIP_MIGRATE" /tmp/render-min.yaml
+#             grep -q "kind: HorizontalPodAutoscaler" /tmp/render-hpa.yaml
+#             grep -q "kind: Job" /tmp/render-hpa.yaml
+#
+#             # P2b 拆数据面：必须有 data Deployment/Service/NetworkPolicy 与 role=control 的控制面；
+#             # 默认形态不得出现这些资源（否则单容器部署会被意外改变）。
+#             grep -q "name: app-data" /tmp/render-data.yaml
+#             grep -q "PLATFORM_RUNTIME_ROLE" /tmp/render-data.yaml
+#             grep -q "value: control" /tmp/render-data.yaml
+#             grep -q "value: data" /tmp/render-data.yaml
+#             grep -q "path: /mcp" /tmp/render-data.yaml
+#             ! grep -q "component: data" /tmp/render-default.yaml
+#             ! grep -q "PLATFORM_RUNTIME_ROLE" /tmp/render-default.yaml
+#
+#             # digest 固定（生产推荐）：设置 image.digest 后必须渲染成 repo@sha256:...，而不是 repo:tag
+#             helm template smoke deploy/helm/dataaigateway \
+#               --set image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+#               | grep -q "@sha256:0"
+#
+#             # 手写清单 + chart 三种形态，全部按 k8s 1.31 的 OpenAPI 严格校验
+#             kubeconform -strict -summary -kubernetes-version 1.31.0 \
+#               -ignore-missing-schemas \
+#               deploy/k8s/*.yaml \
+#               /tmp/render-default.yaml /tmp/render-hpa.yaml /tmp/render-min.yaml /tmp/render-data.yaml
+#
+#             # 反向用例 2：拼错字段必须被判红，证明 schema 校验不是恒真
+#             printf "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: bad\nspec:\n  replicas: 1\n  selector:\n    matchLabels: {app: bad}\n  template:\n    metadata:\n      labels: {app: bad}\n    spec:\n      containers:\n        - name: c\n          image: nginx\n          imagePullPolicyy: Always\n" > /tmp/bad.yaml
+#             if kubeconform -strict -summary -kubernetes-version 1.31.0 /tmp/bad.yaml >/dev/null 2>&1; then
+#               echo "FAIL: 未知字段应当被 kubeconform -strict 拒绝" >&2
+#               exit 1
+#             fi
+#
+#             echo "k8s 校验通过（3 种渲染形态 + 9 个手写清单 + 2 个反向用例）"
+#
+#         # ── CI5b-2：Prometheus 配置门禁（2026-10-27 新增）：
+#         # CI5a 交付的 prometheus.yml / alerts.yaml 从未被校验过——PromQL 写错或
+#         # YAML 缩进坏了，只会在部署后、告警该响时不响才暴露。这里用官方 promtool
+#         # 做纯静态解析（不连网络、不起服务），秒级完成。
+#         # 配置错误必须拦合并，故**不设** allowFailure（与上面两个 stage 同一口径：
+#         # 本作业内所有 stage 均为阻断型，没有「只报告」的）。
+#         - name: promtool
+#           # digest 为 Docker Hub v2.54.1 的 tag digest（2024-08-27 核对），
+#           # 保留 tag 便于人读；与 trivy / rust 基础镜像同一「按 digest 固定」策略。
+#           image: prom/prometheus:v2.54.1@sha256:f6639335d34a77d9d9db382b92eeb7fc00934be8eae81dbc03b31cfe90411a94
+#           # 纯解析、无网络；2m 已是秒级任务的余量
+#           timeout: 2m
+#           script: |-
+#             set -eu
+#             cd deploy/prometheus
+#             # check config 会顺带解析 rule_files 引用的 alerts.yaml；
+#             # 再单独 check rules，让规则错误信息更聚焦（也覆盖「只改 alerts」的场景）。
+#             promtool check config prometheus.yml
+#             promtool check rules alerts.yaml
+#
+#     # ── CI4：后端覆盖率上报（cargo-llvm-cov；**只看趋势、不设阈值**）。
+#     #    为什么不塞进 backend-ci：llvm-cov 要用 instrumented RUSTFLAGS 重编，
+#     #    与缓存镜像里「非 instrumented」的 target 指纹不匹配 ⇒ 必然全量重编；
+#     #    放进 PR 关键路径会把门禁作业拖长数分钟。独立作业 + 专属 target 卷
+#     #    （target-cov）既能隔离两种产物，热节点又能复用。
+#     - name: coverage-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       # 版本-only PR 跳过；依赖/源码变更仍跑。
+#       ifModify:
+#         - backend/**
+#         - "!(backend/Cargo.lock)"
+#         - "!(backend/crates/*/Cargo.toml)"
+#       docker:
+#         image: rust:1.94-slim@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a
+#         volumes:
+#           # 覆盖率产物与非 instrumented 的 build 产物分开，互不污染指纹
+#           - /workspace/backend/target-cov:copy-on-write
+#           # cargo-llvm-cov 二进制缓存（首次编译数分钟，之后秒级）
+#           - /workspace/.ci-cache:copy-on-write
+#       env:
+#         CARGO_INCREMENTAL: "0"
+#         # 与 backend-ci 一致：config 加载要求非空（fail-fast），CI 用占位值
+#         PLATFORM_JWT_SECRET: ci-only-not-a-real-secret
+#         PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+#       stages:
+#         - name: install cargo-llvm-cov
+#           timeout: 20m
+#           script: |
+#             set -eu
+#             # llvm-cov / llvm-profdata 来自 rustup 组件，rust:*-slim 不自带
+#             rustup component add llvm-tools-preview
+#             if [ ! -x /workspace/.ci-cache/cov/bin/cargo-llvm-cov ]; then
+#               echo "cargo-llvm-cov 未缓存 → 首次安装（数分钟，之后走节点卷）"
+#               cargo install cargo-llvm-cov --locked --root /workspace/.ci-cache/cov
+#             fi
+#         - name: coverage
+#           # 冷节点要全量重编（instrumented）；热节点复用 target-cov，约等于 cargo test 的耗时
+#           timeout: 25m
+#           allowFailure: true
+#           script: |
+#             set -eu
+#             export PATH="/workspace/.ci-cache/cov/bin:$PATH"
+#             export CARGO_TARGET_DIR=/workspace/backend/target-cov
+#             mkdir -p coverage
+#             cd backend
+#             # lcov 给机器读（后续可接趋势图/第三方），summary 给人读（stage 日志）
+#             cargo llvm-cov --workspace --lcov --output-path ../coverage/lcov.info
+#             cargo llvm-cov report --summary-only | tee ../coverage/summary.txt
+#         - name: upload coverage
+#           # 与 e2e 失败产物同一套附件机制；ttl 30 天自动清理
+#           image: cnbcool/attachments:latest
+#           timeout: 5m
+#           allowFailure: true
+#           settings:
+#             attachments:
+#               - ./coverage/*
+#             ttl: 30
+#
+#     # 制品镜像的构建校验：与上面两个作业并行，不额外拉长 PR 时长。
+#     # 防止 Dockerfile（原生依赖 / glibc / pnpm 策略等）在合并后才发现回归。
+#     # 仅在镜像定义/构建输入变化时触发（约 320s）：纯源码回归已由 backend-ci /
+#     # frontend-ci 覆盖，避免每次 PR 都与 main 的两架构发布构建重复。
+#     - name: image-build-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       # 触发精确化（2026-10-27）：只认 allinone 构建**真正读取**的输入。
+#       # deploy/k8s、deploy/prometheus、deploy/ci/*、Dockerfile.dev、entrypoint.dev.sh
+#       # 都不是本镜像的构建输入；原先的 `deploy/**` + `**/Dockerfile*` 会让这些改动
+#       # 白跑一次 ~5min 的多阶段构建（k8s/prometheus 改动实测只该走 docs+nothing）。
+#       # config/** 是新增项：Dockerfile 里 `COPY config/ /etc/platform/`，改配置本会改变镜像。
+#       ifModify:
+#         - deploy/Dockerfile.allinone
+#         - deploy/entrypoint.sh
+#         - deploy/nginx.allinone.conf
+#         - config/**
+#         - .dockerignore
+#       services:
+#         - docker
+#       docker:
+#         image: rust:1.94-slim
+#       stages:
+#         # 层缓存（2026-11-01）：只用 `--cache-from`、不给 `--cache-to`（PR 令牌有 pull 无 push）。
+#         # 两个来源，命中能力差别很大：
+#         #   1) `app:buildcache-amd64` —— 发布作业导出的**真正的 buildx 缓存体**
+#         #      （`mode=min,image-manifest=true`）。mode=min 只含最终阶段层，故命中集中在
+#         #      运行镜像的 apt / COPY 层；本地实测 4 个 CACHED。
+#         #   2) `app:latest` —— 普通镜像。BuildKit 对它只能做镜像层复用，实测**几乎不命中**
+#         #      （同一份源码 0 个 CACHED，见 `cnb-sqh-1k6b4rab8-006`）；保留作兜底，无副作用。
+#         # 本地空缓存对照：只给 latest → 2m45s / 0 CACHED；加 `buildcache-amd64` → 2m23s / 4 CACHED。
+#         # `--progress=plain` 让 CI 日志可直接数 CACHED 行，便于持续核对命中率（此前是默认 tty 输出，看不到）。
+#         - name: registry login (read-only)
+#           timeout: 3m
+#           script: |
+#             set -eu
+#             echo "$CNB_TOKEN" | docker login --password-stdin \
+#               -u "$CNB_TOKEN_USER_NAME" "$CNB_DOCKER_REGISTRY"
+#         - name: build all-in-one image
+#           timeout: 12m
+#           script: |
+#             set -eu
+#             REG="$CNB_DOCKER_REGISTRY/$CNB_REPO_SLUG_LOWERCASE/app"
+#             docker buildx build \
+#               --progress=plain \
+#               --platform linux/amd64 \
+#               --cache-from "type=registry,ref=$REG:buildcache-amd64" \
+#               --cache-from "type=registry,ref=$REG:latest" \
+#               -f deploy/Dockerfile.allinone \
+#               -t local/dataaigateway-app:ci \
+#               --load .
+#
+#     # C4：前端 e2e 门禁（Playwright，12 个 spec）。
+#     # 在同一作业容器内：起 PG（DinD）→ 源码构建并启动 platform-server（复用 target 缓存）
+#     # → 建 viewer 账号 → 由 Playwright 自动拉起 Vite dev server(5173) 跑全量 e2e。
+#     # 说明：后端进程与 PG 需在同网络内可互达；默认 DinD 下经 localhost:5432 即可。
+#     # 若集群为远程 DOCKER_HOST(tcp://)，需把 database.url 改指到 daemon 主机（见 docs/local-dev.md §10.1）。
+#     - name: e2e-ci
+#       # 过期构建自动跳过（平台语义：Job 执行前源分支已更新则跳过本 Job）。
+#       # 连续 push 到同一 PR 时不必并行跑多条全量流水线，也避免 copy-on-write 卷并发写。
+#       skipIfModify: true
+#       # 资源优化（2026-10-27）：纯文档 PR 不跑端到端；版本-only PR 也跳过。
+#       ifModify:
+#         - backend/**
+#         - frontend/**
+#         - config/**
+#         - "!(backend/Cargo.lock)"
+#         - "!(backend/crates/*/Cargo.toml)"
+#         - "!(frontend/package.json)"
+#         - "!(deploy/helm/dataaigateway/Chart.yaml)"
+#       services:
+#         - docker
+#       docker:
+#         image: node:20-bookworm
+#         # ⚠️ 不要挂 /workspace/backend/target 卷：它与 backend-ci **共用同一节点级卷**，
+#         #    而 backend-ci 是 rust:1.94-slim(trixie, **glibc 2.41**)、本作业是
+#         #    node:20-bookworm(**glibc 2.36**)。混用时 e2e 会链到 2.41 编的产物
+#         #    （含 glibc≥2.38 的 `__isoc23_sscanf`）→ `undefined symbol`。
+#         #    本作业 target 一律由 hydrate 从本镜像回填（bookworm 一致）。
+#       env:
+#         # config 加载要求非空 JWT secret（fail-fast）；CI 用占位值
+#         PLATFORM_JWT_SECRET: e2e-only-not-a-real-secret
+#         # 主密钥：合法占位（base64 32B，仅测试）
+#         PLATFORM_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+#         # 与缓存镜像（deploy/ci/e2e-cache.Dockerfile）保持一致，保证后端产物指纹命中
+#         CARGO_INCREMENTAL: "0"
+#         # 启动引导管理员（default 租户），与 e2e 默认账号一致
+#         PLATFORM_BOOTSTRAP_ADMIN_USERNAME: admin
+#         PLATFORM_BOOTSTRAP_ADMIN_PASSWORD: admin123
+#         E2E_USER: admin
+#         E2E_PASSWORD: admin123
+#         E2E_VIEWER_USER: viewer
+#         E2E_VIEWER_PASSWORD: viewer123
+#         E2E_METRICS: "1"
+#         # 置 CI=1 使 Playwright 串行(workers=1)+重试(retries=1)：
+#         # 04/05/10/11 依赖「02 已注册的数据源」，并行会因时序 skip（见 frontend/e2e/README）。
+#         CI: "1"
+#       stages:
+#         # 跨节点缓存镜像：把 Rust 工具链 + 原生/浏览器系统依赖 + node_modules + Chromium
+#         # + 预热后端 target 固化；versionBy 只含两把锁 ⇒ 源码变更不触发重建。
+#         # ── CI1：e2e-ci 取值依据 get-ci-timing 实测（#29：整作业 2m53s；#30 最坏 6m15s；
+#         #    冷首建缓存镜像 4m28s，progress.md §5.3）。e2e 是「起 PG→起后端→Playwright」
+#         #    全在一阶段的长作业，挂起即烧配额，故 timeout 从紧、并对启动类阶段重试一次。
+#         - name: e2e cache image
+#           type: docker:cache
+#           # 冷首建实测 4m28s（含拉 Chromium/编译依赖）；热复用 42.1s（#29）
+#           timeout: 10m
+#           # 镜像构建是纯网络/构建抖动高发段（拉层失败等），重试 1 次（间隔 1s,2s,4s…）
+#           retry: 1
+#           options:
+#             dockerfile: deploy/ci/e2e-cache.Dockerfile
+#             by:
+#               - backend
+#               - frontend
+#             versionBy:
+#               - backend/Cargo.lock
+#               - frontend/pnpm-lock.yaml
+#             sync: true
+#           exports:
+#             name: E2E_CACHE_IMAGE
+#         # 冷节点回填：把镜像内预热的 node_modules / target 拷进作业的 copy-on-write 卷；
+#         # 热节点卷非空则跳过（避免每次拷 GB 级数据）。
+#         - name: hydrate
+#           image: $E2E_CACHE_IMAGE
+#           # 实测 8.4s（#29 热）；冷节点拷 node_modules+target（GB 级），取 5m
+#           timeout: 5m
+#           # 启动类阶段：拷贝失败多为节点 IO 抖动，重试 1 次
+#           retry: 1
+#           script: |
+#             # node_modules：无条件从镜像回填（与镜像同 lockfile，含各平台原生可选依赖，
+#             #   如 rolldown 的 binding-*.node）。**不要再 `pnpm install`**——重装会触发
+#             #   optionalDependencies 的已知 bug（npm/cli#4828），丢掉原生 binding 导致 vite 起不来。
+#             mkdir -p /workspace/frontend/node_modules
+#             cp -a /src/frontend/node_modules/. /workspace/frontend/node_modules/
+#             # 后端 target：本作业无节点级卷，始终从镜像回填（bookworm 一致，避免与
+#             #   backend-ci 的 trixie/glibc 2.41 产物混用）。
+#             if [ -z "$(ls -A /workspace/backend/target 2>/dev/null)" ]; then
+#               mkdir -p /workspace/backend/target
+#               cp -a /cache-target/. /workspace/backend/target/
+#             fi
+#         # 关键：PG/后端与 e2e 必须在同一 stage 内——后台进程不跨 stage 存活。
+#         # 工具链 / Chromium / 依赖均来自缓存镜像（不再 apt / rustup / install）。
+#         - name: e2e
+#           image: $E2E_CACHE_IMAGE
+#           # 实测 1m54s（#29）/ 冷节点整作业至 6m15s（#30）。12m 覆盖冷节点 + 启动等待；
+#           # 代价：真失败时会多重跑一轮（≤12m）才判红——接受，换取 PG/后端/vite 启动抖动不误杀。
+#           # （Playwright 自身 CI=1 已带 retries=1，这里是第二层：只管进程/容器级启动。）
+#           timeout: 12m
+#           # 启动类阶段：起 PG（pg_isready 等待）、起后端（health 等待）、vite dev server
+#           # 均在本 stage 内，偶发网络/浏览器启动抖动直接判红是历史痛点，故整段重试 1 次
+#           retry: 1
+#           script: |
+#             set -eu
+#             # CI2：进程/日志不跨 stage 存活（/tmp 随 stage 容器销毁），失败后 failStages
+#             # 只能拿到工作区文件。用 EXIT trap 把后端日志落到工作区根目录——任何一步
+#             # 失败（起 PG/编译/起服务/跑 e2e）都能留下 platform-server.log 供排查。
+#             WS="$PWD"
+#             trap 'cp /tmp/platform-server.log "$WS/platform-server.log" 2>/dev/null || true' EXIT
+#
+#             # 1) PostgreSQL（固定端口 5432）
+#             docker rm -f e2e-pg >/dev/null 2>&1 || true
+#             docker run -d --name e2e-pg \
+#               -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=platform \
+#               -p 5432:5432 postgres:16
+#             # 等 TCP 就绪。⚠️ 必须带 -h 127.0.0.1 强制走 TCP：不带 -h 时 pg_isready
+#             # 走容器内 Unix socket，而官方镜像初始化阶段会先起一个只监听 socket 的
+#             # 临时实例 → 探测提前成功，紧接着临时实例关闭、正式实例未起；这里原来
+#             # 循环后还有一行不带 -h 的裸探测，正好撞进这个空窗，整段以
+#             # "/var/run/postgresql:5432 - no response" 判红（PR #81 的 e2e-ci）。
+#             # 与 db-tests（同文件 §db-tests）保持同一套探测口径与失败诊断。
+#             ready=0
+#             for i in $(seq 1 60); do
+#               if docker exec e2e-pg pg_isready -h 127.0.0.1 -p 5432 -U postgres -d platform >/dev/null 2>&1; then
+#                 ready=1
+#                 break
+#               fi
+#               sleep 1
+#             done
+#             if [ "$ready" -ne 1 ]; then
+#               echo "PostgreSQL 未在 60s 内就绪（TCP 127.0.0.1:5432）" >&2
+#               docker logs --tail 50 e2e-pg || true
+#               exit 1
+#             fi
+#             echo "PostgreSQL 就绪（TCP 127.0.0.1:5432）"
+#
+#             # 2) 后端（config/default.yaml 的 database.url 即 localhost:5432/platform）
+#             cd backend
+#             cargo build -p platform-server -p platform-cli
+#             ./target/debug/platform-server -f ../config/default.yaml > /tmp/platform-server.log 2>&1 &
+#             for i in $(seq 1 30); do
+#               if curl -sf http://127.0.0.1:3000/api/v1/health >/dev/null 2>&1; then break; fi
+#               sleep 1
+#             done
+#             curl -sf http://127.0.0.1:3000/api/v1/health
+#
+#             # 3) viewer 账号（06-permissions 用例需要）
+#             ./target/debug/platform-cli user add \
+#               --database-url "postgres://postgres:postgres@127.0.0.1:5432/platform" \
+#               --tenant default --username viewer --password viewer123 --role viewer
+#
+#             # 4) 前端：node_modules / Chromium 均随镜像 hydrate（不做 install，见 hydrate 说明）
+#             cd ../frontend
+#             ls node_modules/.pnpm/@rolldown+binding-linux-x64-gnu@*/node_modules/@rolldown/binding-linux-x64-gnu/*.node >/dev/null 2>&1 \
+#               && echo "rolldown native binding OK" \
+#               || echo "WARN: rolldown native binding missing"
+#             # 5) worker 数按用例数计算：每 20 个 test 1 个 worker（至少 1）。
+#             #    --list 不启动 webServer；用例数从 JSON 报告递归统计（suites → specs）。
+#             E2E_TESTS=$(pnpm exec playwright test --list --reporter=json 2>/dev/null \
+#               | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);let n=0;const walk=x=>{for(const y of x.suites||[])walk(y);n+=(x.specs||[]).length};walk(j);process.stdout.write(String(n))}catch{process.stdout.write("0")}})')
+#             E2E_WORKERS=$(( (E2E_TESTS + 19) / 20 ))
+#             [ "$E2E_WORKERS" -ge 1 ] || E2E_WORKERS=1
+#             echo "e2e: ${E2E_TESTS} tests → ${E2E_WORKERS} workers"
+#             E2E_WORKERS="$E2E_WORKERS" pnpm e2e
+#
+#       # ── CI2：e2e 失败时把 Playwright 报告/trace 打包上传为 commit 附件。
+#       #    背景：trace/video/screenshot 只在失败时产出（playwright.config.ts：
+#       #    trace on-first-retry / video retain-on-failure / screenshot only-on-failure），
+#       #    不上传则失败后报告全丢、只能靠日志猜。failStages 在本流水线任一 stage
+#       #    失败后依次执行；stage 间只有工作区文件存活，报告/trace 可直接取到，
+#       #    后端日志由上面 e2e stage 的 EXIT trap 落盘。
+#       failStages:
+#         - name: pack e2e artifacts
+#           # 体积控制：playwright-report（HTML 全量）+ test-results（仅失败用例的
+#           # trace/video/screenshot）分别 tar.gz 再传，通常 <100MB（附件上限 64GB）。
+#           # 打包永不许失败：目录不存在（如 hydrate 阶段就挂了）时只留说明文件。
+#           timeout: 5m
+#           script: |
+#             set -u
+#             mkdir -p e2e-artifacts
+#             packed=0
+#             for d in playwright-report test-results; do
+#               if [ -d "frontend/$d" ]; then
+#                 tar czf "e2e-artifacts/$d.tgz" -C frontend "$d" || true
+#                 echo "packed frontend/$d → e2e-artifacts/$d.tgz ($(du -h "e2e-artifacts/$d.tgz" | cut -f1))"
+#                 packed=1
+#               else
+#                 echo "frontend/$d not found（e2e 可能在产出报告前就失败了）"
+#               fi
+#             done
+#             if [ -f platform-server.log ]; then
+#               cp platform-server.log e2e-artifacts/ && packed=1
+#             fi
+#             # 清单永存：保证上传阶段 glob 至少命中一个文件，并留下「无产物」面包屑
+#             {
+#               echo "e2e-ci 失败产物清单"
+#               echo "event: ${CNB_EVENT_URL:-unknown}"
+#               echo "commit: ${CNB_COMMIT:-unknown}"
+#               echo "packed=$packed"
+#               ls -lh e2e-artifacts/ 2>/dev/null || true
+#             } > e2e-artifacts/MANIFEST.txt
+#         - name: upload e2e artifacts
+#           # CNB 官方附件插件 cnbcool/attachments：上传为 commit 附件（Commit 详情页
+#           # 可下载）；pull_request 事件自动关联 $CNB_COMMIT，无需显式传 commit。
+#           # ttl 30 天自动清理，避免失败调试附件无限堆积。
+#           # allowFailure：附件上传是尽力而为的排查辅助，其失败绝不影响/掩盖真实失败信号。
+#           image: cnbcool/attachments:latest
+#           timeout: 5m
+#           allowFailure: true
+#           settings:
+#             attachments:
+#               - ./e2e-artifacts/*
+#             ttl: 30
+#
+#   # 发布按钮（.cnb/web_trigger.yml）：输入版本号 → 创建版本同步 PR。
   web_trigger_release:
     - name: release-prepare
       docker:
