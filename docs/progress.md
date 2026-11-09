@@ -1063,6 +1063,8 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向验证**：临时删除 `mask_policies` 判空行后 `tenant_delete_empty_channel_cleans_derived_rows_but_blocks_on_owned_data` FAILED（空租户被误删）；恢复后通过。
     - **未执行**：前端 / e2e / 镜像（本次无对应改动）。
 
+103. **开发流程：本地 CI 全绿后开 PR 并自动合并（2026-11-09）**：云 CI 停用期明确：先按 `docs/ci-local-verification.md` 跑本地矩阵，**全绿后才创建 PR**；PR 创建并确认 `mergeable` 后由提交方**自动合并**，不再等待额外确认；合并后回填 progress 或 PR body。规则已写入 `CODEBUDDY.md §2`、`team-collaboration §10.5`、`ci-local-verification §5`。
+
 ---
 
 ## 8. 配置与环境变量
