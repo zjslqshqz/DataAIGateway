@@ -62,7 +62,7 @@ config/   默认配置 default.yaml
 ### 3.2 MCP 能力（platform-mcp-server / platform-gateway）
 
 - **只读 SQL 守卫**（基于 `sqlparser` AST，非关键字黑名单）：仅放行单条只读语句（`SELECT`/`SHOW`/`EXPLAIN`），**递归检查 CTE/子查询内的写操作**，拒绝 `SELECT ... INTO`、危险函数（`pg_sleep`/`pg_read_file`/`dblink`/`load_extension` 等）。
-- **八个只读工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`、`search_schema_page`（分页，§8.4）、`inspect_metadata`（按表聚合元数据，§41）。
+- **九个只读工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`、`search_schema_page`（分页，§8.4）、`inspect_metadata`（按表聚合元数据，§41）、`sample_tables`（批量采样，§42）。
   对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。**M10 P0-1 起先做租户硬边界（`handle.tenant_id == ctx.tenant_id`）再走授权**，跨租户一律 404；`resources/*`、`prompts/get` 同规则（`interfaces.md §18.1`）。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
@@ -1082,6 +1082,11 @@ docker compose up -d          # 界面 http://<host>:8080
 106. **B2-01 `inspect_metadata`（2026-11-09）**：新增第 8 个只读工具 `<ds>_inspect_metadata`，契约见 `interfaces.md §41`；三方言复用 `list_tables` + `describe_table` 聚合列 / 主键 / 索引 / 外键，按 `schema, table` 排序并用 keyset 游标分页（limit 1..200，tables ≤50，未知表跳过）。工具接入 `BASE_TOOLS`、策略 / 输出 schema、前端工具清单与 Skill；`gateway_status.tool_total` 同步为 8。
     - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` 全绿；真 PG16 + MySQL 容器 `platform-datasource --test containers -- --ignored` **2/2**；前端 `pnpm --dir frontend verify` 全绿（format/lint/stylelint/type-check/build）。
     - **反向验证**：受限数据源 `inspect_metadata(Some("secret"))` 必须 `Forbidden`；去掉白名单检查 ⇒ 隐藏 schema 元数据会返回，用例变红。
+    - **未执行**：e2e / 镜像（本次无对应改动）。
+
+107. **B2-02 批量 `sample_tables`（2026-11-09）**：新增第 9 个只读工具 `<ds>_sample_tables`，契约见 `interfaces.md §42`；`tables` 1..20、重复 400、未知表逐项 `table_not_found`；逐表 `limit`（1..1000 且受策略上限）与总 `max_bytes` 预算，超预算的余表返回 `budget_exceeded`、顶层 `truncated=true`；复用 `sample_data`，脱敏仍走出口统一路径。
+    - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` 全绿；`platform-mcp-server --test tools_e2e` **2/2**（9 个工具逐 schema 校验）；前端 `pnpm --dir frontend verify` 全绿。
+    - **反向用例**：混合存在/不存在表 ⇒ 成功项与 `table_not_found` 并存；两张宽表 + 1 KiB 预算 ⇒ 第二张 `budget_exceeded`、顶层 `truncated`；去掉对应分支即变红。
     - **未执行**：e2e / 镜像（本次无对应改动）。
 
 ---

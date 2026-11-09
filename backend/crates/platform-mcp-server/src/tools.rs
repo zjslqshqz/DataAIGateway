@@ -57,7 +57,7 @@ pub struct ToolSpec {
 }
 
 /// Base tool names (without the data source prefix).
-pub const BASE_TOOLS: [&str; 8] = [
+pub const BASE_TOOLS: [&str; 9] = [
     "list_schemas",
     "list_tables",
     "describe_table",
@@ -66,6 +66,7 @@ pub const BASE_TOOLS: [&str; 8] = [
     "search_schema",
     "search_schema_page",
     "inspect_metadata",
+    "sample_tables",
 ];
 
 /// The global diagnostics tool (interfaces.md §8.5). It has no `<ds>_`
@@ -177,6 +178,22 @@ fn schema_for(base: &str) -> Value {
                 "cursor": { "type": "string" },
                 "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
             },
+            "additionalProperties": false
+        }),
+        "sample_tables" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": ["string", "null"] },
+                "tables": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "minItems": 1,
+                    "maxItems": 20
+                },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 1000 },
+                "max_bytes": { "type": "integer", "minimum": 1024 }
+            },
+            "required": ["tables"],
             "additionalProperties": false
         }),
         "execute_statement" => json!({
@@ -314,6 +331,27 @@ fn output_schema_for(base: &str) -> Option<Value> {
                 "row_count": { "type": "integer" },
                 "truncated": { "type": "boolean" },
                 "duration_ms": { "type": "integer" }
+            }
+        }),
+        "sample_tables" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": "string" },
+                "samples": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "table": { "type": "string" },
+                            "columns": { "type": "array" },
+                            "rows": { "type": "array" },
+                            "row_count": { "type": "integer" },
+                            "truncated": { "type": "boolean" },
+                            "error": { "type": ["object", "null"] }
+                        }
+                    }
+                },
+                "truncated": { "type": "boolean" }
             }
         }),
         "execute_statement" => json!({
@@ -728,6 +766,100 @@ impl DatabaseTools {
                         map.insert("next_cursor".into(), next);
                     }
                     value
+                }
+                "sample_tables" => {
+                    let schema = opt_str(args, "schema");
+                    let tables = sample_tables_arg(args)?;
+                    let cap = policy.rows_limit(self.limits.max_rows).clamp(1, 1000);
+                    let limit = args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|value| value as usize)
+                        .unwrap_or(100)
+                        .clamp(1, cap);
+                    let policy_max_bytes = policy.bytes_limit(self.limits.max_bytes);
+                    let max_bytes = match args.get("max_bytes") {
+                        None => policy_max_bytes,
+                        Some(value) => {
+                            let requested = value.as_u64().ok_or_else(|| {
+                                PlatformError::BadRequest("max_bytes must be an integer".into())
+                            })? as usize;
+                            if requested < 1024 {
+                                return Err(PlatformError::BadRequest(
+                                    "max_bytes must be at least 1024".into(),
+                                ));
+                            }
+                            if requested > policy_max_bytes {
+                                return Err(PlatformError::BadRequest(format!(
+                                    "max_bytes_exceeds_limit: requested={requested}, \
+                                     limit={policy_max_bytes}, effective_max_bytes={policy_max_bytes}"
+                                )));
+                            }
+                            requested
+                        }
+                    };
+
+                    let available = adapter.list_tables(schema.as_deref()).await?;
+                    let names: HashSet<String> =
+                        available.iter().map(|table| table.name.clone()).collect();
+                    let resolved_schema = schema
+                        .clone()
+                        .or_else(|| available.first().and_then(|table| table.schema.clone()))
+                        .unwrap_or_default();
+                    let mut samples = Vec::with_capacity(tables.len());
+                    let mut used = 0usize;
+                    let mut budget_hit = false;
+                    for table in &tables {
+                        if budget_hit {
+                            samples.push(sample_error(
+                                table,
+                                "budget_exceeded",
+                                "total max_bytes budget exceeded",
+                            ));
+                            continue;
+                        }
+                        if !names.contains(table) {
+                            samples.push(sample_error(
+                                table,
+                                "table_not_found",
+                                format!("table `{table}` not found"),
+                            ));
+                            continue;
+                        }
+                        match adapter.sample_data(schema.as_deref(), table, limit).await {
+                            Ok(result) => {
+                                let bytes = serde_json::to_string(&result.rows)
+                                    .map(|rows| rows.len())
+                                    .unwrap_or(0);
+                                if used > 0 && used + bytes > max_bytes {
+                                    budget_hit = true;
+                                    samples.push(sample_error(
+                                        table,
+                                        "budget_exceeded",
+                                        "total max_bytes budget exceeded",
+                                    ));
+                                    continue;
+                                }
+                                used += bytes;
+                                samples.push(json!({
+                                    "table": table,
+                                    "columns": result.columns,
+                                    "rows": result.rows,
+                                    "row_count": result.row_count,
+                                    "truncated": result.truncated,
+                                    "error": Value::Null
+                                }));
+                            }
+                            Err(err) => {
+                                samples.push(sample_error(table, "query_failed", err.to_string()));
+                            }
+                        }
+                    }
+                    json!({
+                        "schema": resolved_schema,
+                        "samples": samples,
+                        "truncated": budget_hit
+                    })
                 }
                 other => return Err(PlatformError::ToolNotFound(other.to_string())),
             };
@@ -1456,6 +1588,57 @@ fn metadata_tables(args: &Value) -> Result<Vec<String>, PlatformError> {
     Ok(tables)
 }
 
+fn sample_tables_arg(args: &Value) -> Result<Vec<String>, PlatformError> {
+    let items = args
+        .get("tables")
+        .and_then(Value::as_array)
+        .ok_or_else(|| PlatformError::BadRequest("tables is required".into()))?;
+    if items.is_empty() {
+        return Err(PlatformError::BadRequest(
+            "tables must contain at least one entry".into(),
+        ));
+    }
+    if items.len() > 20 {
+        return Err(PlatformError::BadRequest(
+            "tables must contain at most 20 entries".into(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut tables = Vec::new();
+    for item in items {
+        let name = item
+            .as_str()
+            .ok_or_else(|| PlatformError::BadRequest("table names must be strings".into()))?;
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+        if !valid {
+            return Err(PlatformError::BadRequest(format!(
+                "invalid table identifier `{name}`"
+            )));
+        }
+        if !seen.insert(name.to_string()) {
+            return Err(PlatformError::BadRequest(format!(
+                "duplicate table `{name}`"
+            )));
+        }
+        tables.push(name.to_string());
+    }
+    Ok(tables)
+}
+
+fn sample_error(table: &str, code: &str, message: impl Into<String>) -> Value {
+    json!({
+        "table": table,
+        "columns": [],
+        "rows": [],
+        "row_count": 0,
+        "truncated": false,
+        "error": { "code": code, "message": message.into() }
+    })
+}
+
 /// §19.1.1: re-run the original statement with an offset. Only a top-level
 /// SELECT reaches here (cursor_capable), so wrapping it in a derived table is
 /// valid for all three dialects.
@@ -1628,6 +1811,78 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, PlatformError::BadRequest(_)), "{err:?}");
         assert!(err.to_string().contains("tables filter"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sample_tables_returns_per_table_errors_and_budget() {
+        let (tools, dir) = sqlite_tools().await;
+        let path = dir.path().join("tools.db").to_string_lossy().to_string();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite://{path}"))
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE alpha (id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE beta (id INTEGER PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for id in 0..100 {
+            sqlx::query("INSERT INTO alpha (id, name) VALUES (?, ?)")
+                .bind(id)
+                .bind("x".repeat(100))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO beta (id) VALUES (1)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        let value = tools
+            .call(
+                &ctx,
+                "prod-pg_sample_tables",
+                &json!({ "tables": ["alpha", "missing", "beta"], "limit": 10 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["schema"], "main");
+        assert_eq!(value["samples"].as_array().unwrap().len(), 3);
+        assert!(value["samples"][0]["error"].is_null());
+        assert_eq!(value["samples"][1]["error"]["code"], "table_not_found");
+        assert!(value["samples"][2]["error"].is_null());
+
+        let budget = tools
+            .call(
+                &ctx,
+                "prod-pg_sample_tables",
+                &json!({
+                    "tables": ["alpha", "beta"],
+                    "limit": 100,
+                    "max_bytes": 1024
+                }),
+            )
+            .await
+            .unwrap();
+        assert!(budget["samples"][0]["error"].is_null());
+        assert_eq!(budget["samples"][1]["error"]["code"], "budget_exceeded");
+        assert!(budget["truncated"].as_bool().unwrap());
+
+        let dup = tools
+            .call(
+                &ctx,
+                "prod-pg_sample_tables",
+                &json!({ "tables": ["alpha", "alpha"] }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(dup, PlatformError::BadRequest(_)), "{dup:?}");
     }
 
     #[test]
