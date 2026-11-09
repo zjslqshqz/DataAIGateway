@@ -428,11 +428,11 @@ impl DatabaseTools {
 }
 ```
 
-base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）与 `inspect_metadata`（§41）。
+base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）、`inspect_metadata`（§41）与 `sample_tables`（§42）。
 
 > **第 1 批增补（2026-11-06 冻结）**：新增第 7 个 per-data-source 工具 `<ds>_search_schema_page`（§8.4），以及**全局工具** `gateway_status`（无 `<ds>_` 前缀，§8.5）。原 6 个工具的名称、入参、返回形状不变。
 >
-> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）；`BASE_TOOLS` 由 7 个增至 8 个。
+> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）与第 9 个 `<ds>_sample_tables`（§42）；`BASE_TOOLS` 由 7 个增至 9 个。
 
 ### 8.3 `allowed_schemas` 生效语义（M11 B1，2026-10-28 冻结）
 
@@ -524,7 +524,7 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 - `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
   **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
-- `tool_total` 仅统计 **8 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
+- `tool_total` 仅统计 **9 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata` / `sample_tables`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
 - `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；前两者按 `scope` 互斥（`key` → `datasource_not_found`，`tenant` → `no_datasource`），其余按顺序。
 - `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户；不得借 `reason` 暗示作用域外资源是否存在。
 - `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。
@@ -2946,3 +2946,78 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 - 白名单：`secret` schema 的表不出现在结果；过滤后分页。
 - 游标：limit=1 连续取两页，不重复、不遗漏；换 schema / tables 后旧游标报错。
 - **反向**：去掉 `allowed_schemas` 过滤 ⇒ 隐藏 schema 的表出现在结果，用例变红。
+
+## 42. 批量 `sample_tables`（2026-11-09 冻结，additive）
+
+### 42.1 工具与可见性
+
+- 工具名：`<ds>_sample_tables`，第 **9** 个 per-data-source 只读工具；加入 `BASE_TOOLS`。
+- 可见性、策略（`enabled` / `confirm_required` / `max_rows` / `max_bytes` / `timeout_secs` / `qps` / `daily_quota`）、租户硬边界与审计复用现有路径；跨租户 404。
+- 单表采样语义与 `sample_data` 一致；本工具只是有界的多表版本。
+
+### 42.2 入参
+
+```json
+{
+  "schema": "public",
+  "tables": ["users", "orders"],
+  "limit": 100,
+  "max_bytes": 1048576
+}
+```
+
+- `schema`：可选；解析、白名单与存在性同 §41.2（显式不在白名单 → `Forbidden`；不存在 → `missing_schema`）。
+- `tables`：必填，`1..=20` 个 plain identifier（同 `safe_ident` 字符集）；重复元素 ⇒ **400**；未知表**不是**请求级错误，按 §42.3 在对应项返回 `table_not_found`。
+- `limit`：**每表**行数，缺省 **100**，clamp 到 `[1, 1000]` 与策略 `max_rows` 的较小值。
+- `max_bytes`：所有样本 `rows` 的**总**序列化预算，缺省策略值 / 全局值；`[1024, 策略上限]`，超过策略上限 ⇒ `max_bytes_exceeds_limit`（同 §19.1.1，不静默 clamp）。
+
+### 42.3 出参
+
+```json
+{
+  "schema": "public",
+  "samples": [
+    {
+      "table": "users",
+      "columns": ["id", "name"],
+      "rows": [[1, "ada"]],
+      "row_count": 1,
+      "truncated": false,
+      "error": null
+    },
+    {
+      "table": "missing",
+      "columns": [],
+      "rows": [],
+      "row_count": 0,
+      "truncated": false,
+      "error": { "code": "table_not_found", "message": "table `missing` not found" }
+    }
+  ],
+  "truncated": false
+}
+```
+
+- `samples` 与请求 `tables` **一一对应、顺序一致**；成功项 `error = null`，失败项 `columns/rows` 为空且 `row_count = 0`。
+- 单表失败错误码：`table_not_found`（不存在）、`query_failed`（适配器执行失败，message 为真实错误）、`budget_exceeded`（总预算不足）。
+- 总预算按输入顺序累计各表 `rows` 的 JSON 序列化长度；下一张表放不下时，该表及之后所有表返回 `budget_exceeded`（空 rows），顶层 `truncated = true`。
+- 单表 `truncated` 来自采样上限；顶层 `truncated` 只表示「有表因预算未执行」。
+- 脱敏仍在出口统一应用（`McpRouter::dispatch` 的同一路径），对每个 `samples[].rows` 生效。
+
+### 42.4 错误与限制
+
+- 请求级错误（不处理任何表）：空 `tables`、超过 20、重复表、非法标识符 ⇒ **400**；schema 不在白名单 ⇒ **Forbidden**；schema 不存在 ⇒ `missing_schema`；`max_bytes` 越界 ⇒ `max_bytes_exceeds_limit`。
+- 表级错误不改变 HTTP/MCP 成功状态：调用成功返回 200/JSON-RPC result，由 `samples[].error` 表达。
+- 不新增 SQL 拼接入口：表名先过 plain identifier 校验，再交给现有 `sample_data` 路径。
+
+### 42.5 兼容性
+
+- 纯加法：`sample_data` 的单表入参/出参不变；`BASE_TOOLS` 由 8 个增至 9 个，`gateway_status.tool_total`、前端工具清单与 Skill 同步。
+- 无迁移、无 schema 变更。
+
+### 42.6 验收与反向用例
+
+- 三方言：两张存在表 + 一张不存在表 ⇒ 200，`samples[0/1].error = null`、`samples[2].error.code = table_not_found`；顺序与请求一致。
+- 预算：把 `max_bytes` 设为只够第一张表，第二张起 `budget_exceeded`、顶层 `truncated = true`。
+- 脱敏：对其中一列配置 `full`，两表同名列都必须被打码。
+- **反向**：把表级失败改成整单失败 ⇒ 混合用例变红；去掉预算判定 ⇒ 超预算用例变红。
