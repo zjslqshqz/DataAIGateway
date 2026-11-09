@@ -1116,6 +1116,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：非 429 仍是 `Ok(CallToolResult)`、文本包含原错误；429 data 新增字段不影响旧字段。
     - **未执行**：S4 前端 / Skill / SDK 改用业务码。
 
+114. **B3-03 S4：前端 / Skill 使用业务码（2026-11-09）**：新增 `ApiErrorDetail` / `ApiErrorPayload` 与 `apiErrorCode()`；`classifyMcpError` 优先按 `data.error.code` 映射（SQL / 参数 / 鉴权 / 不存在 / 限流 / 服务端），旧服务无业务码时回退 HTTP 状态与 message；Skill 改为优先读 REST `data.error.code`、非 429 MCP `structuredContent.error.code`、429 MCP `error.data.code`。
+    - **验证**：`pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。
+    - **未执行**：e2e（本地无完整栈；错误分类不改变 UI 文案，仅影响调用方判断）。
+
 ---
 
 ## 8. 配置与环境变量
