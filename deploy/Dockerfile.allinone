@@ -60,13 +60,15 @@ RUN pnpm build
 FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 # 运行库：libssl3t64 为二进制动态链接的 OpenSSL（openssl-sys/native-tls）。
 # tini 负责 PID 1 收尸与信号转发。
-# apt / libapt-pkg7.0 的安全修复只进 debian-security，官方基础镜像按 trixie/main
+# apt / libapt-pkg7.0 / zlib1g 的安全修复只进 debian-security，官方基础镜像按 trixie/main
 # 快照构建、不含该更新；必须显式从 security 源升级，否则 trivy image
-# （--ignore-unfixed）会因「有修复版本却没升」阻断发版（CVE-2026-109518，3.0.3→3.0.4）。
+# （--ignore-unfixed）会因「有修复版本却没升」阻断发版：
+#   - apt / libapt-pkg7.0 CVE-2026-109518（3.0.3 → 3.0.4，2026-11-05）
+#   - zlib1g CVE-2026-76844 / CVE-2026-85091（-1+b1 → -1+deb13u1，2026-11-09）
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg libssl3t64 nginx tini \
-    && apt-get install -y --only-upgrade apt libapt-pkg7.0 \
+    && apt-get install -y --only-upgrade apt libapt-pkg7.0 zlib1g \
     && install -d /usr/share/postgresql-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
