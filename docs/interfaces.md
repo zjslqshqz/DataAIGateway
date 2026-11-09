@@ -428,11 +428,11 @@ impl DatabaseTools {
 }
 ```
 
-base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）、`inspect_metadata`（§41）、`sample_tables`（§42）与 `table_stats`（§43）。
+base 工具名：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`，以及增补的 `search_schema_page`（§8.4）、`inspect_metadata`（§41）、`sample_tables`（§42）、`table_stats`（§43）与 `schema_snapshot`（§44）。
 
 > **第 1 批增补（2026-11-06 冻结）**：新增第 7 个 per-data-source 工具 `<ds>_search_schema_page`（§8.4），以及**全局工具** `gateway_status`（无 `<ds>_` 前缀，§8.5）。原 6 个工具的名称、入参、返回形状不变。
 >
-> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）、第 9 个 `<ds>_sample_tables`（§42）与第 10 个 `<ds>_table_stats`（§43）；`BASE_TOOLS` 由 7 个增至 10 个。
+> **2026-11-09 增补**：新增第 8 个 per-data-source 工具 `<ds>_inspect_metadata`（§41）、第 9 个 `<ds>_sample_tables`（§42）、第 10 个 `<ds>_table_stats`（§43）与第 11 个 `<ds>_schema_snapshot`（§44）；`BASE_TOOLS` 由 7 个增至 11 个。
 
 ### 8.3 `allowed_schemas` 生效语义（M11 B1，2026-10-28 冻结）
 
@@ -524,7 +524,7 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 - `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
   **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
-- `tool_total` 仅统计 **10 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata` / `sample_tables` / `table_stats`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
+- `tool_total` 仅统计 **11 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata` / `sample_tables` / `table_stats` / `schema_snapshot`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
 - `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；前两者按 `scope` 互斥（`key` → `datasource_not_found`，`tenant` → `no_datasource`），其余按顺序。
 - `datasource_not_found` 表示 Key 绑定了具体 id，但这些 id 已删除 / 不属于本租户；不得借 `reason` 暗示作用域外资源是否存在。
 - `build_version` 与 `serverInfo.version` 保持一致；`serverInfo.instructions` 提示「若过滤后看不到任何 `<ds>_` 工具，请调用 `gateway_status`」。
@@ -3083,3 +3083,76 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 - SQLite：所有统计字段为 null，但 schema/table 仍返回。
 - 白名单 / 不存在表：隐藏 schema 的 `table_stats` 必须 `Forbidden`；未知表 `table_not_found`。
 - **反向**：去掉 schema 白名单检查 ⇒ 隐藏 schema 可读；去掉 `checksum` 条件 ⇒ `checksum=false` 仍扫表 / 返回非 null。
+
+## 44. 无状态 schema 快照 `schema_snapshot`（2026-11-09 冻结，additive）
+
+### 44.1 工具与可见性
+
+- 工具名：`<ds>_schema_snapshot`，第 **11** 个 per-data-source 只读工具；加入 `BASE_TOOLS`。
+- 复用现有可见性、策略、租户硬边界与审计；跨租户 404；不返回行数据。
+- **完全无状态**：不建表、不落盘、不跨调用缓存。
+
+### 44.2 入参
+
+```json
+{
+  "schema": "public",
+  "tables": ["users", "orders"]
+}
+```
+
+- `schema`：可选；解析、白名单与存在性同 §41.2。
+- `tables`：可选；最多 50 个 plain identifier，重复去重，未知表静默跳过；空/省略 = 该 schema 全部表（同 §41.2）。
+- 无 `cursor` / `limit`：快照必须完整，内部按 200 表/页取完；工具自己负责有界退出。
+
+### 44.3 出参
+
+```json
+{
+  "schema": "public",
+  "hash": "sha256:9f2c…",
+  "table_count": 2,
+  "tables": [
+    {
+      "schema": "public",
+      "table": "users",
+      "table_type": "BASE TABLE",
+      "columns": [
+        { "name": "id", "ordinal": 1, "data_type": "integer", "nullable": false, "default": null, "comment": null }
+      ],
+      "primary_key": ["id"],
+      "indexes": [
+        { "name": "users_pkey", "unique": true, "columns": ["id"] }
+      ],
+      "foreign_keys": [
+        { "name": "orders_user_id_fkey", "columns": ["user_id"], "referenced_schema": null, "referenced_table": "users", "referenced_columns": ["id"] }
+      ]
+    }
+  ]
+}
+```
+
+- **归一化规则**（哈希与输出共用同一份 JSON）：
+  - 表按 `schema, table` 升序；列按 `ordinal` 升序；索引 / 外键按名称稳定排序；`primary_key` 保留列序。
+  - `data_type` 去空白并转小写；`default` / `comment` 保留原值（null 保持 null）。
+  - **排除**易变统计：`engine` / `estimated_rows` / `data_length` / `index_length` / `auto_increment` / `checksum` / `charset` / `collation` 不进入快照。
+- `hash = "sha256:" + hex(SHA-256(canonical JSON of {schema, tables}))`；同一 schema 在无 DDL 变化时必须稳定。
+- `table_count` = 归一化后的表数；`tables` 为完整归一化列表，不分页。
+
+### 44.4 安全与限制
+
+- 白名单先于取数；表名先过 plain identifier 校验；不拼接未校验 SQL。
+- 内部最多翻 50 页（10,000 张表）；超出 ⇒ `BadRequest: schema_too_large`。
+- 快照不持久化、不跨调用复用；客户端自行保存 hash 做比对。
+
+### 44.5 兼容性
+
+- 纯加法；`BASE_TOOLS` 由 10 个增至 11 个，`gateway_status.tool_total`、前端清单与 Skill 同步。
+- 无迁移、无 schema 变更。
+
+### 44.6 验收与反向用例
+
+- SQLite / PG / MySQL：同一 schema 连续两次快照 ⇒ `hash` 相同，`table_count` 一致。
+- 加列 / 改索引后再次快照 ⇒ `hash` 变化；只改易变统计（行数、size）⇒ `hash` 不变。
+- 白名单：隐藏 schema 的 `schema_snapshot` 必须 `Forbidden`；未知表被跳过。
+- **反向**：把 `estimated_rows` 纳入哈希 ⇒ 仅统计变化时 hash 变红；去掉排序 ⇒ 同 schema 两次快照 hash 不稳定。
