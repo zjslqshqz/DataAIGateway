@@ -87,16 +87,34 @@ impl RmcpServer {
             // （联邦按 structuredContent 取值，见 §18.3）。
             Ok(value) => Ok(CallToolResult::structured(value)),
             Err(err) => match err.rate_limit_data() {
-                // §10.3: rate/quota 429 携带 JSON-RPC data。
-                Some(data) => Err(McpError::new(
-                    ErrorCode(-32000),
-                    err.to_string(),
-                    Some(data),
-                )),
-                // 非 429 保持旧行为：工具结果内的文本错误。
-                None => Ok(CallToolResult::error(vec![ContentBlock::text(
-                    err.to_string(),
-                )])),
+                // 429: JSON-RPC error; keep the legacy fields and add the
+                // structured §45 fields (`retryable` / `details`).
+                Some(mut data) => {
+                    if let Some(map) = data.as_object_mut() {
+                        map.insert("retryable".into(), Value::Bool(true));
+                        map.insert("details".into(), err.error_details());
+                    }
+                    Err(McpError::new(
+                        ErrorCode(-32000),
+                        err.to_string(),
+                        Some(data),
+                    ))
+                }
+                // Non-429: stay a tool-level error (MCP semantics); the
+                // human-readable text is unchanged and the stable code rides
+                // in `structuredContent.error` (interfaces §45.1).
+                None => {
+                    let value = serde_json::json!({
+                        "error": {
+                            "code": err.error_code().as_str(),
+                            "retryable": err.error_code().retryable(),
+                            "details": err.error_details()
+                        }
+                    });
+                    let mut result = CallToolResult::structured_error(value);
+                    result.content = vec![ContentBlock::text(err.to_string())];
+                    Ok(result)
+                }
             },
         }
     }
@@ -263,7 +281,7 @@ impl ServerHandler for RmcpServer {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use platform_core::Role;
+    use platform_core::{PlatformError, Role};
     use serde_json::json;
 
     use crate::error::GatewayError;
@@ -296,6 +314,11 @@ mod tests {
                     target: "ds".into(),
                     retry_after_secs: 2,
                 });
+            }
+            if tool == "ds_bad" {
+                return Err(GatewayError::Platform(PlatformError::ToolNotFound(
+                    "ds_bad".into(),
+                )));
             }
             Ok(json!({"tool": tool, "args": args}))
         }
@@ -366,6 +389,30 @@ mod tests {
         let data = err.data.expect("429 data");
         assert_eq!(data["retry_after_secs"], 2);
         assert_eq!(data["code"], "rate_limited");
+        assert_eq!(data["retryable"], true);
+        assert_eq!(data["details"]["retry_after_secs"], 2);
+    }
+
+    #[tokio::test]
+    async fn non_429_errors_stay_tool_results_with_structured_error() {
+        let s = server();
+        let tenant = TenantContext::new("t1", Role::Admin);
+        let out = s
+            .call_for(&tenant, "ds_bad", json!({}))
+            .await
+            .expect("tool-level error is still an Ok result");
+        assert_eq!(out.is_error, Some(true));
+        let structured = out.structured_content.expect("structured error");
+        assert_eq!(structured["error"]["code"], "tool_not_found");
+        assert_eq!(structured["error"]["retryable"], false);
+        assert_eq!(structured["error"]["details"]["tool"], "ds_bad");
+        let text = out
+            .content
+            .iter()
+            .filter_map(|content| content.as_text())
+            .map(|text| text.text.clone())
+            .collect::<String>();
+        assert!(text.contains("ds_bad"), "unexpected text: {text}");
     }
 
     #[tokio::test]
