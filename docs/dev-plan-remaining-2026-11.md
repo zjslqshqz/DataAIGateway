@@ -3,6 +3,7 @@
 > 版本：2026-11-06 · 基线：`main` `3c7ab1d`（`v0.0.8` tag）
 > 用途：**会话切换恢复入口**。新会话先读 §1–§3 恢复上下文，再按 §10 的顺序开工；每完成一项回写 §9。
 > 关联：`docs/interfaces.md`、`docs/progress.md §7`、`docs/dev-plan-batch-inspection.md`、`docs/dev-plan-batch2.md`、`docs/release-runbook.md`
+> 2026-11-09：`interfaces.md §40` 已被「数据源创建 id 冲突」占用（#286）；B2 的契约号顺延为 **§41 / §42**。
 
 ## 1. 已交付基线
 
@@ -37,8 +38,8 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 | T-02 | 新功能 e2e（标签/轮换/策略绑定/时间展示） | P1 | v0.0.9 | 无 | **已完成（#262）** |
 | T-03 | PG / MySQL 显式非法 schema 容器用例 | P1 | v0.0.9 | Docker | **已完成（#258）** |
 | T-04 | API Key PATCH / rotate / 过期 HTTP 用例 | P1 | v0.0.9 | 真 PG16 | **已完成（#256）** |
-| B2-01 | `inspect_metadata` 工具 | P2 | v0.1.0 | 契约 §40 | 未开工 |
-| B2-02 | 批量 `sample_data` | P2 | v0.1.0 | 契约 §41、B2-01 的部分元数据能力 | 未开工 |
+| B2-01 | `inspect_metadata` 工具 | P2 | v0.1.0 | 契约 §41 | 未开工 |
+| B2-02 | 批量 `sample_data` | P2 | v0.1.0 | 契约 §42、B2-01 的部分元数据能力 | 未开工 |
 | B3-01 | `table_stats`（MySQL v1） | P3 | v0.1.x | B2-01 | 未开工 |
 | B3-02 | 无状态 schema 快照 / hash | P3 | v0.1.x | B2-01 | 未开工 |
 | B3-03 | 结构化错误码 | P3 | 大版本 | 全量契约评审 | 未开工 |
@@ -101,8 +102,8 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 
 ### 6.1 契约缺口（先冻结，再动码）
 
-- 新增 `§40 inspect_metadata`：工具名 `<ds>_inspect_metadata`，固定 SQL、参数化 `schema` / `tables`，覆盖 `TABLES` / `COLUMNS` / `STATISTICS` / `KEY_COLUMN_USAGE` / `REFERENTIAL_CONSTRAINTS`，并带 engine / charset / data_length / index_length；游标分页；必须走 `allowed_schemas` 与租户校验，纳入审计。
-- 新增 `§41 批量 sample_data`：多表采样、逐表结果与逐表错误、总字节预算、单表 `limit`、脱敏在出口统一应用。
+- 新增 `§41 inspect_metadata`：工具名 `<ds>_inspect_metadata`，固定 SQL、参数化 `schema` / `tables`，覆盖 `TABLES` / `COLUMNS` / `STATISTICS` / `KEY_COLUMN_USAGE` / `REFERENTIAL_CONSTRAINTS`，并带 engine / charset / data_length / index_length；游标分页；必须走 `allowed_schemas` 与租户校验，纳入审计。
+- 新增 `§42 批量 sample_data`：多表采样、逐表结果与逐表错误、总字节预算、单表 `limit`、脱敏在出口统一应用。
 - 同步修订 `§8.2` 工具计数、`§18.1` `tools/list` 语义、`§10` 策略默认值；`BASE_TOOLS` 与前端工具页计数同步。
 
 ### 6.2 待冻结的设计问题
@@ -117,7 +118,7 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 
 | PR | 内容 | 文件 |
 |---|---|---|
-| B2-PR1 | 契约冻结 §40/§41 + 修订 §8.2/§10/§18.1 | `docs/interfaces.md` |
+| B2-PR1 | 契约冻结 §41/§42 + 修订 §8.2/§10/§18.1 | `docs/interfaces.md` |
 | B2-PR2 | `inspect_metadata` 三方言实现 + 工具 + 策略/输出 schema + 测试 | `platform-datasource/src/adapter.rs`、`platform-mcp-server/src/tools.rs` |
 | B2-PR3 | 批量 `sample_data` + 逐表错误 + 脱敏验证 | 同上 + `platform-gateway/src/masking.rs`（验证） |
 
@@ -182,7 +183,7 @@ REL-01（发布验证）
 |---|---|---|
 | 429 用例依赖配额与日界 | 跨日/时区抖动导致假红 | 固定 UTC、单测 + 集成双层 |
 | e2e 依赖完整栈与时间格式 | 本地不可跑、CI 慢 | 复用现有 stack helper；断言「不是原始 ISO」而非固定字符串 |
-| `inspect_metadata` 形状未定 | 返工 | 先冻结 §40，再动码；PR2 不夹带批量采样 |
+| `inspect_metadata` 形状未定 | 返工 | 先冻结 §41，再动码；PR2 不夹带批量采样 |
 | 工具计数变化 | 旧测试/前端/Skill 计数失效 | 同一 PR 更新 `BASE_TOOLS`、计数测试、工具页与 Skill |
 | 结构化错误码 | 破坏所有客户端 | 大版本，单独立项，不与第 2/3 批混发 |
 | 版本号再次漂移 | 客户端能力误判 | `BUILD_VERSION` + runbook 核对（已落地），发布检查清单保留 |
