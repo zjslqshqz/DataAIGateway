@@ -93,7 +93,14 @@ run_step() {
   echo
   echo "[local-ci] >>> $name"
   start=$(date +%s)
-  if ! "$fn" 2>&1 | tee "$LOG_DIR/$name.log"; then
+  # Run the step in a subshell with errexit enabled, so a failing command
+  # inside the function cannot be masked by its cleanup/trap. The pipeline
+  # keeps live output while writing the per-step log.
+  set +e
+  ( set -e; "$fn" ) 2>&1 | tee "$LOG_DIR/$name.log"
+  status=${PIPESTATUS[0]}
+  set -e
+  if [ "$status" -ne 0 ]; then
     echo "[local-ci] FAIL $name (log: $LOG_DIR/$name.log)" >&2
     exit 1
   fi
@@ -190,7 +197,7 @@ step_e2e() {
 
   cd "$ROOT/frontend"
   pnpm install --frozen-lockfile
-  pnpm exec playwright install chromium
+  pnpm exec playwright install --with-deps chromium
   E2E_USER=admin E2E_PASSWORD=admin123 \
   E2E_VIEWER_USER=viewer E2E_VIEWER_PASSWORD=viewer123 \
   E2E_METRICS=1 CI=1 pnpm e2e
@@ -212,7 +219,9 @@ step_security() {
     fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL \
     --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1 \
     --no-progress --skip-dirs .git --skip-dirs frontend/node_modules \
-    --skip-dirs backend/target /workspace
+    --skip-dirs backend/target --skip-dirs backend/target-cov \
+    --skip-dirs .pnpm-store --skip-dirs .ci-cache --skip-dirs .ci-local \
+    --skip-dirs coverage /workspace
 }
 
 step_coverage() {

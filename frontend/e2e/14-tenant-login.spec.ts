@@ -145,7 +145,8 @@ test.describe('多租户登录 · 接口契约', () => {
         const res = await rawLogin(request, c.body)
         expect(res.status, `${c.label} 必须是 401（不是 400/404）`).toBe(401)
         expect(res.body.code, `${c.label} 的 code 必须与口令错误一致`).toBe(wrongPassword.body.code)
-        expect(res.body.data, `${c.label} 不得返回 data`).toBeNull()
+        // §45：失败 data 携带统一的 error 对象，内容必须与口令错误完全一致
+        expect(res.body.data, `${c.label} 的 data.error 必须与口令错误一致`).toEqual(wrongPassword.body.data)
         // 统一失败语义：与口令错误逐字段相同，且不得回显请求里的租户 id（防探测）
         expect(res.body, `${c.label} 的响应体必须与口令错误完全相同`).toEqual(wrongPassword.body)
         const echoed = JSON.stringify(res.body)

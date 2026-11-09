@@ -598,7 +598,7 @@ export default {
     maskPolicyMode: '编辑方式',
     maskPolicyModeForm: '表单',
     maskPolicyModeJson: 'JSON',
-    maskPolicyJsonHint: '粘贴规则数组，例如 [{"column":"phone","strategy":"partial"}]；批量设置更快。',
+    maskPolicyJsonHint: '粘贴规则数组（每项包含 column 与 strategy）；批量设置更快。',
     maskPolicyJsonInvalid: 'JSON 格式或内容不合法',
   },
   error: {
