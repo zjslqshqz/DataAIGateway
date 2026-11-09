@@ -34,6 +34,8 @@
 | 文档 / 契约 | 引用路径存在、契约小节存在、读者（消费者）测试通过 |
 
 > 沙箱无宿主 Rust/Node 时，用 Docker 镜像内编译验证；**不要用未按当前源码重编的 `target/` 下结论**（§14.1 #5）。
+>
+> **2026-11-09 起云 CI 停用**（CNB 配额耗尽）：PR 不跑云 CI，按 `docs/ci-local-verification.md` 在本地执行对应矩阵，并在 PR body 贴真实命令输出；未执行项列「未验证」。恢复条件见该文档 §4。
 
 ## 4. 常用命令
 
@@ -46,6 +48,7 @@ cargo test -p platform-storage --test repos        # 需 TEST_DATABASE_URL（真
 cargo test -p platform-datasource -- --ignored     # 需 Docker（testcontainers）
 corepack pnpm --dir frontend verify
 docker compose config && docker compose -f docker-compose.dev.yml config
+# 云 CI 停用期：按 docs/ci-local-verification.md 在本地执行上述矩阵并记录输出
 ```
 
 ## 5. 机械门禁（.codebuddy/hooks）
