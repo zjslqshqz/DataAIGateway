@@ -37,7 +37,7 @@ pub const BUILD_VERSION: &str = {
     }
 };
 
-pub use error::PlatformError;
+pub use error::{ErrorCode, PlatformError};
 pub use grants::{Grant, GrantKind, GrantStore, GrantTable, Permission};
 pub use hot_reload::HotReloadConfig;
 pub use leadership::{always_leader, AlwaysLeader, Leadership};

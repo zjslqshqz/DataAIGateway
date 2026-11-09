@@ -364,7 +364,7 @@ async fn transaction_limit_is_409_and_a_commit_frees_the_slot() {
         .await
         .expect_err("second transaction must be refused, not queued");
     assert!(
-        matches!(err, PlatformError::TransactionLimitReached(_)),
+        matches!(err, PlatformError::TransactionLimitReached { .. }),
         "{err}"
     );
     assert_eq!(err.http_status(), 409);

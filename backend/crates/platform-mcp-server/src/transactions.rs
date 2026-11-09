@@ -175,9 +175,10 @@ impl TransactionStore {
             .copied()
             .unwrap_or(0);
         if used >= limit {
-            return Err(PlatformError::TransactionLimitReached(
-                datasource_id.to_string(),
-            ));
+            return Err(PlatformError::TransactionLimitReached {
+                datasource_id: datasource_id.to_string(),
+                limit,
+            });
         }
         *inner
             .per_datasource
