@@ -2821,3 +2821,29 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 
 - 缺省 `UTC` 与现状一致（文件名保持 `Z`）。
 - **反向用例**：`Asia/Shanghai` 下配额 `reset_at` 必须是 `16:00Z`；去掉换算 ⇒ 变红。
+
+
+## 40. 数据源创建 id 冲突（2026-11-09 冻结，additive）
+
+### 40.1 语义
+
+- `POST /api/v1/datasources` 的 `id` 是**全局命名空间**（MCP 工具名 `<id>_<tool>`、外部目标名与它互斥，见 §18.3）。
+- `id` 已被**其它租户**占用 ⇒ **409**，message 固定为 `datasource id is already in use`；不得返回所有者、租户或额外存在性信息。
+- 同租户同 id 保持既有 upsert 语义（`PUT` 仍是规范更新入口）；本批不改。
+- 并发下依赖 `datasources.id` 主键 / PostgreSQL `23505`，同样映射 **409** 与同一 message。
+
+### 40.2 理由
+
+- 403 的语义是「无权限」，会误导管理端调用方，并明确暗示该 id 已被占用；409 才是「创建冲突」的准确语义。
+- 409 仍只表示「这个 id 不可用」，不区分同租户 / 其它租户；不新增跨租户可读信息。
+
+### 40.3 兼容性
+
+- 仅该错误路径从 403 改为 409；envelope `{code,data,message}` 形状不变，`code=409`。
+- 现有客户端若按 403 分支处理该场景需同步；同租户 create 行为不变。
+- 无迁移、无 schema 变更。
+
+### 40.4 验收与反向用例
+
+- 真 PG16：租户 A 持有 id `X`，租户 B `POST` 同 id ⇒ **409**；A 的行租户不变，B 无该行。
+- 反向：去掉租户检查 ⇒ `save` 的 upsert 会把行改到调用者租户，用例变红。
