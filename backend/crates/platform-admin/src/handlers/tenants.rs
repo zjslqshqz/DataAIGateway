@@ -233,7 +233,7 @@ pub async fn update(
 /// streamed to CSV instead of being materialised in memory all at once.
 const ARCHIVE_BATCH: i64 = 500;
 
-/// `data` of a successful cascade delete (§5.4.1, frozen 2026-10-27).
+/// `data` of a successful cascade delete (§5.4.1, expanded by §5.4.2 on 2026-11-09).
 #[derive(Debug, Serialize)]
 pub struct CascadeDeleteResult {
     pub tenant_id: String,
