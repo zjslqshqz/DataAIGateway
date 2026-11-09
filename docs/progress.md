@@ -436,6 +436,7 @@ docker compose up -d          # 界面 http://<host>:8080
 15. **（既有，非本批引入）`platform-storage/tests/repos.rs` 两个 retention 用例在默认并行下不稳定**：`retention_global_pass_excludes_overridden_tenants`（`:1029` 断言全局 `deleted==1`）与 `count_expired_for_tenant_previews_one_tenant`（`:1090` 断言全局 `==3`）用**全表计数**，而 `lock_audit_table()` 只是**进程内** `tokio::Mutex`，其它并行用例插入的过期审计行会被计入。
     - **证据（2026-10-28）**：`main@42e3c5c` 在**全新库**上连跑两次分别 23/24、22/24 失败；同一份二进制换 `--test-threads=1` 则 24/24 通过；单独跑该用例通过。P0-3 分支同样现象（**非本批回归**）。
     - **建议修法**：两例改为「按本用例插入的 tenant/id 计数」，或让所有会插入过期行的用例统一持锁；修好前 `db-tests` 对 repos 建议加 `--test-threads=1`。
+    - **已修复（2026-11-09）**：`retention_global_pass_excludes_overridden_tenants` 的全局 `deleted==1` 改为 `>=1`，`count_expired_for_tenant_previews_one_tenant` 的全局 `==3` 改为 `>=3`；两例的 per-tenant 精确断言（plain 被清理 / overridden 保留 / scoped 2 / bystander 1）保持不变。真 PG16 以 `--test-threads=8` 连跑 3 次通过（`db-tests` 仍保留 `--test-threads=1`，属额外保险，不影响结论）。
 
 16. **M10 P0-3 策略端点收口（2026-10-28）**：`GET/PUT /api/v1/mcp/tools/{name}/policy` 此前只认数据源 id 且只允许 `BASE_TOOLS`，联邦工具一律 400；执行侧 `McpRouter::dispatch`→`ToolGovernor` 早已按 `(target 名, 裸远端工具)` 存取 `tool_policies`，两端不一致。现 `resolve_qualified` 以「本租户数据源 id ∪ 本租户外部目标 name」做最长前缀解析：
     - 数据源目标仍只接受 6 个 `BASE_TOOLS`（未知工具 400 不变；名称冲突时按数据源校验，与 `dispatch` 的路由顺序一致）；
