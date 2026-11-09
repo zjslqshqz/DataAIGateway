@@ -59,6 +59,18 @@ pub struct MetadataIndex {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableStats {
+    pub schema: String,
+    pub table: String,
+    pub engine: Option<String>,
+    pub estimated_rows: Option<i64>,
+    pub data_length: Option<i64>,
+    pub index_length: Option<i64>,
+    pub auto_increment: Option<i64>,
+    pub checksum: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetadataForeignKey {
     pub name: Option<String>,
     pub columns: Vec<String>,
@@ -204,6 +216,18 @@ pub trait DatabaseAdapter: Send + Sync {
     ) -> Result<MetadataPage, PlatformError> {
         Err(PlatformError::Internal(
             "inspect_metadata is not implemented for this adapter".into(),
+        ))
+    }
+
+    /// §43: table size / row estimate / engine statistics.
+    async fn table_stats(
+        &self,
+        _schema: Option<&str>,
+        _table: &str,
+        _checksum: bool,
+    ) -> Result<TableStats, PlatformError> {
+        Err(PlatformError::Internal(
+            "table_stats is not implemented for this adapter".into(),
         ))
     }
 }
@@ -1156,6 +1180,56 @@ impl DatabaseAdapter for PgAdapter {
         }
         inspect_metadata_impl(self, &schema, tables, after, limit).await
     }
+
+    async fn table_stats(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        _checksum: bool,
+    ) -> Result<TableStats, PlatformError> {
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema().await?)
+        } else {
+            None
+        };
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
+        safe_ident(table)?;
+        let row = sqlx::query(
+            "SELECT c.reltuples::bigint, pg_relation_size(c.oid)::bigint, \
+                    pg_indexes_size(c.oid)::bigint \
+             FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relname = $2 \
+               AND c.relkind IN ('r','p','v','m','f')",
+        )
+        .bind(&schema)
+        .bind(table)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Err(PlatformError::BadRequest(format!(
+                "table_not_found: {table}"
+            )));
+        };
+        Ok(TableStats {
+            schema,
+            table: table.to_string(),
+            engine: None,
+            estimated_rows: row.try_get::<i64, _>(0).ok().filter(|rows| *rows >= 0),
+            data_length: row.try_get::<i64, _>(1).ok(),
+            index_length: row.try_get::<i64, _>(2).ok(),
+            auto_increment: None,
+            checksum: None,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1576,6 +1650,67 @@ impl DatabaseAdapter for MySqlAdapter {
         }
         inspect_metadata_impl(self, &schema, tables, after, limit).await
     }
+
+    async fn table_stats(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        checksum: bool,
+    ) -> Result<TableStats, PlatformError> {
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema().await?)
+        } else {
+            None
+        };
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
+        safe_ident(table)?;
+        let row = sqlx::query(
+            "SELECT engine, CAST(table_rows AS SIGNED), CAST(data_length AS SIGNED), \
+                    CAST(index_length AS SIGNED), CAST(auto_increment AS SIGNED) \
+             FROM information_schema.tables \
+             WHERE table_schema = ? AND table_name = ?",
+        )
+        .bind(&schema)
+        .bind(table)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Err(PlatformError::BadRequest(format!(
+                "table_not_found: {table}"
+            )));
+        };
+        let checksum = if checksum {
+            let sql = format!("CHECKSUM TABLE `{schema}`.`{table}`");
+            let row = sqlx::query(AssertSqlSafe(sql))
+                .fetch_one(&self.pool)
+                .await?;
+            row.try_get::<Option<i64>, _>(1)
+                .ok()
+                .flatten()
+                .map(|value| value.to_string())
+        } else {
+            None
+        };
+        Ok(TableStats {
+            schema,
+            table: table.to_string(),
+            engine: row.try_get::<Option<String>, _>(0).ok().flatten(),
+            estimated_rows: row.try_get::<Option<i64>, _>(1).ok().flatten(),
+            data_length: row.try_get::<Option<i64>, _>(2).ok().flatten(),
+            index_length: row.try_get::<Option<i64>, _>(3).ok().flatten(),
+            auto_increment: row.try_get::<Option<i64>, _>(4).ok().flatten(),
+            checksum,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1943,6 +2078,53 @@ impl DatabaseAdapter for SqliteAdapter {
             )));
         }
         inspect_metadata_impl(self, &schema, tables, after, limit).await
+    }
+
+    async fn table_stats(
+        &self,
+        schema: Option<&str>,
+        table: &str,
+        _checksum: bool,
+    ) -> Result<TableStats, PlatformError> {
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema())
+        } else {
+            None
+        };
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
+        safe_ident(table)?;
+        let sql = format!(
+            "SELECT name FROM \"{schema}\".sqlite_master \
+             WHERE type IN ('table','view') AND name = ?"
+        );
+        let exists: Option<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(table)
+            .fetch_optional(&self.pool)
+            .await?;
+        if exists.is_none() {
+            return Err(PlatformError::BadRequest(format!(
+                "table_not_found: {table}"
+            )));
+        }
+        Ok(TableStats {
+            schema,
+            table: table.to_string(),
+            engine: None,
+            estimated_rows: None,
+            data_length: None,
+            index_length: None,
+            auto_increment: None,
+            checksum: None,
+        })
     }
 }
 

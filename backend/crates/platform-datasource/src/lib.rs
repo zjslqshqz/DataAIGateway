@@ -11,7 +11,7 @@ pub mod spec;
 
 pub use adapter::{
     DatabaseAdapter, MetadataColumn, MetadataForeignKey, MetadataIndex, MetadataPage, QueryLimits,
-    StatementOutcome, StatementSession, TableMetadata, ROWS_DROPPED_METRIC,
+    StatementOutcome, StatementSession, TableMetadata, TableStats, ROWS_DROPPED_METRIC,
 };
 pub use credential::{
     parse_credential_ref, CompositeResolver, CredentialRef, CredentialResolver, EncryptedResolver,

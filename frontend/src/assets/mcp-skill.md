@@ -46,6 +46,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 | `<ds>_search_schema_page` | `keyword`（必填）, `cursor?`, `limit?` | 分页搜索；返回 `{ matches, truncated, next_cursor }` |
 | `<ds>_inspect_metadata` | `schema?`, `tables?`, `cursor?`, `limit?` | 按表聚合列 / 主键 / 索引 / 外键；keyset 游标 |
 | `<ds>_sample_tables` | `tables`（必填）, `schema?`, `limit?`, `max_bytes?` | 批量采样；逐表 `error`，总字节预算 |
+| `<ds>_table_stats` | `table`（必填）, `schema?`, `checksum?` | 表大小 / 行估计 / engine / auto_increment；MySQL 可选 CHECKSUM |
 | `<ds>_execute_statement` | `sql`（必填）, `transaction_id?` | 特权写，仅在平台显式开启时出现；默认不可见、不可调用 |
 | `gateway_status` | — | 全局诊断：`scope`（key/tenant）、数据源/工具计数、`features`、`reason`；计数只覆盖调用者作用域，零数据源也可见 |
 
