@@ -3,6 +3,7 @@
 //! Tool names exposed to agents are `<datasource_id>_<base>` (see
 //! `docs/interfaces.md` §8.2) so that routing can recover the target.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -56,7 +57,7 @@ pub struct ToolSpec {
 }
 
 /// Base tool names (without the data source prefix).
-pub const BASE_TOOLS: [&str; 7] = [
+pub const BASE_TOOLS: [&str; 8] = [
     "list_schemas",
     "list_tables",
     "describe_table",
@@ -64,6 +65,7 @@ pub const BASE_TOOLS: [&str; 7] = [
     "sample_data",
     "search_schema",
     "search_schema_page",
+    "inspect_metadata",
 ];
 
 /// The global diagnostics tool (interfaces.md §8.5). It has no `<ds>_`
@@ -83,6 +85,9 @@ fn describe_base(base: &str) -> &'static str {
         "execute_query" => "Run a read-only SQL query (SELECT / SHOW / EXPLAIN only).",
         "sample_data" => "Return a small sample of rows from a table.",
         "search_schema" => "Search tables and columns by keyword.",
+        "inspect_metadata" => {
+            "Inspect table metadata: columns, primary key, indexes and foreign keys."
+        }
         "execute_statement" => {
             "Execute SQL statements with write access (DML/DDL). Dangerous: requires db:write."
         }
@@ -160,6 +165,20 @@ fn schema_for(base: &str) -> Value {
             "required": ["keyword"],
             "additionalProperties": false
         }),
+        "inspect_metadata" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": ["string", "null"] },
+                "tables": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "maxItems": 50
+                },
+                "cursor": { "type": "string" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 200 }
+            },
+            "additionalProperties": false
+        }),
         "execute_statement" => json!({
             "type": "object",
             "properties": {
@@ -225,6 +244,35 @@ fn output_schema_for(base: &str) -> Option<Value> {
                     "items": {
                         "type": "object",
                         "properties": { "schema": {}, "table": {}, "column": {}, "match_type": {} }
+                    }
+                },
+                "truncated": { "type": "boolean" },
+                "next_cursor": { "type": ["string", "null"] }
+            }
+        }),
+        "inspect_metadata" => json!({
+            "type": "object",
+            "properties": {
+                "schema": { "type": "string" },
+                "tables": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "schema": { "type": "string" },
+                            "table": { "type": "string" },
+                            "table_type": { "type": ["string", "null"] },
+                            "engine": { "type": ["string", "null"] },
+                            "charset": { "type": ["string", "null"] },
+                            "comment": { "type": ["string", "null"] },
+                            "estimated_rows": { "type": ["integer", "null"] },
+                            "data_length": { "type": ["integer", "null"] },
+                            "index_length": { "type": ["integer", "null"] },
+                            "columns": { "type": "array" },
+                            "primary_key": { "type": "array" },
+                            "indexes": { "type": "array" },
+                            "foreign_keys": { "type": "array" }
+                        }
                     }
                 },
                 "truncated": { "type": "boolean" },
@@ -626,6 +674,56 @@ impl DatabaseTools {
                     } else {
                         Value::Null
                     };
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("next_cursor".into(), next);
+                    }
+                    value
+                }
+                "inspect_metadata" => {
+                    let schema = opt_str(args, "schema");
+                    let tables = metadata_tables(args)?;
+                    let tables_key = metadata_tables_key(&tables);
+                    let limit = args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .map(|value| value as usize)
+                        .unwrap_or(50)
+                        .clamp(1, 200);
+                    let (schema, after) = match opt_str(args, "cursor") {
+                        Some(raw) => {
+                            let (cursor_schema, last_table) = decode_metadata_cursor(
+                                &raw,
+                                datasource_id,
+                                &tables_key,
+                                now_secs(),
+                            )?;
+                            if let Some(explicit) = schema.as_deref() {
+                                if explicit != cursor_schema {
+                                    return Err(PlatformError::BadRequest(
+                                        "cursor does not match the schema".into(),
+                                    ));
+                                }
+                            }
+                            (Some(cursor_schema), Some(last_table))
+                        }
+                        None => (schema, None),
+                    };
+                    let page = adapter
+                        .inspect_metadata(schema.as_deref(), &tables, after.as_deref(), limit)
+                        .await?;
+                    let next = if page.truncated {
+                        page.tables.last().map_or(Value::Null, |table| {
+                            json!(encode_metadata_cursor(
+                                datasource_id,
+                                &page.schema,
+                                &table.table,
+                                &tables_key,
+                            ))
+                        })
+                    } else {
+                        Value::Null
+                    };
+                    let mut value = json!(page);
                     if let Some(map) = value.as_object_mut() {
                         map.insert("next_cursor".into(), next);
                     }
@@ -1260,6 +1358,104 @@ fn decode_cursor(
     Ok(payload.o)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MetadataCursor {
+    v: u8,
+    d: String,
+    k: String,
+    s: String,
+    t: String,
+    e: u64,
+}
+
+/// Stable hash of the requested `tables` filter, so a cursor cannot be reused
+/// with a different filter (§41.2).
+fn metadata_tables_key(tables: &[String]) -> String {
+    let mut sorted = tables.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    sql_digest(&sorted.join("\u{1f}"))
+}
+
+fn encode_metadata_cursor(datasource_id: &str, schema: &str, table: &str, key: &str) -> String {
+    let payload = MetadataCursor {
+        v: 1,
+        d: datasource_id.to_string(),
+        k: key.to_string(),
+        s: schema.to_string(),
+        t: table.to_string(),
+        e: now_secs() + CURSOR_TTL_SECS,
+    };
+    to_hex(&serde_json::to_vec(&payload).expect("metadata cursor serialises"))
+}
+
+fn decode_metadata_cursor(
+    raw: &str,
+    datasource_id: &str,
+    key: &str,
+    now: u64,
+) -> Result<(String, String), PlatformError> {
+    let bytes = from_hex(raw).ok_or_else(|| PlatformError::BadRequest("invalid cursor".into()))?;
+    let payload: MetadataCursor = serde_json::from_slice(&bytes)
+        .map_err(|_| PlatformError::BadRequest("invalid cursor".into()))?;
+    if payload.v != 1 {
+        return Err(PlatformError::BadRequest("invalid cursor".into()));
+    }
+    if payload.e < now {
+        return Err(PlatformError::BadRequest(
+            "cursor expired; rerun the request".into(),
+        ));
+    }
+    if payload.d != datasource_id {
+        return Err(PlatformError::BadRequest(
+            "cursor does not belong to this datasource".into(),
+        ));
+    }
+    if payload.k != key {
+        return Err(PlatformError::BadRequest(
+            "cursor does not match the tables filter".into(),
+        ));
+    }
+    if payload.s.is_empty() || payload.t.is_empty() {
+        return Err(PlatformError::BadRequest("invalid cursor".into()));
+    }
+    Ok((payload.s, payload.t))
+}
+
+fn metadata_tables(args: &Value) -> Result<Vec<String>, PlatformError> {
+    let Some(value) = args.get("tables") else {
+        return Ok(Vec::new());
+    };
+    let items = value
+        .as_array()
+        .ok_or_else(|| PlatformError::BadRequest("tables must be an array".into()))?;
+    if items.len() > 50 {
+        return Err(PlatformError::BadRequest(
+            "tables must contain at most 50 entries".into(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut tables = Vec::new();
+    for item in items {
+        let name = item
+            .as_str()
+            .ok_or_else(|| PlatformError::BadRequest("table names must be strings".into()))?;
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+        if !valid {
+            return Err(PlatformError::BadRequest(format!(
+                "invalid table identifier `{name}`"
+            )));
+        }
+        if seen.insert(name.to_string()) {
+            tables.push(name.to_string());
+        }
+    }
+    Ok(tables)
+}
+
 /// §19.1.1: re-run the original statement with an offset. Only a top-level
 /// SELECT reaches here (cursor_capable), so wrapping it in a derived table is
 /// valid for all three dialects.
@@ -1381,6 +1577,57 @@ mod tests {
             trimmed.get("row_count").unwrap().as_u64().unwrap() as usize,
             rows.len()
         );
+    }
+
+    #[tokio::test]
+    async fn inspect_metadata_tool_pages_and_binds_cursor() {
+        let (tools, dir) = sqlite_tools().await;
+        let path = dir.path().join("tools.db").to_string_lossy().to_string();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&format!("sqlite://{path}"))
+            .await
+            .unwrap();
+        for sql in [
+            "CREATE TABLE alpha (id INTEGER PRIMARY KEY, name TEXT)",
+            "CREATE TABLE beta (id INTEGER PRIMARY KEY)",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let ctx = TenantContext::new("t1", Role::Viewer);
+
+        let first = tools
+            .call(&ctx, "prod-pg_inspect_metadata", &json!({ "limit": 1 }))
+            .await
+            .unwrap();
+        assert_eq!(first["schema"], "main");
+        assert_eq!(first["tables"].as_array().unwrap().len(), 1);
+        assert_eq!(first["tables"][0]["table"], "alpha");
+        assert!(first["truncated"].as_bool().unwrap());
+        let cursor = first["next_cursor"].as_str().unwrap();
+
+        let second = tools
+            .call(
+                &ctx,
+                "prod-pg_inspect_metadata",
+                &json!({ "limit": 1, "cursor": cursor }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second["tables"][0]["table"], "beta");
+        assert!(!second["truncated"].as_bool().unwrap());
+
+        // Cursor is bound to the tables filter (§41.2).
+        let err = tools
+            .call(
+                &ctx,
+                "prod-pg_inspect_metadata",
+                &json!({ "limit": 1, "cursor": cursor, "tables": ["alpha"] }),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, PlatformError::BadRequest(_)), "{err:?}");
+        assert!(err.to_string().contains("tables filter"), "{err}");
     }
 
     #[test]
@@ -1838,7 +2085,7 @@ mod tests {
 
         // The owner still sees and reaches it.
         let owner = TenantContext::new("t1", Role::Viewer);
-        assert_eq!(tools.list(&owner).len(), 7);
+        assert_eq!(tools.list(&owner).len(), BASE_TOOLS.len());
         assert!(
             tools
                 .call(&owner, "prod-pg_list_tables", &json!({}))

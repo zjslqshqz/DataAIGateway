@@ -68,6 +68,9 @@ async fn postgres_builds_pool_and_lists_tables() {
         "CREATE TABLE secret.hidden (id INT PRIMARY KEY)",
         "CREATE SCHEMA aaa_hidden",
         "CREATE TABLE public.needle_target (id INT)",
+        "CREATE TABLE seeded_child (id INT PRIMARY KEY, seeded_id INT REFERENCES seeded(id), note TEXT)",
+        "CREATE INDEX seeded_name_idx ON seeded(name)",
+        "COMMENT ON COLUMN seeded.name IS 'display name'",
     ] {
         sqlx::query(stmt).execute(&pool).await.expect("seed schema");
     }
@@ -162,6 +165,13 @@ async fn postgres_builds_pool_and_lists_tables() {
         restricted.adapter().list_tables(Some("secret")).await,
         Err(PlatformError::Forbidden)
     ));
+    assert!(matches!(
+        restricted
+            .adapter()
+            .inspect_metadata(Some("secret"), &[], None, 10)
+            .await,
+        Err(PlatformError::Forbidden)
+    ));
 
     // §8.3 #10: aaa_hidden has 1100 matching columns and sorts before public.
     // The old LIMIT 1001 fetched only those and silently dropped needle_target.
@@ -199,6 +209,42 @@ async fn postgres_builds_pool_and_lists_tables() {
         .expect("page past the old cap");
     assert_eq!(tail.len(), 100, "rows past 1000 must be reachable");
     assert!(!more, "the last page must not report more");
+
+    // §41: metadata is aggregated per table, with columns / primary key /
+    // indexes / foreign keys and column comments.
+    let metadata = handle
+        .adapter()
+        .inspect_metadata(
+            Some("public"),
+            &["seeded".into(), "seeded_child".into()],
+            None,
+            10,
+        )
+        .await
+        .expect("inspect metadata");
+    assert_eq!(metadata.schema, "public");
+    assert_eq!(metadata.tables.len(), 2);
+    let seeded = metadata
+        .tables
+        .iter()
+        .find(|table| table.table == "seeded")
+        .expect("seeded metadata");
+    assert_eq!(seeded.primary_key, vec!["id"]);
+    assert!(seeded
+        .columns
+        .iter()
+        .any(|column| column.name == "name" && column.comment.as_deref() == Some("display name")));
+    assert!(seeded
+        .indexes
+        .iter()
+        .any(|index| index.name == "seeded_name_idx" && !index.unique));
+    let child = metadata
+        .tables
+        .iter()
+        .find(|table| table.table == "seeded_child")
+        .expect("child metadata");
+    assert_eq!(child.foreign_keys[0].referenced_table, "seeded");
+    assert_eq!(child.primary_key, vec!["id"]);
 
     // B2 (`docs/interfaces.md` §19.1): a capped read stops at the cap and
     // says so, while an exact fit is reported as complete — the control half
@@ -412,6 +458,19 @@ async fn mysql_builds_pool_and_lists_tables() {
         tables.iter().any(|t| t.name == "seeded"),
         "seeded table missing"
     );
+
+    // §41: MySQL metadata uses the same aggregation path.
+    let metadata = handle
+        .adapter()
+        .inspect_metadata(Some("test"), &["seeded".into()], None, 10)
+        .await
+        .expect("inspect metadata");
+    assert_eq!(metadata.tables.len(), 1);
+    assert_eq!(metadata.tables[0].primary_key, vec!["id"]);
+    assert!(metadata.tables[0]
+        .columns
+        .iter()
+        .any(|column| column.name == "name"));
 
     // B2 (§19.1): the derived-table wrapper still streams and stops at the cap.
     let capped = handle

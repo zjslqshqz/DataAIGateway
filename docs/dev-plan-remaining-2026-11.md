@@ -38,7 +38,7 @@ CI：第 1 批、四项需求、Docker 预检、0.0.8 修复的每个 PR 均 bac
 | T-02 | 新功能 e2e（标签/轮换/策略绑定/时间展示） | P1 | v0.0.9 | 无 | **已完成（#262）** |
 | T-03 | PG / MySQL 显式非法 schema 容器用例 | P1 | v0.0.9 | Docker | **已完成（#258）** |
 | T-04 | API Key PATCH / rotate / 过期 HTTP 用例 | P1 | v0.0.9 | 真 PG16 | **已完成（#256）** |
-| B2-01 | `inspect_metadata` 工具 | P2 | v0.1.0 | 契约 §41 | 未开工 |
+| B2-01 | `inspect_metadata` 工具 | P2 | v0.1.0 | 契约 §41 | **已完成（#290，2026-11-09）** |
 | B2-02 | 批量 `sample_data` | P2 | v0.1.0 | 契约 §42、B2-01 的部分元数据能力 | 未开工 |
 | B3-01 | `table_stats`（MySQL v1） | P3 | v0.1.x | B2-01 | 未开工 |
 | B3-02 | 无状态 schema 快照 / hash | P3 | v0.1.x | B2-01 | 未开工 |
