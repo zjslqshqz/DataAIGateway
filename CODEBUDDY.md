@@ -50,6 +50,7 @@ cargo test -p platform-datasource -- --ignored     # 需 Docker（testcontainers
 corepack pnpm --dir frontend verify
 docker compose config && docker compose -f docker-compose.dev.yml config
 # 云 CI 停用期：按 docs/ci-local-verification.md 在本地执行上述矩阵并记录输出
+./deploy/ci/local-all.sh --dry-run   # 查看全量本地矩阵；去掉 --dry-run 执行
 ```
 
 ## 5. 机械门禁（.codebuddy/hooks）

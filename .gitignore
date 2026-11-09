@@ -46,3 +46,7 @@ pnpm-debug.log*
 !.codebuddy/rules/
 !.codebuddy/CODEBUDDY.md
 .codebuddy/settings.local.json
+
+# 本地 CI 证据 / 工具缓存（deploy/ci/local-all.sh）
+.ci-local/
+.ci-cache/
