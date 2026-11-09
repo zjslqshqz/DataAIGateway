@@ -1111,6 +1111,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt / clippy / check 全绿；`platform-admin --lib` **70/70**；`cargo test --workspace` 全绿；真 PG16 `api_keys_http` **12/12**，`platform-admin` 全量 suite 全绿。
     - **未执行**：MCP S3（非 429 目前仍是 tool-result 文本错误，需单独确认形状）。
 
+113. **B3-03 S3：MCP 结构化错误（2026-11-09）**：非 429 错误保持 `CallToolResult` 语义（`isError=true` + 原文本），在 `structuredContent.error` 携带 `{code,retryable,details}`；429 继续 JSON-RPC error，`error.data` 补 `retryable` / `details` 并保留旧三个字段。**不把工具执行错误升级为协议异常**。
+    - **验证**：fmt / clippy / check 全绿；`platform-gateway --lib` **94/94**；`cargo test --workspace` 全绿。
+    - **反向**：非 429 仍是 `Ok(CallToolResult)`、文本包含原错误；429 data 新增字段不影响旧字段。
+    - **未执行**：S4 前端 / Skill / SDK 改用业务码。
+
 ---
 
 ## 8. 配置与环境变量
