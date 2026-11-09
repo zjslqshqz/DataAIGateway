@@ -1133,6 +1133,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **最终全量（2026-11-09）**：**8/8 PASS**（backend 8s / config 0s / db-tests 106s / frontend 7s / e2e 183s / security 34s / coverage 43s / image 109s）；e2e **47 passed / 8 skipped**；coverage 行覆盖 **58.71%**（region 59.98%，function 57.61%）。
     - **未覆盖**：K8s helm/kubeconform/promtool、tag 发布链路、真集群。
 
+118. **发布镜像 zlib1g 安全更新（2026-11-09，v0.0.10 tag 发布红）**：`v0.0.10` 的 `tag_push` 中 `release-amd64` 在 `trivy image (blocking)` 报 **2 个 HIGH**（`zlib1g` CVE-2026-76844 / CVE-2026-85091，已装 `1:1.3.dfsg+really1.3.1-1+b1`，修复版 `...-1+deb13u1`）；`release-manifest` 仅因 `await amd64` 级联失败，arm64 正常。根因同 #86：Debian 安全更新只进 `trixie-security`，`deploy/Dockerfile.allinone` 的显式升级列表此前只含 `apt` / `libapt-pkg7.0`。**修复**：把 `zlib1g` 加入 `apt-get install --only-upgrade` 列表（未加 `.trivyignore` 豁免——有官方修复版本）。
+    - **验证**：本地 `docker build` amd64 成功（2m58s）；同参数 trivy（`--severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.yaml --exit-code 1`）扫描新镜像 **0 漏洞 / exit 0**。
+    - **反向验证**：同一 Dockerfile 去掉 `zlib1g` 重建对照镜像 → **2 HIGH（zlib1g）/ exit 1**，与线上失败一致；恢复后 0。
+    - **未执行**：arm64 镜像重扫（本地仅 amd64）；tag 重发由维护者执行。
+
 ---
 
 ## 8. 配置与环境变量
