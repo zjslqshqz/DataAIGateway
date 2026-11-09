@@ -33,6 +33,24 @@ grep -rnE '^(<<<<<<<|=======$|>>>>>>>)' docs README.md
 
 > 本机缺少工具链时，按 `CODEBUDDY.md §3` 用 Docker 镜像内编译验证；**不得用未按当前源码重编的 `target/` 下结论**。未执行项必须在 PR body 明确列出，不能用「应该没问题」代替。
 
+### 2.1 一键全量脚本
+
+`deploy/ci/local-all.sh` 按 §2 顺序串行执行：backend → compose config → db-tests → frontend → e2e → security → coverage → image；日志落在 `.ci-local/<UTC>/<step>.log`。
+
+```bash
+# 全量
+./deploy/ci/local-all.sh
+
+# 只看步骤 / 跳过重型项
+./deploy/ci/local-all.sh --dry-run
+./deploy/ci/local-all.sh --skip-e2e --skip-image
+```
+
+- **要求**：宿主 `cargo` / `rustup` / `pnpm` / `docker`（含 buildx）；e2e 需 5432 / 3000 / 5173 空闲。
+- **跳过项**：`--skip-db` / `--skip-e2e` / `--skip-security` / `--skip-coverage` / `--skip-image`。
+- **口径**：coverage 与云 CI 一样**非阻断**；security 覆盖 `cargo audit` + `trivy fs`，K8s helm / kubeconform / promtool 仍按 `.cnb.yml` 手工执行；e2e 结束自动清理 PG 容器与后端进程。
+- **未覆盖**：真集群运行时（§7 #64）、tag 发布链路、平台 check 状态。
+
 ## 3. 本次记录（2026-11-09，PR：CI 降载 + 开发流程更新）
 
 变更范围：`.cnb.yml`（注释 PR 流水线）、`docs/**`、`CODEBUDDY.md`。按原 `ifModify`，本次只会触发 `docs-ci` 与 `cnb-config-ci`；以下为这两项及部署配置的本地等价执行结果。

@@ -1127,6 +1127,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。
     - **未执行**：e2e（本地无完整栈；spec 已加入 `19-column-masks.spec.ts`）。
 
+117. **全量本地 CI 脚本（2026-11-09）**：新增 `deploy/ci/local-all.sh`，串行执行 backend（fmt/clippy/check/test）→ compose config → db-tests → frontend verify → e2e（PG16 + platform-server + Playwright）→ security（cargo audit + trivy fs）→ coverage（非阻断）→ image build；支持 `--dry-run` 与五个 `--skip-*`，日志落 `.ci-local/<UTC>/`。`.ci-local/` / `.ci-cache/` 已加入 `.gitignore`。
+    - **验证**：`bash -n deploy/ci/local-all.sh`、`--help`、`--dry-run` 均通过；本沙箱无宿主 cargo，未跑全量（全量需在开发机执行）。
+    - **未覆盖**：K8s helm/kubeconform/promtool、tag 发布链路、真集群。
+
 ---
 
 ## 8. 配置与环境变量
