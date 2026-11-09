@@ -1120,6 +1120,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）。
     - **未执行**：e2e（本地无完整栈；错误分类不改变 UI 文案，仅影响调用方判断）。
 
+115. **B3-03 S5：迁移与弃用说明（2026-11-09）**：新增 `docs/error-codes-migration.md`，说明 REST / MCP 429 / MCP 非 429 的读取位置、19 个业务码的客户端动作、`data` 从 null 变对象的唯一破坏点、message 弃用与回滚步骤。B3-03 Phase 1 文档收口。
+    - 未改代码 / 契约 / wire。
+
 ---
 
 ## 8. 配置与环境变量
