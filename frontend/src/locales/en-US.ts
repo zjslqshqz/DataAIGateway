@@ -632,8 +632,7 @@ export default {
     maskPolicyMode: 'Editing mode',
     maskPolicyModeForm: 'Form',
     maskPolicyModeJson: 'JSON',
-    maskPolicyJsonHint:
-      'Paste a rules array, e.g. [{"column":"phone","strategy":"partial"}]; faster for bulk edits.',
+    maskPolicyJsonHint: 'Paste a rules array (each entry has column and strategy); faster for bulk edits.',
     maskPolicyJsonInvalid: 'Invalid JSON or rule content',
   },
   error: {

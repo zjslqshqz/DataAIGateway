@@ -1128,7 +1128,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未执行**：e2e（本地无完整栈；spec 已加入 `19-column-masks.spec.ts`）。
 
 117. **全量本地 CI 脚本（2026-11-09）**：新增 `deploy/ci/local-all.sh`，串行执行 backend（fmt/clippy/check/test）→ compose config → db-tests → frontend verify → e2e（PG16 + platform-server + Playwright）→ security（cargo audit + trivy fs）→ coverage（非阻断）→ image build；支持 `--dry-run` 与五个 `--skip-*`，日志落 `.ci-local/<UTC>/`。`.ci-local/` / `.ci-cache/` 已加入 `.gitignore`。
-    - **验证**：`bash -n deploy/ci/local-all.sh`、`--help`、`--dry-run` 均通过；本沙箱无宿主 cargo，未跑全量（全量需在开发机执行）。
+    - **验证**：`bash -n deploy/ci/local-all.sh`、`--help`、`--dry-run` 均通过；已补齐宿主工具链后实跑全量。
+    - **首跑失败 → 根因 → 复跑绿**：① trivy 把本地 `.pnpm-store` 当 Dropbox 密钥误报 → 跳过 `.pnpm-store` / `.ci-cache` / `.ci-local` / `target-cov` / `coverage`；② e2e 缺 Chromium 系统库（`libglib-2.0.so.0`）→ `playwright install --with-deps`；③ `run_step` 的 `if fn | tee` 会吞函数失败（e2e 失败仍报 PASS）→ 改为 `( set -e; fn )` 子 shell + `PIPESTATUS`；④ S2 后 login e2e 仍断言 `data==null` → 改为 `data.error` 一致。
+    - **最终全量（2026-11-09）**：**8/8 PASS**（backend 8s / config 0s / db-tests 106s / frontend 7s / e2e 183s / security 34s / coverage 43s / image 109s）；e2e **47 passed / 8 skipped**；coverage 行覆盖 **58.71%**（region 59.98%，function 57.61%）。
     - **未覆盖**：K8s helm/kubeconform/promtool、tag 发布链路、真集群。
 
 ---
