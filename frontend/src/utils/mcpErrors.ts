@@ -1,5 +1,7 @@
 import type { AxiosError } from 'axios'
 
+import { apiErrorCode } from '@/utils/apiError'
+
 /**
  * MCP 调用的错误分类（`docs/optimization-plan.md` §2.3 + `docs/interfaces.md` §15.3）。
  *
@@ -28,6 +30,36 @@ export function classifyMcpError(error: unknown): ClassifiedMcpError {
   const status = e?.response?.status
   const message = messageOf(error)
   const lower = message.toLowerCase()
+
+  // §45: prefer the stable business code; fall back to the legacy HTTP/message
+  // classification for older servers or non-envelope failures.
+  switch (apiErrorCode(error)) {
+    case 'sql_rejected':
+    case 'sql_parse_error':
+      return { kind: 'sql', status, message }
+    case 'invalid_argument':
+    case 'confirmation_required':
+    case 'conflict':
+    case 'transaction_rejected':
+    case 'transaction_limit_reached':
+      return { kind: 'param', status, message }
+    case 'unauthorized':
+    case 'forbidden':
+      return { kind: 'auth', status, message }
+    case 'datasource_not_found':
+    case 'credential_not_found':
+    case 'tool_not_found':
+    case 'transaction_not_found':
+    case 'not_found':
+      return { kind: 'notFound', status, message }
+    case 'quota_exceeded':
+    case 'rate_limited':
+      return { kind: 'rateLimit', status, message }
+    case 'config_error':
+    case 'database_error':
+    case 'internal_error':
+      return { kind: 'server', status, message }
+  }
 
   if (e?.code === 'ECONNABORTED') {
     return { kind: 'timeout', status, message }

@@ -83,7 +83,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 2. 只读：写语句、DDL、多语句事务会被拒绝；确需写入时由平台开启 `execute_statement` 并配置策略。
 3. 大表先聚合或加 `LIMIT`；结果可能被截断，判断依据是 `truncated`；有 `next_cursor` 时续取到 `null` 为止。
 4. 单次调用有超时与 QPS / 日配额限制；`429` 按 `Retry-After`（REST）或错误 `data.retry_after_secs` / `quota_remaining` / `reset_at`（MCP）退避，不要并发轰炸。
-5. 错误处理：`400` 参数或协议头缺失；`401` 重新获取 token；`403` 无权限或会话凭据变更；`404` 工具 / 数据源不存在或被策略禁用；`409` 需要 `confirm`；`429` 限流或配额；`5xx` 可重试一次。
+5. 错误处理：**优先读业务码**——REST 用 `data.error.code`；非 429 MCP 用 `structuredContent.error.code`；429 MCP 用 `error.data.code`。`message` 只用于展示。常用码：`sql_rejected` / `sql_parse_error`（改 SQL）、`invalid_argument`（改参数）、`unauthorized` / `forbidden`（重新认证或换权限）、`*_not_found` / `not_found`（确认资源）、`confirmation_required`（带 `confirm: true` 重试）、`rate_limited` / `quota_exceeded`（按 `retry_after_secs` / `reset_at` 退避）、`config_error` / `database_error` / `internal_error`（5xx，最多重试一次）。旧服务无业务码时按 HTTP 状态兜底。
 6. 所有调用都会写入审计（工具、参数、状态、耗时）；不要把敏感数据放进参数说明或日志。
 7. 跨租户的数据源与工具不可见、不可调用（返回 404，不泄露存在性）。
 8. 看不到任何 `<ds>_` 工具时，先调 `gateway_status`：`scope` 说明统计范围（`key` = 当前 Key 绑定的数据源，`tenant` = 本租户全部），`features` 用于探测能力，`reason` 给出 `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`。
