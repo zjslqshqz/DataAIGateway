@@ -1005,6 +1005,44 @@ async fn delete_datasource_cascades_policies_and_datasource_grants() {
     );
 }
 
+/// §40.1: the create path uses `insert_new`, which must never upsert over a
+/// row that appeared between the handler's pre-check and the write.
+#[tokio::test]
+async fn datasource_insert_new_does_not_overwrite_another_tenant() {
+    let Some(pool) = setup().await else { return };
+    let tenants = TenantRepo::new(pool.clone());
+    let sources = DataSourceRepo::new(pool.clone());
+    let owner = tenants
+        .create(NewTenant::new(uid(), "owner"))
+        .await
+        .unwrap();
+    let other = tenants
+        .create(NewTenant::new(uid(), "other"))
+        .await
+        .unwrap();
+    let id = uid();
+
+    sources
+        .save(&sample_source(&id, &owner.id, "owned"))
+        .await
+        .unwrap();
+    assert!(
+        !sources
+            .insert_new(&sample_source(&id, &other.id, "intruder"))
+            .await
+            .unwrap(),
+        "existing id must not be inserted again"
+    );
+
+    let row = sources.get(&id).await.unwrap().expect("row still exists");
+    assert_eq!(row.tenant_id, owner.id);
+    assert_eq!(row.name, "owned");
+
+    sources.delete_cascade(&owner.id, &id).await.unwrap();
+    tenants.delete_cascade(&other.id).await.unwrap();
+    tenants.delete_cascade(&owner.id).await.unwrap();
+}
+
 /// Serialises the audit tests that share the **global** `audit_logs` table.
 ///
 /// `purge_once` and `fetch_older_than` are not tenant-scoped — a live retention

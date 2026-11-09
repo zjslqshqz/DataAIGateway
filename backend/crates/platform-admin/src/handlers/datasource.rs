@@ -89,7 +89,7 @@ pub async fn create(
     let existing = state.datasources.get(&req.id).await?;
     if let Some(existing) = &existing {
         if existing.tenant_id != ctx.tenant_id {
-            return Err(PlatformError::Forbidden.into());
+            return Err(PlatformError::Conflict("datasource id is already in use".into()).into());
         }
     }
 
@@ -101,7 +101,19 @@ pub async fn create(
         DataSourceStatus::Enabled,
         tags,
     );
-    state.datasources.save(&record).await?;
+    match existing.as_ref() {
+        // Same tenant: keep the historical POST-as-upsert behaviour.
+        Some(_) => state.datasources.save(&record).await?,
+        // New id: INSERT .. ON CONFLICT DO NOTHING, so a concurrent create
+        // cannot take over another tenant's row (§40.1).
+        None => {
+            if !state.datasources.insert_new(&record).await? {
+                return Err(
+                    PlatformError::Conflict("datasource id is already in use".into()).into(),
+                );
+            }
+        }
+    }
     register_record(&state, &record).await;
     record_upsert(&state, &ctx, existing.as_ref(), &record).await;
 
