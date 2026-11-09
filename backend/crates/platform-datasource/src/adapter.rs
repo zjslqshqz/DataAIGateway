@@ -7,10 +7,65 @@ use platform_core::{
     ColumnInfo, DatabaseType, ForeignKeyInfo, IndexInfo, PlatformError, QueryResult, SearchResult,
     TableInfo, TableSchema, TruncationReason,
 };
+use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, Column, MySqlPool, PgPool, Row, SqlitePool};
 
 /// Hard ceiling on rows read from the database, whatever the caller asks for.
 const HARD_FETCH_CAP: usize = 10_000;
+
+/// One page of `inspect_metadata` output (interfaces §41).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataPage {
+    pub schema: String,
+    pub tables: Vec<TableMetadata>,
+    pub truncated: bool,
+}
+
+/// Aggregated metadata for one table (§41.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableMetadata {
+    pub schema: String,
+    pub table: String,
+    pub table_type: Option<String>,
+    pub engine: Option<String>,
+    pub charset: Option<String>,
+    pub comment: Option<String>,
+    pub estimated_rows: Option<i64>,
+    pub data_length: Option<i64>,
+    pub index_length: Option<i64>,
+    pub columns: Vec<MetadataColumn>,
+    pub primary_key: Vec<String>,
+    pub indexes: Vec<MetadataIndex>,
+    pub foreign_keys: Vec<MetadataForeignKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataColumn {
+    pub name: String,
+    pub ordinal: usize,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default: Option<String>,
+    pub comment: Option<String>,
+    pub charset: Option<String>,
+    pub collation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataIndex {
+    pub name: String,
+    pub unique: bool,
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetadataForeignKey {
+    pub name: Option<String>,
+    pub columns: Vec<String>,
+    pub referenced_schema: Option<String>,
+    pub referenced_table: String,
+    pub referenced_columns: Vec<String>,
+}
 
 /// Outcome of one privileged statement (`docs/interfaces.md` §20.4 #8).
 ///
@@ -136,6 +191,20 @@ pub trait DatabaseAdapter: Send + Sync {
         let truncated = all.len() > offset.saturating_add(limit);
         let page = all.into_iter().skip(offset).take(limit).collect();
         Ok((page, truncated))
+    }
+
+    /// §41: aggregated table metadata. `after` is the last table of the
+    /// previous page (keyset cursor); real adapters override this.
+    async fn inspect_metadata(
+        &self,
+        _schema: Option<&str>,
+        _tables: &[String],
+        _after: Option<&str>,
+        _limit: usize,
+    ) -> Result<MetadataPage, PlatformError> {
+        Err(PlatformError::Internal(
+            "inspect_metadata is not implemented for this adapter".into(),
+        ))
     }
 }
 
@@ -305,6 +374,101 @@ where
 /// Whether a discovery tool may surface `schema` (§8.3 #5).
 fn schema_visible(allowed: &[String], schema: &str) -> bool {
     allowed.is_empty() || allowed.iter().any(|s| s == schema)
+}
+
+/// Shared `inspect_metadata` implementation: page the table list, then reuse
+/// `describe_table` for each selected table. The schema is already resolved and
+/// allow-list checked by the caller.
+async fn inspect_metadata_impl(
+    adapter: &dyn DatabaseAdapter,
+    schema: &str,
+    tables: &[String],
+    after: Option<&str>,
+    limit: usize,
+) -> Result<MetadataPage, PlatformError> {
+    let mut available = adapter.list_tables(Some(schema)).await?;
+    if !tables.is_empty() {
+        let wanted: HashSet<&str> = tables.iter().map(String::as_str).collect();
+        available.retain(|table| wanted.contains(table.name.as_str()));
+    }
+    available.sort_by(|a, b| a.name.cmp(&b.name));
+    available.dedup_by(|a, b| a.name == b.name);
+    if let Some(after) = after {
+        available.retain(|table| table.name.as_str() > after);
+    }
+
+    let limit = limit.max(1);
+    let truncated = available.len() > limit;
+    let mut page = Vec::new();
+    for info in available.into_iter().take(limit) {
+        let table_schema = info.schema.clone().unwrap_or_else(|| schema.to_string());
+        let described = adapter
+            .describe_table(Some(&table_schema), &info.name)
+            .await?;
+        page.push(table_metadata(info, &table_schema, described));
+    }
+    Ok(MetadataPage {
+        schema: schema.to_string(),
+        tables: page,
+        truncated,
+    })
+}
+
+fn table_metadata(info: TableInfo, schema: &str, described: TableSchema) -> TableMetadata {
+    let primary_key = described
+        .columns
+        .iter()
+        .filter(|column| column.primary_key)
+        .map(|column| column.name.clone())
+        .collect();
+    let columns = described
+        .columns
+        .into_iter()
+        .enumerate()
+        .map(|(index, column)| MetadataColumn {
+            name: column.name,
+            ordinal: index + 1,
+            data_type: column.data_type,
+            nullable: column.nullable,
+            default: column.default,
+            comment: column.comment,
+            charset: None,
+            collation: None,
+        })
+        .collect();
+    TableMetadata {
+        schema: info.schema.unwrap_or_else(|| schema.to_string()),
+        table: info.name,
+        table_type: info.table_type,
+        engine: None,
+        charset: None,
+        comment: None,
+        estimated_rows: described.estimated_rows,
+        data_length: None,
+        index_length: None,
+        columns,
+        primary_key,
+        indexes: described
+            .indexes
+            .into_iter()
+            .map(|index| MetadataIndex {
+                name: index.name,
+                unique: index.unique,
+                columns: index.columns,
+            })
+            .collect(),
+        foreign_keys: described
+            .foreign_keys
+            .into_iter()
+            .map(|foreign_key| MetadataForeignKey {
+                name: foreign_key.name,
+                columns: foreign_key.columns,
+                referenced_schema: None,
+                referenced_table: foreign_key.referenced_table,
+                referenced_columns: foreign_key.referenced_columns,
+            })
+            .collect(),
+    }
 }
 
 /// Drain a sqlx row stream into `(columns, rows, truncated)` without buffering
@@ -967,6 +1131,31 @@ impl DatabaseAdapter for PgAdapter {
         let page = all.into_iter().skip(offset).take(limit).collect();
         Ok((page, truncated))
     }
+
+    async fn inspect_metadata(
+        &self,
+        schema: Option<&str>,
+        tables: &[String],
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<MetadataPage, PlatformError> {
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema().await?)
+        } else {
+            None
+        };
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
+        inspect_metadata_impl(self, &schema, tables, after, limit).await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1362,6 +1551,31 @@ impl DatabaseAdapter for MySqlAdapter {
         let page = all.into_iter().skip(offset).take(limit).collect();
         Ok((page, truncated))
     }
+
+    async fn inspect_metadata(
+        &self,
+        schema: Option<&str>,
+        tables: &[String],
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<MetadataPage, PlatformError> {
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema().await?)
+        } else {
+            None
+        };
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
+        inspect_metadata_impl(self, &schema, tables, after, limit).await
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1704,6 +1918,31 @@ impl DatabaseAdapter for SqliteAdapter {
         let truncated = all.len() > offset.saturating_add(limit);
         let page = all.into_iter().skip(offset).take(limit).collect();
         Ok((page, truncated))
+    }
+
+    async fn inspect_metadata(
+        &self,
+        schema: Option<&str>,
+        tables: &[String],
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<MetadataPage, PlatformError> {
+        let default_schema = if schema.is_none() {
+            Some(self.default_schema())
+        } else {
+            None
+        };
+        let schema = guarded_schema(
+            &self.allowed_schemas,
+            schema,
+            default_schema.as_deref().unwrap_or(""),
+        )?;
+        if !self.schema_exists(&schema).await? {
+            return Err(PlatformError::BadRequest(format!(
+                "missing_schema: {schema}"
+            )));
+        }
+        inspect_metadata_impl(self, &schema, tables, after, limit).await
     }
 }
 
@@ -2258,6 +2497,42 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert!(!truncated);
         assert_eq!(adapter.search_schema("user").await.unwrap().len(), 2);
+    }
+
+    /// §41: aggregate columns / primary key / indexes / foreign keys, with a
+    /// keyset page bounded by the table name.
+    #[tokio::test]
+    async fn sqlite_inspect_metadata_aggregates_and_pages() {
+        let adapter = SqliteAdapter::new(mem_pool().await, 5);
+        let page = adapter.inspect_metadata(None, &[], None, 10).await.unwrap();
+        assert_eq!(page.schema, "main");
+        assert_eq!(page.tables.len(), 2);
+        assert!(!page.truncated);
+        assert_eq!(page.tables[0].table, "orders");
+        assert_eq!(page.tables[0].primary_key, vec!["id"]);
+        assert_eq!(page.tables[0].columns[0].ordinal, 1);
+        assert_eq!(
+            page.tables[0].foreign_keys[0].referenced_table, "users",
+            "orders.user_id -> users.id"
+        );
+        assert_eq!(page.tables[1].table, "users");
+        assert_eq!(page.tables[1].primary_key, vec!["id"]);
+
+        let first = adapter.inspect_metadata(None, &[], None, 1).await.unwrap();
+        assert_eq!(first.tables.len(), 1);
+        assert!(first.truncated);
+        let second = adapter
+            .inspect_metadata(None, &[], Some(&first.tables[0].table), 1)
+            .await
+            .unwrap();
+        assert_eq!(second.tables[0].table, "users");
+        assert!(!second.truncated);
+
+        let unknown = adapter
+            .inspect_metadata(None, &["missing".into()], None, 10)
+            .await
+            .unwrap();
+        assert!(unknown.tables.is_empty());
     }
 
     /// §8.3 #5: discovery tools must honour the allow-list. Reverse case —
