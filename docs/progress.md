@@ -62,7 +62,7 @@ config/   默认配置 default.yaml
 ### 3.2 MCP 能力（platform-mcp-server / platform-gateway）
 
 - **只读 SQL 守卫**（基于 `sqlparser` AST，非关键字黑名单）：仅放行单条只读语句（`SELECT`/`SHOW`/`EXPLAIN`），**递归检查 CTE/子查询内的写操作**，拒绝 `SELECT ... INTO`、危险函数（`pg_sleep`/`pg_read_file`/`dblink`/`load_extension` 等）。
-- **六个工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`。
+- **七个只读工具**：`list_schemas`、`list_tables`、`describe_table`、`execute_query`、`sample_data`、`search_schema`、`search_schema_page`（分页，§8.4）。
   对 Agent 暴露名为 `<数据源ID>_<工具名>`（如 `demo_list_tables`），按租户可见性过滤。**M10 P0-1 起先做租户硬边界（`handle.tenant_id == ctx.tenant_id`）再走授权**，跨租户一律 404；`resources/*`、`prompts/get` 同规则（`interfaces.md §18.1`）。
 - 结果截断：默认最多 1000 行 / 5MB，超限标记 `truncated`。
 - **`describe_table` 现含**（§15.2）：列注释 `comment`、`foreign_keys`（含真实约束名）、`estimated_rows`（**估算**，来自 PG `reltuples` / MySQL `TABLE_ROWS`；SQLite 无此能力则为 `null`）。
@@ -1064,6 +1064,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未执行**：前端 / e2e / 镜像（本次无对应改动）。
 
 103. **开发流程：本地 CI 全绿后开 PR 并自动合并（2026-11-09）**：云 CI 停用期明确：先按 `docs/ci-local-verification.md` 跑本地矩阵，**全绿后才创建 PR**；PR 创建并确认 `mergeable` 后由提交方**自动合并**，不再等待额外确认；合并后回填 progress 或 PR body。规则已写入 `CODEBUDDY.md §2`、`team-collaboration §10.5`、`ci-local-verification §5`。
+
+104. **`search_schema` / `search_schema_page` 分页修正（2026-11-09，阶段 2）**：PG / MySQL 查询去掉 `LIMIT 1001`，先按 `allowed_schemas` 过滤、去重，再分页；`truncated` 统一为「本页之后仍有匹配」；旧 `search_schema` 维持契约规定的 200 条上限。SQLite 同步 `truncated` 语义。新增真 PG16 容器回归：`aaa_hidden` 下 1100 列宽表排在 `public` 之前，断言可见的 `needle_target` 不被挤掉，且 offset 1000 仍能取到 100 行。
+    - **验证**：`cargo fmt --all --check`、`clippy --workspace --all-targets -- -D warnings`、`check --workspace --all-targets` 通过；`cargo test --workspace` 全绿；真容器 `platform-datasource --test containers -- --ignored` **2/2**（PG / MySQL）。
+    - **反向验证**：临时恢复 PG `LIMIT 1001` 后用例在「visible match starved by hidden schema rows」FAILED；恢复后 2/2 通过。
+    - **未执行**：前端 / e2e / 镜像（本次无对应改动）。
 
 ---
 

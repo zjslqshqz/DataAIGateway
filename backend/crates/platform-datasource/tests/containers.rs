@@ -66,9 +66,23 @@ async fn postgres_builds_pool_and_lists_tables() {
         "CREATE TABLE seeded (id INT PRIMARY KEY, name TEXT)",
         "CREATE SCHEMA secret",
         "CREATE TABLE secret.hidden (id INT PRIMARY KEY)",
+        "CREATE SCHEMA aaa_hidden",
+        "CREATE TABLE public.needle_target (id INT)",
     ] {
         sqlx::query(stmt).execute(&pool).await.expect("seed schema");
     }
+    // More than the old 1001-row cap, in a schema that sorts before `public`:
+    // this is the regression fixture for §8.3 #10 / §8.4 (filter before page).
+    let wide_columns = (1..=1100)
+        .map(|i| format!("needle_probe_col_{i:04} INT"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE aaa_hidden.wide_hidden ({wide_columns})"
+    )))
+    .execute(&pool)
+    .await
+    .expect("seed wide hidden table");
 
     std::env::set_var("DS_TEST_PG_PW", "postgres");
     let registry = DataSourceRegistry::new();
@@ -148,6 +162,43 @@ async fn postgres_builds_pool_and_lists_tables() {
         restricted.adapter().list_tables(Some("secret")).await,
         Err(PlatformError::Forbidden)
     ));
+
+    // §8.3 #10: aaa_hidden has 1100 matching columns and sorts before public.
+    // The old LIMIT 1001 fetched only those and silently dropped needle_target.
+    assert!(
+        restricted
+            .adapter()
+            .search_schema("needle")
+            .await
+            .expect("search visible target")
+            .iter()
+            .any(|r| r.table == "needle_target"),
+        "visible match starved by hidden schema rows"
+    );
+
+    // §8.4: paging past row 1000 must still return rows, and `truncated` must
+    // reflect whether anything follows this page.
+    let mut hidden_spec = spec.clone();
+    hidden_spec.id = "pg-hidden-only".into();
+    hidden_spec.allowed_schemas = vec!["aaa_hidden".into()];
+    let hidden = registry
+        .register_from_spec(&hidden_spec, &EnvResolver)
+        .await
+        .expect("register hidden-only postgres");
+    let (first, more) = hidden
+        .adapter()
+        .search_schema_page("probe_col", 200, 0)
+        .await
+        .expect("first page");
+    assert_eq!(first.len(), 200);
+    assert!(more, "first page must report more");
+    let (tail, more) = hidden
+        .adapter()
+        .search_schema_page("probe_col", 200, 1000)
+        .await
+        .expect("page past the old cap");
+    assert_eq!(tail.len(), 100, "rows past 1000 must be reachable");
+    assert!(!more, "the last page must not report more");
 
     // B2 (`docs/interfaces.md` §19.1): a capped read stops at the cap and
     // says so, while an exact fit is reported as complete — the control half
