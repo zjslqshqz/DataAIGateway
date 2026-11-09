@@ -207,8 +207,9 @@ async fn an_operator_cannot_issue_a_key_above_its_own_role() {
         "operator must not mint an admin key: {envelope}"
     );
     assert_eq!(envelope["code"], 403);
+    assert_eq!(envelope["data"]["error"]["code"], "forbidden");
     assert!(
-        envelope["data"].is_null(),
+        envelope["data"].get("key").is_none(),
         "a rejected create must not return a key: {envelope}"
     );
 }
@@ -235,7 +236,10 @@ async fn invalid_create_bodies_are_400() {
         let (status, envelope) = post_json(&harness.app, KEYS_PATH, Some(&bearer), body).await;
         assert_eq!(status.as_u16(), 400, "{label} should be 400: {envelope}");
         assert_eq!(envelope["code"], 400, "{label}: {envelope}");
-        assert!(envelope["data"].is_null(), "{label}: {envelope}");
+        assert_eq!(
+            envelope["data"]["error"]["code"], "invalid_argument",
+            "{label}: {envelope}"
+        );
     }
 }
 

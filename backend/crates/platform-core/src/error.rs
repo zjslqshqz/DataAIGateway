@@ -14,6 +14,7 @@ pub enum ErrorCode {
     CredentialNotFound,
     ToolNotFound,
     TransactionNotFound,
+    NotFound,
     SqlRejected,
     SqlParseError,
     InvalidArgument,
@@ -37,6 +38,7 @@ impl ErrorCode {
             Self::CredentialNotFound => "credential_not_found",
             Self::ToolNotFound => "tool_not_found",
             Self::TransactionNotFound => "transaction_not_found",
+            Self::NotFound => "not_found",
             Self::SqlRejected => "sql_rejected",
             Self::SqlParseError => "sql_parse_error",
             Self::InvalidArgument => "invalid_argument",
@@ -66,7 +68,8 @@ impl ErrorCode {
             Self::DatasourceNotFound
             | Self::CredentialNotFound
             | Self::ToolNotFound
-            | Self::TransactionNotFound => 404,
+            | Self::TransactionNotFound
+            | Self::NotFound => 404,
             Self::SqlRejected
             | Self::SqlParseError
             | Self::InvalidArgument

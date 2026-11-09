@@ -10,7 +10,7 @@ use axum::http::header::RETRY_AFTER;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use platform_core::PlatformError;
+use platform_core::{ErrorCode, PlatformError};
 use serde::Serialize;
 
 /// Success/error envelope shared by every `/api/v1/*` endpoint.
@@ -69,6 +69,10 @@ pub struct ApiError {
     pub status: u16,
     pub code: i64,
     pub message: String,
+    /// §45: stable business code and frozen details. `None` falls back from
+    /// the HTTP status in [`Self::into_response`].
+    pub error_code: Option<ErrorCode>,
+    pub error_details: Option<Box<serde_json::Value>>,
     /// §10.3: 429-only fields. Non-429 errors leave them `None`.
     pub retry_after_secs: Option<u64>,
     pub quota_remaining: Option<u64>,
@@ -82,6 +86,7 @@ impl ApiError {
             status: 400,
             code: 400,
             message: message.into(),
+            error_code: Some(ErrorCode::InvalidArgument),
             ..Self::default()
         }
     }
@@ -92,6 +97,7 @@ impl ApiError {
             status: 404,
             code: 404,
             message: message.into(),
+            error_code: Some(ErrorCode::NotFound),
             ..Self::default()
         }
     }
@@ -99,10 +105,14 @@ impl ApiError {
 
 impl From<PlatformError> for ApiError {
     fn from(err: PlatformError) -> Self {
+        let error_code = err.error_code();
+        let error_details = err.error_details();
         Self {
             status: err.http_status(),
             code: err.api_code(),
             message: err.to_string(),
+            error_code: Some(error_code),
+            error_details: Some(Box::new(error_details)),
             ..Self::default()
         }
     }
@@ -110,10 +120,14 @@ impl From<PlatformError> for ApiError {
 
 impl From<platform_gateway::GatewayError> for ApiError {
     fn from(err: platform_gateway::GatewayError) -> Self {
+        let error_code = err.error_code();
+        let error_details = err.error_details();
         let mut api = Self {
             status: err.http_status(),
             code: err.api_code(),
             message: err.to_string(),
+            error_code: Some(error_code),
+            error_details: Some(Box::new(error_details)),
             ..Self::default()
         };
         match &err {
@@ -134,24 +148,56 @@ impl From<platform_gateway::GatewayError> for ApiError {
     }
 }
 
+fn fallback_error_code(status: u16) -> ErrorCode {
+    match status {
+        400 => ErrorCode::InvalidArgument,
+        401 => ErrorCode::Unauthorized,
+        403 => ErrorCode::Forbidden,
+        404 => ErrorCode::NotFound,
+        409 => ErrorCode::Conflict,
+        429 => ErrorCode::RateLimited,
+        _ => ErrorCode::InternalError,
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let meta = if self.retry_after_secs.is_some()
+        let code = self
+            .error_code
+            .unwrap_or_else(|| fallback_error_code(self.status));
+        let details = self
+            .error_details
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let mut data = serde_json::json!({
+            "error": {
+                "code": code.as_str(),
+                "message": self.message.clone(),
+                "retryable": code.retryable(),
+                "details": details
+            }
+        });
+        if self.retry_after_secs.is_some()
             || self.quota_remaining.is_some()
             || self.reset_at.is_some()
         {
-            Some(serde_json::json!({
-                "retry_after_secs": self.retry_after_secs,
-                "quota_remaining": self.quota_remaining,
-                "reset_at": self.reset_at,
-            }))
-        } else {
-            None
-        };
+            if let Some(map) = data.as_object_mut() {
+                map.insert(
+                    "retry_after_secs".into(),
+                    serde_json::json!(self.retry_after_secs),
+                );
+                map.insert(
+                    "quota_remaining".into(),
+                    serde_json::json!(self.quota_remaining),
+                );
+                map.insert("reset_at".into(), serde_json::json!(self.reset_at));
+            }
+        }
         let body = ApiResponse::<serde_json::Value> {
             code: self.code,
-            data: meta,
+            data: Some(data),
             message: self.message,
         };
         let mut response = (status, Json(body)).into_response();
@@ -204,6 +250,34 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["data"]["retry_after_secs"], 3);
         assert_eq!(body["data"]["quota_remaining"], serde_json::Value::Null);
+        assert_eq!(body["data"]["error"]["code"], "rate_limited");
+        assert_eq!(body["data"]["error"]["retryable"], true);
+        assert_eq!(body["data"]["error"]["details"]["retry_after_secs"], 3);
+    }
+
+    #[tokio::test]
+    async fn errors_carry_structured_code_and_details() {
+        let response = ApiError::from(PlatformError::ToolNotFound("prod_execute_query".into()))
+            .into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["code"], 404);
+        assert_eq!(body["data"]["error"]["code"], "tool_not_found");
+        assert_eq!(body["data"]["error"]["retryable"], false);
+        assert_eq!(
+            body["data"]["error"]["details"]["tool"],
+            "prod_execute_query"
+        );
+
+        let response = ApiError::not_found("tag not found").into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["data"]["error"]["code"], "not_found");
+        assert_eq!(body["data"]["error"]["details"], serde_json::json!({}));
     }
 
     /// T-01: the same rate-limit event must produce identical numeric fields on
