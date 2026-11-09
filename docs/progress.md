@@ -1107,6 +1107,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向/穷举**：16 个 `PlatformError` 变体逐一断言业务码、HTTP、retryable；未识别变体回落 `internal_error` 的设计保留。
     - **未执行**：S2/S3 wire 变更（需后续独立 PR）。
 
+112. **B3-03 S2：admin `data.error`（2026-11-09）**：`ApiError` 新增 `error_code` / `error_details`；`From<PlatformError>` / `From<GatewayError>` 填业务码与 details；`IntoResponse` 输出 `data.error.{code,message,retryable,details}`，429 同时保留旧 `retry_after_secs` / `quota_remaining` / `reset_at`；自定义 404 用新增的 `not_found`（契约 #301），其它自定义错误按状态回落。
+    - **验证**：fmt / clippy / check 全绿；`platform-admin --lib` **70/70**；`cargo test --workspace` 全绿；真 PG16 `api_keys_http` **12/12**，`platform-admin` 全量 suite 全绿。
+    - **未执行**：MCP S3（非 429 目前仍是 tool-result 文本错误，需单独确认形状）。
+
 ---
 
 ## 8. 配置与环境变量

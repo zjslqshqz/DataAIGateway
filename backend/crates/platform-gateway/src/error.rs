@@ -4,7 +4,7 @@
 //! (rate limiting, missing/invalid credentials) that have no analogue in the
 //! shared enum.
 
-use platform_core::PlatformError;
+use platform_core::{ErrorCode, PlatformError};
 
 /// Errors surfaced by the gateway middleware chain and router.
 #[derive(Debug, thiserror::Error)]
@@ -82,6 +82,40 @@ impl GatewayError {
     /// envelope used by the admin API.
     pub fn api_code(&self) -> i64 {
         self.http_status() as i64
+    }
+
+    /// Stable business code (interfaces §45).
+    pub fn error_code(&self) -> ErrorCode {
+        match self {
+            GatewayError::RateLimited { .. } => ErrorCode::RateLimited,
+            GatewayError::QuotaExceeded { .. } => ErrorCode::QuotaExceeded,
+            GatewayError::Unauthorized => ErrorCode::Unauthorized,
+            GatewayError::Forbidden => ErrorCode::Forbidden,
+            GatewayError::Platform(error) => error.error_code(),
+        }
+    }
+
+    pub fn error_details(&self) -> serde_json::Value {
+        match self {
+            GatewayError::RateLimited {
+                retry_after_secs, ..
+            } => serde_json::json!({
+                "retry_after_secs": retry_after_secs,
+                "quota_remaining": null,
+                "reset_at": null
+            }),
+            GatewayError::QuotaExceeded {
+                quota_remaining,
+                reset_at,
+                ..
+            } => serde_json::json!({
+                "quota_remaining": quota_remaining,
+                "reset_at": reset_at,
+                "retry_after_secs": null
+            }),
+            GatewayError::Platform(error) => error.error_details(),
+            _ => serde_json::json!({}),
+        }
     }
 }
 
