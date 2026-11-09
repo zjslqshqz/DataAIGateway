@@ -62,12 +62,13 @@ async fn end_to_end_sqlite_tool_call() {
 
     // One tool per base name, namespaced by the data source id.
     let names: Vec<String> = tools.list(&ctx).into_iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 10);
+    assert_eq!(names.len(), 11);
     assert!(names.contains(&"demo_list_tables".to_string()));
     assert!(names.contains(&"demo_execute_query".to_string()));
     assert!(names.contains(&"demo_inspect_metadata".to_string()));
     assert!(names.contains(&"demo_sample_tables".to_string()));
     assert!(names.contains(&"demo_table_stats".to_string()));
+    assert!(names.contains(&"demo_schema_snapshot".to_string()));
 
     // list_tables sees the seeded table.
     let tables = tools
@@ -207,9 +208,9 @@ async fn every_tool_output_schema_matches_its_result() {
     let tools = DatabaseTools::new(registry_with_sqlite(&path_str).await, Limits::default());
     let ctx = TenantContext::new("t1", Role::Viewer);
     let specs = tools.list(&ctx);
-    assert_eq!(specs.len(), 10);
+    assert_eq!(specs.len(), 11);
 
-    let calls: [(&str, serde_json::Value); 10] = [
+    let calls: [(&str, serde_json::Value); 11] = [
         ("list_schemas", serde_json::json!({})),
         ("list_tables", serde_json::json!({})),
         ("describe_table", serde_json::json!({"table": "items"})),
@@ -223,6 +224,7 @@ async fn every_tool_output_schema_matches_its_result() {
         ("inspect_metadata", serde_json::json!({"tables": ["items"]})),
         ("sample_tables", serde_json::json!({"tables": ["items"]})),
         ("table_stats", serde_json::json!({"table": "items"})),
+        ("schema_snapshot", serde_json::json!({"tables": ["items"]})),
     ];
 
     for (base, args) in calls {
