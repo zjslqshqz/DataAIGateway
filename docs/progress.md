@@ -1154,6 +1154,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **新风险 R8**：链上 3 个 release candidate（`rsa 0.10-rc` / `ssh-key 0.7-rc` / `pkcs1 0.8-rc`）——固定版本 + 升级即重跑 spike 六条；S2 评估去掉 `rsa` feature。
     - **未执行**：接线后的二进制 / 镜像增量、并发 channel、真实 `sqlx` 经隧道（S5）。
 
+122. **SSH 隧道 S1：存储 / 加密作用域 / 业务码（2026-11-10）**：迁移 `021_ssh_tunnel.sql` 新增 `ssh_tunnel JSONB` / `ssh_secret_enc TEXT` / `ssh_key_version INT` 与 `CHECK (ssh_secret_enc IS NULL OR ssh_tunnel IS NOT NULL) NOT VALID`；`DataSourceRecord` 与 `DataSourceRepo`（`save` / `insert_new` / `update` / `get` / 列表）全链路读写三列。`platform-datasource` 新增作用域加密 `encrypt_scoped` / `decrypt_scoped` / `decrypt_parts_scoped` / `rewrap_scoped`（AAD = `{datasource_id}#{scope}`，scope ∈ `db-credential` / `ssh-secret`），既有 `encrypt`/`decrypt` 的 AAD **不变**（存量密文可解）。`platform-core` 新增 `PlatformError::SshTunnelUnreachable`（HTTP **502**、`retryable=true`、`details.datasource_id`）与 `ErrorCode::SshTunnelUnreachable`（词表 20 个）。`platform-cli credential reencrypt` 同时轮换 `ssh_secret_enc` 并保持作用域。
+    - **格式约定**：`ssh_secret_enc` 存 `CredentialRef::Encrypted` 的 JSON 序列化（ciphertext + nonce + key_version），与 `credential_ref` 同构；`ssh_key_version` 冗余列便于按版本扫描。
+    - **验证**：`fmt` / `clippy -D warnings` / `check --workspace --all-targets` / `cargo test --workspace` 全绿；真 PG16 `platform-storage --test repos --test-threads=1` **33/33**，且在**全新库**（001–021 全链迁移）与**增量库**（020 上补 021）各跑一遍均通过。
+    - **反向用例**：① 库里删掉 `datasources_ssh_secret_needs_tunnel` 后 `ssh_tunnel_columns_round_trip_and_enforce_check` FAILED（半配置被接受）；② 把 `scoped_aad` 改成忽略 scope 后 `scoped_ciphertexts_do_not_cross_purposes` / `scoped_rewrap_preserves_scope_and_version` FAILED；恢复后均转绿。
+    - **未执行**：管理面 DTO / 前端（S4）、隧道内核与接线（S2/S3）、真机 sqlx 经隧道（S5）。
+
 ---
 
 ## 8. 配置与环境变量

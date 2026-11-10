@@ -40,6 +40,17 @@ pub struct DataSourceRecord {
     /// Always `false` while the global switch is off, whatever the row says.
     #[serde(default)]
     pub write_enabled: bool,
+    /// Non-secret jump-host config (`interfaces.md §46.3`). `None` = direct
+    /// connection. Shape is validated by the admin layer, stored opaquely here.
+    #[serde(default)]
+    pub ssh_tunnel: Option<serde_json::Value>,
+    /// AES-256-GCM ciphertext (base64) for the SSH secret, AAD scope
+    /// `ssh-secret` (§46.4). `None` when the source has no tunnel.
+    #[serde(default)]
+    pub ssh_secret_enc: Option<String>,
+    /// Master-key version that produced `ssh_secret_enc` (§46.4).
+    #[serde(default)]
+    pub ssh_key_version: Option<i32>,
     pub allowed_schemas: Vec<String>,
     /// Free-text tags, normalised to lowercase (§36).
     pub tags: Vec<String>,
@@ -72,6 +83,9 @@ struct DataSourceRow {
     pool_config: serde_json::Value,
     readonly: bool,
     write_enabled: bool,
+    ssh_tunnel: Option<serde_json::Value>,
+    ssh_secret_enc: Option<String>,
+    ssh_key_version: Option<i32>,
     allowed_schemas: Json<Vec<String>>,
     tags: Vec<String>,
     status: String,
@@ -96,6 +110,9 @@ impl DataSourceRow {
             pool_config: self.pool_config,
             readonly: self.readonly,
             write_enabled: self.write_enabled,
+            ssh_tunnel: self.ssh_tunnel,
+            ssh_secret_enc: self.ssh_secret_enc,
+            ssh_key_version: self.ssh_key_version,
             allowed_schemas: self.allowed_schemas.0,
             tags: self.tags,
             status: self.status.parse()?,
@@ -107,6 +124,7 @@ impl DataSourceRow {
 
 const COLUMNS: &str = "id, tenant_id, name, db_type, host, port, database, username, \
      credential_ref, credential_enc, key_version, pool_config, readonly, write_enabled, \
+     ssh_tunnel, ssh_secret_enc, ssh_key_version, \
      allowed_schemas, tags, status, created_at, updated_at";
 
 /// Whitelisted sort columns for `GET /api/v1/datasources`
@@ -196,6 +214,9 @@ impl DataSourceRepo {
               credential_enc = EXCLUDED.credential_enc, key_version = EXCLUDED.key_version, \
               pool_config = EXCLUDED.pool_config, readonly = EXCLUDED.readonly, \
               write_enabled = EXCLUDED.write_enabled, \
+              ssh_tunnel = EXCLUDED.ssh_tunnel, \
+              ssh_secret_enc = EXCLUDED.ssh_secret_enc, \
+              ssh_key_version = EXCLUDED.ssh_key_version, \
               allowed_schemas = EXCLUDED.allowed_schemas, status = EXCLUDED.status, \
               tags = EXCLUDED.tags, updated_at = NOW()"
         } else {
@@ -204,9 +225,11 @@ impl DataSourceRepo {
         let sql = format!(
             "INSERT INTO datasources \
              (id, tenant_id, name, db_type, host, port, database, username, credential_ref, \
-              credential_enc, key_version, pool_config, readonly, write_enabled, allowed_schemas, \
+              credential_enc, key_version, pool_config, readonly, write_enabled, \
+              ssh_tunnel, ssh_secret_enc, ssh_key_version, allowed_schemas, \
               status, tags) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, \
+                     $18, $19, $20) \
              {conflict}"
         );
         let affected = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -224,6 +247,9 @@ impl DataSourceRepo {
             .bind(&ds.pool_config)
             .bind(ds.readonly)
             .bind(ds.write_enabled)
+            .bind(&ds.ssh_tunnel)
+            .bind(&ds.ssh_secret_enc)
+            .bind(ds.ssh_key_version)
             .bind(Json(&ds.allowed_schemas))
             .bind(ds.status.as_str())
             .bind(&ds.tags)
@@ -315,7 +341,8 @@ impl DataSourceRepo {
             "UPDATE datasources SET name = $2, db_type = $3, host = $4, port = $5, \
              database = $6, username = $7, credential_ref = $8, credential_enc = $9, \
              key_version = $10, pool_config = $11, readonly = $12, write_enabled = $13, \
-             allowed_schemas = $14, status = $15, tags = $16, updated_at = NOW() \
+             ssh_tunnel = $14, ssh_secret_enc = $15, ssh_key_version = $16, \
+             allowed_schemas = $17, status = $18, tags = $19, updated_at = NOW() \
              WHERE id = $1",
         )
         .bind(&ds.id)
@@ -331,6 +358,9 @@ impl DataSourceRepo {
         .bind(&ds.pool_config)
         .bind(ds.readonly)
         .bind(ds.write_enabled)
+        .bind(&ds.ssh_tunnel)
+        .bind(&ds.ssh_secret_enc)
+        .bind(ds.ssh_key_version)
         .bind(Json(&ds.allowed_schemas))
         .bind(ds.status.as_str())
         .bind(&ds.tags)

@@ -192,6 +192,30 @@ impl CredentialCipher {
         datasource_id: &str,
         plaintext: &str,
     ) -> Result<CredentialRef, PlatformError> {
+        self.encrypt_with_aad(datasource_id.as_bytes(), plaintext)
+    }
+
+    /// Encrypt a secret bound to a **purpose scope** (§46.4).
+    ///
+    /// AAD becomes `{datasource_id}#{scope}`, so a ciphertext written for the
+    /// DB password cannot be moved into `ssh_secret_enc` (and vice versa):
+    /// decrypting with the wrong scope fails authentication. Existing
+    /// `encrypt` / `decrypt` keep the bare-`datasource_id` AAD so stored
+    /// ciphertexts stay readable.
+    pub fn encrypt_scoped(
+        &self,
+        scope: &str,
+        datasource_id: &str,
+        plaintext: &str,
+    ) -> Result<CredentialRef, PlatformError> {
+        self.encrypt_with_aad(scoped_aad(scope, datasource_id).as_bytes(), plaintext)
+    }
+
+    fn encrypt_with_aad(
+        &self,
+        aad: &[u8],
+        plaintext: &str,
+    ) -> Result<CredentialRef, PlatformError> {
         let key = self.key.less_safe()?;
 
         let mut nonce_bytes = [0u8; NONCE_LEN];
@@ -202,7 +226,7 @@ impl CredentialCipher {
         let mut buf = plaintext.as_bytes().to_vec();
         key.seal_in_place_append_tag(
             Nonce::assume_unique_for_key(nonce_bytes),
-            Aad::from(datasource_id.as_bytes()),
+            Aad::from(aad),
             &mut buf,
         )
         .map_err(|_| PlatformError::Internal("failed to encrypt credential".into()))?;
@@ -226,12 +250,7 @@ impl CredentialCipher {
                 nonce,
                 key_version,
             } => {
-                if *key_version != self.key_version {
-                    return Err(PlatformError::CredentialNotFound(format!(
-                        "credential key version {key_version} is not available (have {})",
-                        self.key_version
-                    )));
-                }
+                self.check_key_version(*key_version)?;
                 self.decrypt_parts(datasource_id, ciphertext, nonce)
             }
             other => Err(PlatformError::CredentialNotFound(format!(
@@ -240,10 +259,67 @@ impl CredentialCipher {
         }
     }
 
-    /// Decrypt raw base64 `ciphertext` / `nonce` parts (used by storage/admin).
+    /// Decrypt raw base64 ciphertext / nonce parts (used by storage/admin).
     pub fn decrypt_parts(
         &self,
         datasource_id: &str,
+        ciphertext_b64: &str,
+        nonce_b64: &str,
+    ) -> Result<SecretString, PlatformError> {
+        self.decrypt_parts_with_aad(datasource_id.as_bytes(), ciphertext_b64, nonce_b64)
+    }
+
+    /// Reject a ciphertext produced by another master-key generation (§9.2).
+    fn check_key_version(&self, key_version: u32) -> Result<(), PlatformError> {
+        if key_version != self.key_version {
+            return Err(PlatformError::CredentialNotFound(format!(
+                "credential key version {key_version} is not available (have {})",
+                self.key_version
+            )));
+        }
+        Ok(())
+    }
+
+    /// Decrypt an Encrypted reference under a **purpose scope** (§46.4).
+    pub fn decrypt_scoped(
+        &self,
+        scope: &str,
+        datasource_id: &str,
+        reference: &CredentialRef,
+    ) -> Result<SecretString, PlatformError> {
+        match reference {
+            CredentialRef::Encrypted {
+                ciphertext,
+                nonce,
+                key_version,
+            } => {
+                self.check_key_version(*key_version)?;
+                self.decrypt_parts_scoped(scope, datasource_id, ciphertext, nonce)
+            }
+            other => Err(PlatformError::CredentialNotFound(format!(
+                "CredentialCipher cannot decrypt {other:?}"
+            ))),
+        }
+    }
+
+    /// Raw-parts variant of decrypt_scoped.
+    pub fn decrypt_parts_scoped(
+        &self,
+        scope: &str,
+        datasource_id: &str,
+        ciphertext_b64: &str,
+        nonce_b64: &str,
+    ) -> Result<SecretString, PlatformError> {
+        self.decrypt_parts_with_aad(
+            scoped_aad(scope, datasource_id).as_bytes(),
+            ciphertext_b64,
+            nonce_b64,
+        )
+    }
+
+    fn decrypt_parts_with_aad(
+        &self,
+        aad: &[u8],
         ciphertext_b64: &str,
         nonce_b64: &str,
     ) -> Result<SecretString, PlatformError> {
@@ -264,7 +340,7 @@ impl CredentialCipher {
         let plain = key
             .open_in_place(
                 Nonce::assume_unique_for_key(nonce),
-                Aad::from(datasource_id.as_bytes()),
+                Aad::from(aad),
                 &mut buf,
             )
             .map_err(|_| {
@@ -292,6 +368,33 @@ impl CredentialCipher {
         let plaintext = from.decrypt(datasource_id, reference)?;
         self.encrypt(datasource_id, plaintext.expose_secret())
     }
+
+    /// Scope-aware counterpart of [`Self::rewrap`] (§46.4). Keeps the AAD
+    /// scope across the re-wrap, so `ssh-secret` ciphertexts stay scoped.
+    pub fn rewrap_scoped(
+        &self,
+        from: &CredentialCipher,
+        scope: &str,
+        datasource_id: &str,
+        reference: &CredentialRef,
+    ) -> Result<CredentialRef, PlatformError> {
+        let plaintext = from.decrypt_scoped(scope, datasource_id, reference)?;
+        self.encrypt_scoped(scope, datasource_id, plaintext.expose_secret())
+    }
+}
+
+/// AAD scope for the data-source password column (§9.4 / §46.4).
+pub const DB_CREDENTIAL_SCOPE: &str = "db-credential";
+
+/// AAD scope for the SSH tunnel secret column (§46.4).
+pub const SSH_SECRET_SCOPE: &str = "ssh-secret";
+
+/// AAD for a scoped ciphertext: `{datasource_id}#{scope}`.
+///
+/// The literal separator is frozen: changing it would make every stored
+/// scoped ciphertext undecryptable.
+fn scoped_aad(scope: &str, datasource_id: &str) -> String {
+    format!("{datasource_id}#{scope}")
 }
 
 impl fmt::Debug for CredentialCipher {
@@ -357,6 +460,63 @@ mod tests {
         }
     }
 
+    /// §46.4：作用域隔离 —— DB 口令密文与 SSH 密钥密文不可互换。
+    #[test]
+    fn scoped_ciphertexts_do_not_cross_purposes() {
+        let cipher = cipher();
+        let ssh = cipher
+            .encrypt_scoped(SSH_SECRET_SCOPE, "ds-a", "ssh-pass")
+            .unwrap();
+
+        // 正确作用域可解
+        assert_eq!(
+            cipher
+                .decrypt_scoped(SSH_SECRET_SCOPE, "ds-a", &ssh)
+                .unwrap()
+                .expose_secret(),
+            "ssh-pass"
+        );
+
+        // 作用域换位必须失败（这是本用例的核心：不是靠 datasource_id 区分）
+        assert!(cipher
+            .decrypt_scoped(DB_CREDENTIAL_SCOPE, "ds-a", &ssh)
+            .is_err());
+        // 无作用域的旧 AAD 也不能解它
+        assert!(cipher.decrypt("ds-a", &ssh).is_err());
+
+        // 反向：旧式（无作用域）密文不能被作用域解密
+        let legacy = cipher.encrypt("ds-a", "db-pass").unwrap();
+        assert!(cipher
+            .decrypt_scoped(SSH_SECRET_SCOPE, "ds-a", &legacy)
+            .is_err());
+        assert_eq!(
+            cipher.decrypt("ds-a", &legacy).unwrap().expose_secret(),
+            "db-pass"
+        );
+    }
+
+    /// 轮换必须保持作用域：跨作用域 rewrap 不允许把 SSH 密钥变成 DB 口令。
+    #[test]
+    fn scoped_rewrap_preserves_scope_and_version() {
+        let old = CredentialCipher::with_version(MasterKey::from_base64(&key_b64(7)).unwrap(), 1);
+        let new = CredentialCipher::with_version(MasterKey::from_base64(&key_b64(9)).unwrap(), 2);
+        let reference = old
+            .encrypt_scoped(SSH_SECRET_SCOPE, "ds-a", "key-material")
+            .unwrap();
+
+        let rotated = new
+            .rewrap_scoped(&old, SSH_SECRET_SCOPE, "ds-a", &reference)
+            .unwrap();
+        assert_eq!(
+            new.decrypt_scoped(SSH_SECRET_SCOPE, "ds-a", &rotated)
+                .unwrap()
+                .expose_secret(),
+            "key-material"
+        );
+        assert!(new
+            .decrypt_scoped(DB_CREDENTIAL_SCOPE, "ds-a", &rotated)
+            .is_err());
+    }
     #[test]
     fn rounds_trip_and_binds_to_datasource() {
         let cipher = cipher();
