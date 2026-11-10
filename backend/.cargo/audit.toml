@@ -25,4 +25,10 @@ ignore = [
   # ── jsonwebtoken 11 链 ──
   "RUSTSEC-2023-0071", # rsa 0.9.10: Marvin 攻击，**上游无修复版本**
   "RUSTSEC-2026-0387", # crypto-bigint 0.5.5（p256 0.13）: 需 >=0.7.6（跨大版本）
+  # ── sqlite 链（2026-11-10 登记）──
+  # libsqlite3-sys 0.37.0 <- sqlx-sqlite 0.9.0（sqlx 最新稳定版即 0.9.0，无 0.9.1）。
+  # 修复版 0.39.x 只能随 sqlx 上游升级；本仓不做 [patch.crates-io] 硬顶（rusqlite 级 API 不兼容）。
+  # 暴露面：仅 db_type=sqlite 数据源（本地文件），PG/MySQL 路径不经此 crate。
+  # 复核条件：sqlx 发布 >0.9.0 后立即升级并删除本条（届时重跑 cargo audit 验证）。
+  "RUSTSEC-2026-0459", # libsqlite3-sys 0.37.0: CVE-2026-119375，需 >=0.39.0（sqlx 锁死）
 ]

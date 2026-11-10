@@ -1144,6 +1144,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **计划书**：`docs/ssh-tunnel-plan.md`（v0.2；含 Q1 不做 / Q4 新增业务码的决策记录）。
     - **未执行**：`cargo` / 前端 / 真机（本次无代码改动）。
 
+120. **依赖升级 rmcp 3.9 + sqlite advisory 登记（2026-11-10）**：`cargo audit` 在 main 上报 2 个新 advisory（advisory 库实时拉取，晚于上次全绿记录）。`backend/Cargo.toml` 的 `rmcp` 由 `3.8` 升到 `3.9`（`Cargo.lock`：`rmcp 3.8.0 -> 3.9.0`，`RUSTSEC-2026-0462` Streamable HTTP 客户端无界缓冲），MCP 服务端 / 联邦客户端代码零改动；`libsqlite3-sys 0.37.0`（`RUSTSEC-2026-0459`）被 `sqlx-sqlite 0.9.0` 锁死（sqlx 最新稳定版即 0.9.0），按既有策略登记进 `backend/.cargo/audit.toml`，注明暴露面仅 `db_type=sqlite` 数据源与「sqlx 发布 >0.9.0 后复核」条件。
+    - **验证**：`cargo fmt --all --check`、`clippy --workspace --all-targets -D warnings`、`check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿；`platform-gateway --lib` **94/94**；`platform-mcp-server --test tools_e2e` **2/2**；`cargo audit` 由「2 vulnerabilities」变为 **exit 0**（余 3 条 unmaintained 仅 warning，非阻断）。
+    - **未执行**：真 PG16（本次无 SQL / 存储改动）、前端、e2e、镜像。
+
 ---
 
 ## 8. 配置与环境变量
