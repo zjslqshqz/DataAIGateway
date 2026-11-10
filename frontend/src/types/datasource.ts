@@ -20,6 +20,17 @@ export interface PoolConfig {
   idle_timeout_secs?: number
 }
 
+/** SSH 跳板机（interfaces.md §46.1）。响应里只有非密字段；密钥永不回传。 */
+export interface SshTunnel {
+  host: string
+  port?: number
+  user: string
+  auth: 'password' | 'private_key'
+  host_key_sha256?: string
+  connect_timeout_secs?: number
+  keepalive_secs?: number
+}
+
 export interface DataSource {
   id: string
   tenant_id?: string
@@ -40,6 +51,10 @@ export interface DataSource {
   status: DataSourceStatus
   /** 见 v2 §9.3：响应永不回传明文密码，仅标识是否已设置 */
   has_password?: boolean
+  /** §46：跳板机配置（非密字段）；`null` = 直连 */
+  ssh_tunnel?: SshTunnel | null
+  /** §46：是否已存 SSH 密钥；密钥本身永不回传 */
+  has_ssh_secret?: boolean
   created_at?: string
   updated_at?: string
 }
@@ -55,6 +70,12 @@ export type CredentialMode = 'password' | 'env' | 'vault' | 'k8s'
 export type DataSourcePayload = Partial<Omit<DataSource, 'credential_ref'>> & {
   credential_ref?: CredentialRef
   password?: string
+  /** §46：`null` 显式清除隧道；缺省同样按清除处理（后端语义） */
+  ssh_tunnel?: SshTunnel | null
+  /** §46：只写入站字段，留空 = 沿用已存密钥 */
+  ssh_password?: string
+  ssh_private_key?: string
+  ssh_private_key_passphrase?: string
 }
 
 /** 后端 `POST /api/v1/datasources/:id/test` 的返回，对应 core 的 `HealthReport`。 */
