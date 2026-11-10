@@ -3240,9 +3240,11 @@ MCP：
 | `rate_limited` | `GatewayError::RateLimited` | 429 | true | `retry_after_secs: integer`、`quota_remaining: null`、`reset_at: null` |
 | `config_error` | `Config` | 500 | false | `{}` |
 | `database_error` | `DatabaseError` | 500 | false | `db_type: string\|null` |
+| `ssh_tunnel_unreachable` | `SshTunnelUnreachable`（§46.6，2026-11-10 新增） | 502 | true | `datasource_id: string` |
 | `internal_error` | `Internal` / 未分类 | 500 | false | `{}` |
 
 - 未识别变体一律回落 `internal_error`（fail-safe，不 panic）。
+- **本词表 2026-11-10 由 19 个扩到 20 个**（`ssh_tunnel_unreachable`，§46 SSH 隧道，additive）：既有 19 个的状态码、`retryable`、`details` 全部不变。
 - `details` 只放调用者已可见的标识；禁止所有者、租户内部 id、SQL 全文、凭证、配置值。
 - `sql_rejected.reason` 使用稳定类别（如 `write_statement` / `system_schema` / `schema_not_allowed`），不是完整错误文案。
 
@@ -3252,6 +3254,7 @@ MCP：
 - **唯一破坏点**：失败时 `data` 从 `null` 变为对象；旧客户端若严格断言 `data === null` 需适配。发布说明与 Skill 必须标注。
 - 本阶段不改顶层 `code` 的类型；字符串化属未来 major，不在 v0.1.x。
 - 新增字段只增不改；业务码发布后不复用、不改名。
+- 2026-11-10 追加 `ssh_tunnel_unreachable`（§46.6）：纯新增，旧客户端读到未知业务码时按其原有「未知码回落」逻辑处理即可。
 
 ### 45.4 实施切片
 
@@ -3267,8 +3270,145 @@ S2 / S3 各自独立 PR，本契约已冻结其形状。
 
 ### 45.5 验收与反向用例
 
-- 穷举 `PlatformError` / `GatewayError` / 自定义 `ApiError` 变体 → 19 个业务码唯一、`retryable` 与 HTTP 状态固定；未知变体回落 `internal_error`。
+- 穷举 `PlatformError` / `GatewayError` / 自定义 `ApiError` 变体 → **20 个**业务码唯一、`retryable` 与 HTTP 状态固定；未知变体回落 `internal_error`。
+- `ssh_tunnel_unreachable`（§46.6）：隧道层失败必须是 502 + `retryable: true`，且不得落成 `database_error`（否则前端无法区分「跳板机不通」与「数据库不通」）。
 - HTTP 400/401/403/404/409/429/500 各一条 golden：`data.error.code` 存在、旧 `code` / `message` 逐字不变。
 - 429：`data.error.details` 与顶层 `retry_after_secs` / `quota_remaining` / `reset_at` 数值一致。
 - MCP：429 的 `error.data.code` 与 REST 同码；非 429 的 `structuredContent.error.code` 与 REST 同码，且 `isError=true`、文本内容不变。
 - **反向**：去掉 `data.error` ⇒ 新客户端用例变红；把 message 改成随机文案 ⇒ 业务码断言仍绿。
+
+## 46. SSH 隧道数据源（2026-11-10 冻结，additive）
+
+> 动机：客户库多在内网、仅跳板机可达；现状只支持网关直连 `host:port`（`platform-datasource/src/registry.rs:321`）。
+> 计划书随本契约评审一并落盘（届时回填路径）。本节只冻结**形状与语义**，实现按计划书切片推进。
+
+### 46.1 形状与语义
+
+出站（`DataSourceDto`，`GET/POST/PUT /api/v1/datasources`、`/datasources/{id}`、`/datasources/{id}/test`）：
+
+```json
+{
+  "ssh_tunnel": {
+    "host": "bastion.example.com",
+    "port": 22,
+    "user": "gateway",
+    "auth": "password",
+    "host_key_sha256": "SHA256:Ab3...",
+    "connect_timeout_secs": 10,
+    "keepalive_secs": 30
+  },
+  "has_ssh_secret": true
+}
+```
+
+入站（同一批端点）额外接受三个**只写**字段：`ssh_password`、`ssh_private_key`（OpenSSH/PEM 文本）、`ssh_private_key_passphrase`。
+
+语义（冻结）：
+
+1. `ssh_tunnel` 描述**跳板机**；数据源原有 `host` / `port` 仍表示**数据库端点**，解析视角为跳板机（可为跳板机侧内网 DNS 名）。**不新增** `target_host` / `target_port`。
+2. 隧道由 `platform-server` 进程内建立，本地监听 **`127.0.0.1` 临时端口**，不监听 `0.0.0.0`，不对外暴露、不注册到任何发现面。
+3. 未传 `ssh_tunnel`（含显式 `null`）⇒ 直连，行为与 §8.1 现状完全一致。
+4. `auth` 只允许 `password` / `private_key`；凭据更新语义同 §9.3：**缺省或空串 = 沿用**；换 `auth` 必须同时给新凭据。
+5. 一个数据源的读池与写池（§20.2）**共用同一条隧道**，不各建一条。
+6. `db_type=sqlite` 不支持隧道。
+
+### 46.2 校验（`400 invalid_argument`，`details.field` 指明字段）
+
+| 规则 | 说明 |
+|---|---|
+| `db_type=sqlite` + `ssh_tunnel` | 拒绝 |
+| `host` 非空、`port` ∈ 1..=65535、`user` 非空且 ≤64 字符 | 拒绝 |
+| `auth` ∈ {`password`,`private_key`} | 未知值拒绝 |
+| `host_key_sha256` 匹配 `^SHA256:[A-Za-z0-9+/]{43}$` | 缺失或格式错拒绝（`PLATFORM_ALLOW_INSECURE_SSH_HOST_KEY=true` 例外，见 46.6） |
+| `connect_timeout_secs` ∈ 1..=10 | 必须显著小于建池超时 30s（§9.5.1 / `reconcile.rs` `POOL_OPEN_TIMEOUT`） |
+| `keepalive_secs` ∈ {0} ∪ 10..=300（0 = 关闭） | 超界拒绝 |
+| 私钥可被 SSH 库解析（含 passphrase 解密） | 解析失败拒绝 |
+
+### 46.3 存储（迁移 `021_ssh_tunnel.sql`，additive）
+
+```sql
+ALTER TABLE datasources ADD COLUMN IF NOT EXISTS ssh_tunnel JSONB;
+ALTER TABLE datasources ADD COLUMN IF NOT EXISTS ssh_secret_enc TEXT;
+ALTER TABLE datasources ADD COLUMN IF NOT EXISTS ssh_key_version INT;
+ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
+  CHECK (ssh_secret_enc IS NULL OR ssh_tunnel IS NOT NULL) NOT VALID;
+```
+
+- `ssh_tunnel` 只存非密字段；`ssh_secret_enc` 存 AES-256-GCM 密文（含 nonce 的既有封装格式）。
+- `NOT VALID`：存量行不受扫描约束，代码侧同样校验。
+- 不加唯一约束：多个数据源可共用同一跳板机。
+
+### 46.4 加密作用域（§9.2 additive）
+
+现 AAD 恒为 `datasource_id`（`platform-datasource/src/crypto.rs:205/267`），使「DB 口令密文」与「SSH 密钥密文」**可互换**。
+
+- 新增 `encrypt_scoped(scope, datasource_id, plaintext)` / `decrypt_scoped(scope, datasource_id, ciphertext)`，AAD = `format!("{datasource_id}#{scope}")`，`scope` ∈ {`db-credential`,`ssh-secret`}。
+- SSH 密钥**只**用 `ssh-secret` 作用域读写。
+- 既有 `encrypt` / `decrypt` 的签名与 AAD **不变**（存量密文可解），二者并存。
+- 反向用例：`db-credential` 作用域密文用 `ssh-secret` 作用域解密必须失败。
+
+### 46.5 指纹（§9.5.1 additive）
+
+`platform-datasource::fingerprint` 追加两项，使「改隧道 ⇒ 重建池」成立：
+
+```text
+"ssh_tunnel":        规范化 JSON（键排序、缺省值补齐）
+"ssh_secret_digest": sha256(ssh_secret_enc) 十六进制；无密钥为 null
+```
+
+用密文摘要而非明文：AEAD 每次 nonce 随机，重新保存同一口令也会触发一次重建（语义正确：凭据可能已轮换）。只改 `name` / `statement_timeout_secs` 仍不重建。
+
+### 46.6 错误、业务码与开关
+
+**新增业务码（§45.2 / §45.3 additive，词表 19 → 20）**：
+
+| 业务码 | 来源 | HTTP | retryable | details |
+|---|---|---:|---|---|
+| `ssh_tunnel_unreachable` | `PlatformError::SshTunnelUnreachable`（新增变体） | 502 | true | `datasource_id: string` |
+
+- 适用范围：跳板机不可达 / TCP 超时 / SSH 握手失败 / 主机密钥不匹配 / 认证失败 / 隧道会话中断。
+- **不得**把隧道层失败落成 `database_error`：前端与 Skill 需要区分「跳板机不通」与「数据库不通」。
+- 目标库自身拒绝连接（隧道已 Up）仍报 `database_error`。
+- MCP 侧：非 429 走 `structuredContent.error.code = ssh_tunnel_unreachable`（`retryable=true`），429 形状不变。
+- `PlatformError::http_status()` 需新增 502 分支；`ErrorCode` 追加枚举项与 `as_str`。
+
+**开关**：`PLATFORM_SSH_TUNNEL_ENABLED`（默认 **false**）。
+
+| 状态 | 行为 |
+|---|---|
+| 关闭 + 写入带 `ssh_tunnel` | `400 invalid_argument`（`field=ssh_tunnel`） |
+| 关闭 + 库中已有带隧道的源 | 建池**失败**并报 `config_error: ssh tunnel disabled by server configuration`；**禁止**回落直连 |
+| 关闭 + 读列表/详情 | 正常返回（只读不拦） |
+
+**不安全开关**：`PLATFORM_ALLOW_INSECURE_SSH_HOST_KEY`（默认 false）允许省略 `host_key_sha256`；打开时每次建池 `warn!` 并打指标，审计快照标记 `ssh_host_key_pinned=false`。
+
+### 46.7 兼容性
+
+| 维度 | 影响 |
+|---|---|
+| 旧客户端不传新字段 | 行为不变（未知字段被忽略） |
+| 存量数据（三列 NULL） | 直连路径 |
+| 旧二进制 + 新库 | 列是新增的，查询显式列举列 ⇒ 不受影响；回滚只需回退代码 |
+| 前端旧版 | `ssh_tunnel: null` / `has_ssh_secret: false` 向后兼容 |
+| MCP 数据面 | 工具名 / 入参 / 出参零变化 |
+| 主密钥轮换 | `platform-cli credential reencrypt` 必须覆盖 `ssh_secret_enc`；未覆盖则该源建池失败并明确报错 |
+
+### 46.8 验收与反向用例
+
+- 建源携带合法 `ssh_tunnel` ⇒ 健康 `healthy`；目标库端口不对宿主发布时仍可 `list_tables`（真 PG16 + 真 sshd 容器）。
+- 指纹不匹配 ⇒ 建池失败、`ssh_tunnel_unreachable`、健康 error 以 `ssh_tunnel:` 开头。
+- 跳板机重启后 ≤ 重连预算内自愈（1/2/5/10s，封顶 10 次）。
+- 出站只允许到配置的 `host:port` 的 `direct-tcpip`；拒绝 `exec` / `subsystem` / `tcpip-forward` / `forwarded-tcpip`。
+- DTO 与审计快照不含密码 / 私钥 / 密文；只暴露 `has_ssh_secret`。
+- **反向**：去掉隧道接线 ⇒ 真机用例变红；指纹不纳入隧道字段 ⇒ 重建用例变红；`decrypt_scoped` 忽略 scope ⇒ 换位用例变红；去掉主机密钥校验 ⇒ 错指纹用例变红；开关关闭时回落直连 ⇒ fail-closed 用例变红。
+
+### 46.9 本版明确不做（已知限制，落 `progress.md §7`）
+
+| 项 | 说明 |
+|---|---|
+| SSH 凭据的 `env` / `vault` / `k8s` 引用 | v1 只支持加密列（与 DB 口令一致） |
+| 多级跳板（ProxyJump） | 单跳，避免隧道套隧道 |
+| SSH agent / Kerberos / 证书认证 | 只做 password + private key |
+| TLS 证书主机名校验 | 隧道后目标为 `127.0.0.1`，v1 不改变现有 TLS 行为；预留 `tls_server_name`（需另开契约） |
+| 跨租户共享隧道 | 破坏 §18.1 租户边界，不做 |
+| 每跳板机全局连接上限 | v1 无，靠运维手册约束 `MaxSessions` |
