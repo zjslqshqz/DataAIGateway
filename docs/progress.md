@@ -1177,6 +1177,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：把「无新密钥时沿用已存密文」改成写 `None` 后，`create_with_tunnel_persists_and_redacts` **FAILED**（更新把隧道密钥清空 = 静默失效）；恢复后通过。
     - **未执行**：前端表单 / i18n / e2e（S6）、`sqlx` 池经隧道在跳板机重启后的曲线（S5）。
 
+126. **SSH 隧道 S5：真机收口（2026-11-10）**：新增 `platform-datasource/tests/ssh_tunnel_pool_live.rs`（3 条 `#[ignore]` + `SSH_TUNNEL_*` 环境）：① **池级自愈** —— registry 建隧道池 → `ping` 通 → 编排方在测试窗口内重启跳板机 → 池自行恢复（实测 12.29s，**本地端口不变**，池无需重新解析目标）；② **认证失败归类** —— 错 SSH 口令 ⇒ `SshTunnelUnreachable`（HTTP 502），不是 `DatabaseError`；③ **通道上限** —— `max_channels=1` 时第二条连接被立即关闭（EOF/重置），不挂起。
+    - **验证**：`fmt` / `clippy -D warnings` / `check --workspace --all-targets` / `cargo test --workspace`（55 suite）全绿；`cargo audit` exit 0；真机 3/3（其中池级自愈由宿主 `docker restart sshd-live` 在 4s 处触发）。
+    - **未覆盖**：`health_check` 的 `Down` 短路（需连续 10 次失败 ≈70s 才会置 Down，S5 未等）；并发 `max_connections` 级别的吞吐压测；镜像 / 部署。
+    - **运维前提复述**：跳板机需 `AllowTcpForwarding local`（默认 `no` 会静默拒转发，见 `docs/spike-ssh-tunnel.md §3.2`）。
+
 ---
 
 ## 8. 配置与环境变量
