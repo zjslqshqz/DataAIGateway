@@ -265,6 +265,9 @@ async fn datasource_crud_filter_and_status() {
         pool_config: serde_json::json!({ "max_connections": 10 }),
         readonly: true,
         write_enabled: false,
+        ssh_tunnel: None,
+        ssh_secret_enc: None,
+        ssh_key_version: None,
         allowed_schemas: vec!["public".into()],
         status: DataSourceStatus::Enabled,
         created_at: chrono::Utc::now(),
@@ -333,6 +336,9 @@ async fn list_all_enabled_spans_tenants_and_skips_disabled() {
             pool_config: serde_json::json!({ "max_connections": 5 }),
             readonly: true,
             write_enabled: false,
+            ssh_tunnel: None,
+            ssh_secret_enc: None,
+            ssh_key_version: None,
             allowed_schemas: vec!["public".into()],
             status,
             created_at: chrono::Utc::now(),
@@ -634,6 +640,9 @@ async fn datasource_encrypted_credential_roundtrip() {
         pool_config: serde_json::json!({}),
         readonly: true,
         write_enabled: false,
+        ssh_tunnel: None,
+        ssh_secret_enc: None,
+        ssh_key_version: None,
         allowed_schemas: vec![],
         status: DataSourceStatus::Enabled,
         created_at: chrono::Utc::now(),
@@ -845,6 +854,9 @@ fn sample_source(id: &str, tenant: &str, name: &str) -> DataSourceRecord {
         pool_config: serde_json::json!({}),
         readonly: true,
         write_enabled: false,
+        ssh_tunnel: None,
+        ssh_secret_enc: None,
+        ssh_key_version: None,
         allowed_schemas: vec!["public".into()],
         status: DataSourceStatus::Enabled,
         created_at: chrono::Utc::now(),
@@ -1685,6 +1697,9 @@ async fn datasource_and_audit_list_apply_whitelisted_sort() {
             pool_config: serde_json::json!({}),
             readonly: true,
             write_enabled: false,
+            ssh_tunnel: None,
+            ssh_secret_enc: None,
+            ssh_key_version: None,
             allowed_schemas: vec![],
             status,
             created_at: chrono::Utc::now(),
@@ -2227,4 +2242,84 @@ async fn mask_policy_binding_merge_and_delete_guard() {
         policies.delete(&tenant.id, &policy.id).await.unwrap(),
         DeletePolicyOutcome::Deleted
     );
+}
+
+/// §46.3: the three SSH columns must round-trip through insert / get / update,
+/// and the DB CHECK must reject a secret without a tunnel.
+#[tokio::test]
+async fn ssh_tunnel_columns_round_trip_and_enforce_check() {
+    let Some(pool) = setup().await else { return };
+    let tenant = TenantRepo::new(pool.clone())
+        .create(NewTenant::new(uid(), "ssh-tenant"))
+        .await
+        .unwrap();
+    let repo = DataSourceRepo::new(pool);
+    let id = uid();
+    let tunnel = serde_json::json!({
+        "host": "bastion.example.com",
+        "port": 22,
+        "user": "gateway",
+        "auth": "password",
+        "host_key_sha256": "SHA256:6H1L1Fb9qBp2KoCiEsW3NAAM1um3XcvCu9ibYLPG5ho",
+        "connect_timeout_secs": 10,
+        "keepalive_secs": 30
+    });
+    let secret_v1 = r#"{"type":"encrypted","ciphertext":"AAA","nonce":"BBB","key_version":1}"#;
+    let secret_v2 = r#"{"type":"encrypted","ciphertext":"CCC","nonce":"DDD","key_version":2}"#;
+
+    let mut ds = DataSourceRecord {
+        id: id.clone(),
+        tenant_id: tenant.id.clone(),
+        name: "tunneled".into(),
+        db_type: DatabaseType::Postgres,
+        host: Some("pg.internal".into()),
+        port: Some(5432),
+        database: Some("analytics".into()),
+        username: Some("readonly".into()),
+        credential_ref: serde_json::json!({ "type": "env", "var": "PG_PASSWORD" }),
+        credential_enc: None,
+        key_version: None,
+        pool_config: serde_json::json!({ "max_connections": 10 }),
+        readonly: true,
+        write_enabled: false,
+        ssh_tunnel: Some(tunnel.clone()),
+        ssh_secret_enc: Some(secret_v1.into()),
+        ssh_key_version: Some(1),
+        allowed_schemas: vec!["public".into()],
+        status: DataSourceStatus::Enabled,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        tags: Vec::new(),
+    };
+    assert!(repo.insert_new(&ds).await.unwrap());
+
+    let got = repo.get(&id).await.unwrap().expect("exists");
+    assert_eq!(got.ssh_tunnel.as_ref(), Some(&tunnel));
+    assert_eq!(got.ssh_secret_enc.as_deref(), Some(secret_v1));
+    assert_eq!(got.ssh_key_version, Some(1));
+
+    // update() 写新列 —— platform-cli credential reencrypt 依赖这条路径。
+    ds.ssh_secret_enc = Some(secret_v2.into());
+    ds.ssh_key_version = Some(2);
+    assert!(repo.update(&ds).await.unwrap());
+    let got = repo.get(&id).await.unwrap().unwrap();
+    assert_eq!(got.ssh_secret_enc.as_deref(), Some(secret_v2));
+    assert_eq!(got.ssh_key_version, Some(2));
+
+    // 反向：只有密钥没有隧道 —— 必须被库里的 CHECK 拒掉，而不是悄悄存成半配置。
+    ds.ssh_tunnel = None;
+    ds.ssh_secret_enc = Some(secret_v2.into());
+    assert!(matches!(
+        repo.save(&ds).await,
+        Err(PlatformError::DatabaseError(_))
+    ));
+
+    // 清空三列 = 回到直连，允许。
+    ds.ssh_secret_enc = None;
+    ds.ssh_key_version = None;
+    repo.save(&ds).await.unwrap();
+    let got = repo.get(&id).await.unwrap().unwrap();
+    assert!(got.ssh_tunnel.is_none());
+    assert!(got.ssh_secret_enc.is_none());
+    assert!(got.ssh_key_version.is_none());
 }

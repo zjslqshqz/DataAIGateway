@@ -20,7 +20,9 @@ use std::process::ExitCode;
 
 use anyhow::Context;
 use platform_core::PlatformError;
-use platform_datasource::{parse_credential_ref, CredentialCipher, CredentialRef, MasterKey};
+use platform_datasource::{
+    parse_credential_ref, CredentialCipher, CredentialRef, MasterKey, SSH_SECRET_SCOPE,
+};
 use platform_storage::{DataSourceFilter, DataSourceRecord, Storage};
 
 use crate::ReencryptArgs;
@@ -127,31 +129,66 @@ fn rotate_record(
     new: &CredentialCipher,
     from_version: u32,
 ) -> Result<RotateOutcome, PlatformError> {
+    let mut outcome = RotateOutcome::NotEncrypted;
+
+    // 1) DB password (§9.2): ciphertext lives in `credential_enc`, nonce in
+    //    `credential_ref`, so both are re-wrapped together.
     let reference = parse_credential_ref(&record.credential_ref)?;
-    let CredentialRef::Encrypted { key_version, .. } = &reference else {
-        return Ok(RotateOutcome::NotEncrypted);
-    };
-    if *key_version != from_version {
-        return Ok(RotateOutcome::OtherVersion);
+    if let CredentialRef::Encrypted { key_version, .. } = &reference {
+        if *key_version == from_version {
+            let rotated = new.rewrap(old, &record.id, &reference)?;
+            let CredentialRef::Encrypted {
+                ciphertext,
+                key_version,
+                ..
+            } = &rotated
+            else {
+                return Err(PlatformError::Internal(
+                    "re-wrap produced a non-encrypted reference".into(),
+                ));
+            };
+            record.credential_ref = serde_json::to_value(&rotated).map_err(|e| {
+                PlatformError::Internal(format!("failed to serialize credential_ref: {e}"))
+            })?;
+            record.credential_enc = Some(ciphertext.clone());
+            record.key_version = Some(*key_version as i32);
+            outcome = RotateOutcome::Rotated;
+        } else {
+            outcome = RotateOutcome::OtherVersion;
+        }
     }
 
-    let rotated = new.rewrap(old, &record.id, &reference)?;
-    let CredentialRef::Encrypted {
-        ciphertext,
-        key_version,
-        ..
-    } = &rotated
-    else {
-        return Err(PlatformError::Internal(
-            "re-wrap produced a non-encrypted reference".into(),
-        ));
-    };
+    // 2) SSH tunnel secret (§46.4): a single TEXT column holding the same
+    //    `CredentialRef::Encrypted` envelope, but bound to the `ssh-secret`
+    //    AAD scope. Rotation must preserve that scope, never re-scope it.
+    if let Some(raw) = record.ssh_secret_enc.clone() {
+        let ssh_ref: CredentialRef = serde_json::from_str(&raw).map_err(|e| {
+            PlatformError::Internal(format!("ssh_secret_enc is not a credential envelope: {e}"))
+        })?;
+        if let CredentialRef::Encrypted { key_version, .. } = &ssh_ref {
+            if *key_version == from_version {
+                let rotated = new.rewrap_scoped(old, SSH_SECRET_SCOPE, &record.id, &ssh_ref)?;
+                let CredentialRef::Encrypted {
+                    key_version: rotated_version,
+                    ..
+                } = &rotated
+                else {
+                    return Err(PlatformError::Internal(
+                        "re-wrap produced a non-encrypted SSH reference".into(),
+                    ));
+                };
+                record.ssh_secret_enc = Some(serde_json::to_string(&rotated).map_err(|e| {
+                    PlatformError::Internal(format!("failed to serialize ssh_secret_enc: {e}"))
+                })?);
+                record.ssh_key_version = Some(*rotated_version as i32);
+                outcome = RotateOutcome::Rotated;
+            } else if matches!(outcome, RotateOutcome::NotEncrypted) {
+                outcome = RotateOutcome::OtherVersion;
+            }
+        }
+    }
 
-    record.credential_ref = serde_json::to_value(&rotated)
-        .map_err(|e| PlatformError::Internal(format!("failed to serialize credential_ref: {e}")))?;
-    record.credential_enc = Some(ciphertext.clone());
-    record.key_version = Some(*key_version as i32);
-    Ok(RotateOutcome::Rotated)
+    Ok(outcome)
 }
 
 /// Old key: flag → file flag → `PLATFORM_MASTER_KEY_OLD` → `..._OLD_FILE`.
@@ -222,6 +259,9 @@ mod tests {
             pool_config: serde_json::json!({}),
             readonly: true,
             write_enabled: false,
+            ssh_tunnel: None,
+            ssh_secret_enc: None,
+            ssh_key_version: None,
             allowed_schemas: vec![],
             status: DataSourceStatus::Enabled,
             created_at: now,
@@ -275,6 +315,46 @@ mod tests {
             new.decrypt("ds-a", &parsed).unwrap().expose_secret(),
             "hunter2"
         );
+    }
+
+    /// §46.4 / §9.5：轮换必须覆盖 ssh_secret_enc，且不得改变作用域。
+    #[test]
+    fn rotates_the_ssh_secret_without_changing_its_scope() {
+        let old = CredentialCipher::with_version(master_key(OLD), 1);
+        let new = CredentialCipher::with_version(master_key(NEW), 2);
+        let ssh = old
+            .encrypt_scoped(SSH_SECRET_SCOPE, "ds-a", "key-material")
+            .unwrap();
+
+        let mut record = record_with(CredentialRef::Env {
+            var: "PG_PW".into(),
+        });
+        record.ssh_tunnel = Some(serde_json::json!({ "host": "bastion.example.com" }));
+        record.ssh_secret_enc = Some(serde_json::to_string(&ssh).unwrap());
+        record.ssh_key_version = Some(1);
+
+        assert_eq!(
+            rotate_record(&mut record, &old, &new, 1).unwrap(),
+            RotateOutcome::Rotated
+        );
+        assert_eq!(record.ssh_key_version, Some(2));
+
+        let stored: CredentialRef =
+            serde_json::from_str(record.ssh_secret_enc.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            new.decrypt_scoped(SSH_SECRET_SCOPE, "ds-a", &stored)
+                .unwrap()
+                .expose_secret(),
+            "key-material"
+        );
+        // 作用域没被换掉：DB 作用域仍然解不开
+        assert!(new
+            .decrypt_scoped(platform_datasource::DB_CREDENTIAL_SCOPE, "ds-a", &stored)
+            .is_err());
+        // 旧钥解不开
+        assert!(old
+            .decrypt_scoped(SSH_SECRET_SCOPE, "ds-a", &stored)
+            .is_err());
     }
 
     #[test]

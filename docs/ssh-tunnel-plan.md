@@ -442,6 +442,8 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 |---|---|---|---|
 | **S0** | Spike：`russh` 在 `rust:1.94-slim` 内编译 + 最小隧道跑通 + `cargo audit` / 体积测量 | `docs/` 下新增的 spike 结论文档（版本钉死 + 依赖增量，S0 交付物） | — |
 | **S1** | 迁移 021 + 存储读写 + 加解密作用域 + `reencrypt` 覆盖 + `PlatformError::SshTunnelUnreachable` 与 502 映射 + `ErrorCode` 新枚举项（§45 词表 19 → 20） | 存储层 + `platform-core` 用例绿 | S0（契约 §46 已冻结） |
+
+> 进度：**S0 与 S1 已完成**（`progress.md §7 #121` / `#122`）。S1 的 `ssh_secret_enc` 存 `CredentialRef::Encrypted` 的 JSON 序列化（ciphertext + nonce + key_version），与 `credential_ref` 同构；`ssh_key_version` 冗余列供按版本扫描。
 | **S2** | `tunnel.rs`：配置校验、握手、host-key pin、accept/supervise、指标 | 单测 + 一个「本地 sshd 容器」最小用例 | S1 |
 | **S3** | 接线：`spec`/`fingerprint`/`build_adapter`/`handle`/health/reconcile/开关 | 真机 AC-2 绿 | S2 |
 | **S4** | 管理面：DTO、校验、`test`/`test_unsaved`、审计脱敏 | `datasource_http` 全绿 | S3 |

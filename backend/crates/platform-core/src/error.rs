@@ -26,6 +26,10 @@ pub enum ErrorCode {
     RateLimited,
     ConfigError,
     DatabaseError,
+    /// SSH jump-host / tunnel layer failure (§46.6). Distinct from
+    /// `DatabaseError` so callers can tell "jump host unreachable" apart
+    /// from "database unreachable".
+    SshTunnelUnreachable,
     InternalError,
 }
 
@@ -50,6 +54,7 @@ impl ErrorCode {
             Self::RateLimited => "rate_limited",
             Self::ConfigError => "config_error",
             Self::DatabaseError => "database_error",
+            Self::SshTunnelUnreachable => "ssh_tunnel_unreachable",
             Self::InternalError => "internal_error",
         }
     }
@@ -57,7 +62,10 @@ impl ErrorCode {
     pub fn retryable(self) -> bool {
         matches!(
             self,
-            Self::TransactionLimitReached | Self::QuotaExceeded | Self::RateLimited
+            Self::TransactionLimitReached
+                | Self::QuotaExceeded
+                | Self::RateLimited
+                | Self::SshTunnelUnreachable
         )
     }
 
@@ -77,6 +85,7 @@ impl ErrorCode {
             Self::ConfirmationRequired | Self::Conflict | Self::TransactionLimitReached => 409,
             Self::QuotaExceeded | Self::RateLimited => 429,
             Self::ConfigError | Self::DatabaseError | Self::InternalError => 500,
+            Self::SshTunnelUnreachable => 502,
         }
     }
 }
@@ -155,6 +164,12 @@ pub enum PlatformError {
     #[error("database error: {0}")]
     DatabaseError(#[from] sqlx::Error),
 
+    /// Jump-host / SSH tunnel failure (§46.6). HTTP 502, retryable: a jump host
+    /// can recover without any change on our side. The message carries a
+    /// human-readable cause; `details.datasource_id` carries the stable id.
+    #[error("ssh tunnel unreachable: {0}")]
+    SshTunnelUnreachable(String),
+
     #[error("{0}")]
     Internal(String),
 }
@@ -179,6 +194,8 @@ impl PlatformError {
             | PlatformError::TransactionRejected(_) => 400,
             PlatformError::Config(_) => 500,
             PlatformError::DatabaseError(_) | PlatformError::Internal(_) => 500,
+            // §45 / §46.6: a bad gateway — the jump host, not the database.
+            PlatformError::SshTunnelUnreachable(_) => 502,
         }
     }
 
@@ -207,6 +224,7 @@ impl PlatformError {
             PlatformError::QuotaExceeded(_) => ErrorCode::QuotaExceeded,
             PlatformError::Config(_) => ErrorCode::ConfigError,
             PlatformError::DatabaseError(_) => ErrorCode::DatabaseError,
+            PlatformError::SshTunnelUnreachable(_) => ErrorCode::SshTunnelUnreachable,
             PlatformError::Internal(_) => ErrorCode::InternalError,
         }
     }
@@ -214,7 +232,9 @@ impl PlatformError {
     /// Frozen `data.error.details` payload (interfaces §45.2).
     pub fn error_details(&self) -> serde_json::Value {
         match self {
-            PlatformError::DataSourceNotFound(id) | PlatformError::CredentialNotFound(id) => {
+            PlatformError::DataSourceNotFound(id)
+            | PlatformError::CredentialNotFound(id)
+            | PlatformError::SshTunnelUnreachable(id) => {
                 serde_json::json!({ "datasource_id": id })
             }
             PlatformError::ToolNotFound(tool) | PlatformError::ConfirmationRequired(tool) => {
@@ -403,6 +423,22 @@ mod tests {
         ] {
             assert!(!code.retryable(), "{code:?}");
         }
+    }
+
+    #[test]
+    fn ssh_tunnel_failure_is_502_and_retryable() {
+        let err = PlatformError::SshTunnelUnreachable("ds-a".into());
+        assert_eq!(err.http_status(), 502);
+        assert_eq!(err.api_code(), 502);
+        assert_eq!(err.error_code(), ErrorCode::SshTunnelUnreachable);
+        assert_eq!(err.error_code().as_str(), "ssh_tunnel_unreachable");
+        assert!(err.error_code().retryable());
+        assert_eq!(
+            err.error_details(),
+            serde_json::json!({ "datasource_id": "ds-a" })
+        );
+        // 与 database_error 必须可区分：同一条隧道故障不能被归到 DB 层。
+        assert_ne!(err.error_code(), ErrorCode::DatabaseError);
     }
 
     #[test]
