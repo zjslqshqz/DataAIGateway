@@ -1160,6 +1160,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：① 库里删掉 `datasources_ssh_secret_needs_tunnel` 后 `ssh_tunnel_columns_round_trip_and_enforce_check` FAILED（半配置被接受）；② 把 `scoped_aad` 改成忽略 scope 后 `scoped_ciphertexts_do_not_cross_purposes` / `scoped_rewrap_preserves_scope_and_version` FAILED；恢复后均转绿。
     - **未执行**：管理面 DTO / 前端（S4）、隧道内核与接线（S2/S3）、真机 sqlx 经隧道（S5）。
 
+123. **SSH 隧道 S2：隧道内核（2026-11-10）**：新增 `platform-datasource/src/tunnel.rs`（≈650 行含测试）。`SshTunnelConfig::validate` 按 §46.2 校验（host/user/pin 形状/超时/keepalive/密码/私钥可解析），`open()` 建连 → 认证 → 绑 `127.0.0.1:0` → 起 supervisor；每个连接一个 `direct-tcpip` channel + `copy_bidirectional`；supervisor 固定端口重连（1/2/5/10s **封顶**，连续 10 次失败置 `Down` 但继续按 10s 重试），指标 `platform_ssh_tunnel_state` / `..._reconnects_total` / `..._handshake_seconds`。依赖 `russh = "=0.65.1"`（`default-features=false` + `ring`,`rsa`）落 `backend/Cargo.toml`。失败一律 `SshTunnelUnreachable(datasource_id)`，原因只进日志与 `TunnelState::Down`，不污染 `data.error.details`（§45.2 冻结）。
+    - **验证**：`fmt` / `clippy -D warnings` / `check --workspace --all-targets` / `cargo test --workspace`（54 个 suite）全绿；`cargo audit` **exit 0**（632 依赖，无新增 advisory）。
+    - **单元用例 8 条**：配置校验边界（pin 形状 4 个反例、超时/keepalive 越界、空密码、坏私钥）、`reconnect_backoff` 封顶、`Debug` 不泄露口令。
+    - **真机用例 3 条**（`tests/ssh_tunnel_live.rs`，`--ignored` + `SSH_TUNNEL_*` 环境）：① 经真实 sshd 转发到 PG16 并拿回 `SSLRequest` 应答；② 错指纹 ⇒ `SshTunnelUnreachable("ds-live")`；③ 运行中重启跳板机 ⇒ 固定本地端口上自愈（实测 14.68s 恢复，未重建监听端口）。
+    - **未执行**：接入 `DataSourceSpec`/`build_adapter`（S3）、管理面（S4）、`sqlx` 池经隧道（S5）。
+
 ---
 
 ## 8. 配置与环境变量
