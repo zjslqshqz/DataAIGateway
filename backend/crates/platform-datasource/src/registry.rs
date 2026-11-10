@@ -32,6 +32,9 @@ pub struct DataSourceHandle {
     /// `max_connections` of that write pool. Session transactions reserve one
     /// connection each and keep one slot free (§20.5.3 #8).
     write_pool_capacity: usize,
+    /// Jump-host tunnel, when the source uses one (§46). Kept on the handle so
+    /// its lifetime matches the pools and health can report the tunnel layer.
+    tunnel: Option<Arc<crate::tunnel::SshTunnel>>,
 }
 
 impl std::fmt::Debug for DataSourceHandle {
@@ -87,6 +90,11 @@ impl DataSourceHandle {
     /// Capacity of the write pool, or 0 when the source did not opt in.
     pub fn write_pool_capacity(&self) -> usize {
         self.write_pool_capacity
+    }
+
+    /// Jump-host tunnel, if this source uses one (§46).
+    pub fn tunnel(&self) -> Option<Arc<crate::tunnel::SshTunnel>> {
+        self.tunnel.clone()
     }
 }
 
@@ -151,6 +159,13 @@ impl DataSourceRegistry {
         let handle = self
             .get(id)
             .ok_or_else(|| PlatformError::DataSourceNotFound(id.to_string()))?;
+        // §46.6: a dead tunnel is reported as the tunnel layer, without paying a
+        // full DB timeout first. The prefix lets operators tell the two apart.
+        if let Some(tunnel) = handle.tunnel() {
+            if let crate::tunnel::TunnelState::Down { reason } = tunnel.state().await {
+                return Ok(HealthReport::unhealthy(format!("ssh_tunnel: {reason}")));
+            }
+        }
         let started = Instant::now();
         let probe = tokio::time::timeout(Duration::from_secs(5), handle.adapter.ping()).await;
         let elapsed = started.elapsed().as_millis() as u64;
@@ -187,8 +202,14 @@ impl DataSourceRegistry {
     ) -> Result<DataSourceHandle, PlatformError> {
         let key_version = credential_key_version(&spec.credential_ref);
         let fingerprint = fingerprint(spec, key_version);
-        self.register_from_spec_with_fingerprint(spec, resolver, fingerprint, key_version)
-            .await
+        self.register_from_spec_with_fingerprint(
+            spec,
+            resolver,
+            fingerprint,
+            key_version,
+            &RegistryOptions::from_env(),
+        )
+        .await
     }
 
     /// Like [`Self::register_from_spec`], but with the fingerprint and key
@@ -201,8 +222,14 @@ impl DataSourceRegistry {
         resolver: &dyn CredentialResolver,
         fingerprint: String,
         key_version: Option<i32>,
+        options: &RegistryOptions,
     ) -> Result<DataSourceHandle, PlatformError> {
         spec.validate()?;
+        // §46.6: build the tunnel first — both pools share it, and a jump-host
+        // failure must abort the build instead of falling back to a direct
+        // connection.
+        let tunnel = open_tunnel(spec, resolver, options).await?;
+        let tunnel_addr = tunnel.as_ref().map(|t| t.local_addr());
         // SQLite is a local file: no network credential is involved.
         let password = match spec.db_type {
             DatabaseType::Sqlite => None,
@@ -216,14 +243,20 @@ impl DataSourceRegistry {
         // read-only pool (`create_if_missing(false)`), so the writable pool
         // has to create it first.
         let write_adapter = if spec.write_enabled {
-            Some(build_adapter(spec, secret, false).await?)
+            Some(build_adapter(spec, secret, false, tunnel_addr).await?)
         } else {
             None
         };
         // §20.2 #3: the read path stays read-only even on a source that opted
         // into writes — `write_enabled` is permission to add a *second* pool,
         // not to loosen the one every read tool uses.
-        let adapter = build_adapter(spec, secret, spec.readonly || spec.write_enabled).await?;
+        let adapter = build_adapter(
+            spec,
+            secret,
+            spec.readonly || spec.write_enabled,
+            tunnel_addr,
+        )
+        .await?;
 
         let handle = DataSourceHandle {
             id: spec.id.clone(),
@@ -240,6 +273,7 @@ impl DataSourceRegistry {
             } else {
                 0
             },
+            tunnel,
         };
         self.register(handle.clone());
         Ok(handle)
@@ -252,10 +286,12 @@ async fn build_adapter(
     spec: &DataSourceSpec,
     secret: &str,
     readonly: bool,
+    tunnel_addr: Option<std::net::SocketAddr>,
 ) -> Result<Arc<dyn DatabaseAdapter>, PlatformError> {
     Ok(match spec.db_type {
         DatabaseType::Postgres => {
-            let url = network_url("postgres", spec, secret, 5432)?;
+            let (host, port) = target_endpoint(spec, 5432, tunnel_addr);
+            let url = network_url("postgres", spec, secret, &host, port)?;
             let pool = sqlx::postgres::PgPoolOptions::new()
                 .max_connections(spec.pool.max_connections)
                 .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
@@ -269,7 +305,8 @@ async fn build_adapter(
             ))
         }
         DatabaseType::Mysql => {
-            let url = network_url("mysql", spec, secret, 3306)?;
+            let (host, port) = target_endpoint(spec, 3306, tunnel_addr);
+            let url = network_url("mysql", spec, secret, &host, port)?;
             let pool = sqlx::mysql::MySqlPoolOptions::new()
                 .max_connections(spec.pool.max_connections)
                 .acquire_timeout(Duration::from_secs(spec.pool.acquire_timeout_secs))
@@ -303,6 +340,109 @@ async fn build_adapter(
     })
 }
 
+/// Endpoint the pools actually dial: loopback when tunnelled, the configured
+/// host otherwise (§46.1 #2).
+fn target_endpoint(
+    spec: &DataSourceSpec,
+    default_port: u16,
+    tunnel_addr: Option<std::net::SocketAddr>,
+) -> (String, u16) {
+    match tunnel_addr {
+        Some(addr) => (addr.ip().to_string(), addr.port()),
+        None => (
+            spec.host.clone().unwrap_or_else(|| "localhost".into()),
+            spec.port.unwrap_or(default_port),
+        ),
+    }
+}
+
+/// Platform-level policy for SSH tunnels (§46.6). Read from the environment so
+/// every process (server, cli, admin) agrees on the switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistryOptions {
+    /// PLATFORM_SSH_TUNNEL_ENABLED (default false). When off, a stored tunnel is
+    /// a configuration error — never a silent fallback to a direct connection.
+    pub allow_ssh_tunnel: bool,
+    /// PLATFORM_ALLOW_INSECURE_SSH_HOST_KEY (default false): permits a missing
+    /// host-key pin. Each connection logs a warning when it is used.
+    pub allow_insecure_ssh_host_key: bool,
+}
+
+impl RegistryOptions {
+    pub fn from_env() -> Self {
+        Self {
+            allow_ssh_tunnel: env_flag("PLATFORM_SSH_TUNNEL_ENABLED"),
+            allow_insecure_ssh_host_key: env_flag("PLATFORM_ALLOW_INSECURE_SSH_HOST_KEY"),
+        }
+    }
+}
+
+impl Default for RegistryOptions {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+fn env_flag(name: &str) -> bool {
+    matches!(
+        std::env::var(name).ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "True")
+    )
+}
+
+/// Open the jump-host tunnel for a source, honouring the global switch.
+async fn open_tunnel(
+    spec: &DataSourceSpec,
+    resolver: &dyn CredentialResolver,
+    options: &RegistryOptions,
+) -> Result<Option<Arc<crate::tunnel::SshTunnel>>, PlatformError> {
+    let Some(tunnel) = &spec.ssh_tunnel else {
+        return Ok(None);
+    };
+    if !options.allow_ssh_tunnel {
+        return Err(PlatformError::Config(format!(
+            "data source `{}` uses an ssh tunnel but PLATFORM_SSH_TUNNEL_ENABLED is off",
+            spec.id
+        )));
+    }
+
+    // v1: the secret always comes from the encrypted column (§46.9).
+    let secret = resolver
+        .resolve_scoped(crate::crypto::SSH_SECRET_SCOPE, &spec.id, &tunnel.secret)
+        .await?;
+    let auth = match tunnel.auth {
+        crate::spec::SshAuthKind::Password => crate::tunnel::SshAuth::Password(secret),
+        crate::spec::SshAuthKind::PrivateKey => crate::tunnel::SshAuth::PrivateKey {
+            key: secret,
+            passphrase: None,
+        },
+    };
+    let cfg = crate::tunnel::SshTunnelConfig {
+        host: tunnel.host.clone(),
+        port: tunnel.port,
+        user: tunnel.user.clone(),
+        auth,
+        host_key_sha256: tunnel.host_key_sha256.clone(),
+        connect_timeout_secs: tunnel.connect_timeout_secs,
+        keepalive_secs: tunnel.keepalive_secs,
+        allow_insecure_host_key: options.allow_insecure_ssh_host_key,
+    };
+    let target_port = spec.port.unwrap_or(match spec.db_type {
+        DatabaseType::Mysql => 3306,
+        _ => 5432,
+    });
+    // Read pool + write pool + a little headroom (§5.4).
+    let max_channels = (spec.pool.max_connections as usize) * 2 + 4;
+    let tunnel = crate::tunnel::open(
+        &spec.id,
+        cfg,
+        spec.host.clone().unwrap_or_default(),
+        target_port,
+        max_channels,
+    )
+    .await?;
+    Ok(Some(tunnel))
+}
 /// Whether a registered handle must be replaced because its connection
 /// inputs changed (`docs/interfaces.md §9.5.1`). Pure so the reconcile loop
 /// can be unit-tested without opening a pool.
@@ -322,10 +462,9 @@ fn network_url(
     scheme: &str,
     spec: &DataSourceSpec,
     password: &str,
-    default_port: u16,
+    host: &str,
+    port: u16,
 ) -> Result<String, PlatformError> {
-    let host = spec.host.clone().unwrap_or_else(|| "localhost".into());
-    let port = spec.port.unwrap_or(default_port);
     let database = spec.database.clone().unwrap_or_default();
     let user = spec.username.clone().unwrap_or_default();
     Ok(format!(
@@ -476,6 +615,54 @@ mod tests {
         ));
     }
 
+    /// §46.6: with the global switch off a stored tunnel must fail the build,
+    /// never silently fall back to a direct connection.
+    #[tokio::test]
+    async fn tunnel_switch_off_fails_closed() {
+        let mut spec = DataSourceSpec::new(
+            "pg",
+            "t1",
+            DatabaseType::Postgres,
+            CredentialRef::Env {
+                var: "PG_TEST_MISSING".into(),
+            },
+        );
+        spec.host = Some("127.0.0.1".into());
+        spec.port = Some(1);
+        spec.database = Some("nope".into());
+        spec.username = Some("nobody".into());
+        spec.ssh_tunnel = Some(crate::spec::SshTunnelSpec {
+            host: "bastion.example.com".into(),
+            port: 22,
+            user: "gateway".into(),
+            auth: crate::spec::SshAuthKind::Password,
+            secret: CredentialRef::Env {
+                var: "SSH_PW".into(),
+            },
+            host_key_sha256: Some("SHA256:6H1L1Fb9qBp2KoCiEsW3NAAM1um3XcvCu9ibYLPG5ho".into()),
+            connect_timeout_secs: 10,
+            keepalive_secs: 30,
+        });
+
+        let registry = DataSourceRegistry::new();
+        let err = registry
+            .register_from_spec_with_fingerprint(
+                &spec,
+                &EnvResolver,
+                "fp".into(),
+                None,
+                &RegistryOptions {
+                    allow_ssh_tunnel: false,
+                    allow_insecure_ssh_host_key: false,
+                },
+            )
+            .await
+            .expect_err("must fail closed");
+        assert!(matches!(
+            err,
+            PlatformError::Config(ref m) if m.contains("PLATFORM_SSH_TUNNEL_ENABLED")
+        ));
+    }
     #[tokio::test]
     async fn fingerprint_change_marks_handle_for_reload() {
         let dir = tempfile::tempdir().unwrap();
@@ -495,7 +682,13 @@ mod tests {
         assert!(needs_reload(&handle, &format!("{expected}-changed")));
 
         let replaced = registry
-            .register_from_spec_with_fingerprint(&spec, &EnvResolver, "fp-2".into(), Some(3))
+            .register_from_spec_with_fingerprint(
+                &spec,
+                &EnvResolver,
+                "fp-2".into(),
+                Some(3),
+                &RegistryOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(replaced.fingerprint(), "fp-2");

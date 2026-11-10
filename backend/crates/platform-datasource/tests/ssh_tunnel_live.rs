@@ -133,3 +133,95 @@ async fn try_postgres_ssl_request(addr: std::net::SocketAddr) -> Result<u8, std:
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "read"))??;
     Ok(byte[0])
 }
+
+/// S3 end-to-end: a data source whose spec carries an SSH tunnel must reach
+/// Postgres **through** the jump host — the registry opens the tunnel, both
+/// pools point at loopback, and health reports the tunnel layer.
+#[tokio::test]
+#[ignore = "requires a live sshd (SSH_TUNNEL_* env) and a reachable PG"]
+async fn registry_reaches_postgres_through_the_tunnel() {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    use platform_core::DatabaseType;
+    use platform_datasource::{
+        fingerprint, CompositeResolver, CredentialCipher, CredentialRef, DataSourceRegistry,
+        DataSourceSpec, MasterKey, PoolConfig, RegistryOptions, SshAuthKind, SshTunnelSpec,
+        SSH_SECRET_SCOPE,
+    };
+    use secrecy::ExposeSecret;
+
+    let (ssh, target_host, target_port) = config();
+    let ssh_password = match &ssh.auth {
+        SshAuth::Password(p) => p.expose_secret().to_string(),
+        SshAuth::PrivateKey { .. } => panic!("this test uses password auth"),
+    };
+
+    let cipher = CredentialCipher::new(
+        MasterKey::from_base64(&STANDARD.encode([7u8; 32])).expect("test key"),
+    );
+    let ssh_secret = cipher
+        .encrypt_scoped(SSH_SECRET_SCOPE, "ds-live", &ssh_password)
+        .expect("encrypt ssh secret");
+    let resolver = CompositeResolver::new(
+        platform_datasource::EnvResolver,
+        None,
+        None,
+        true, // inline DB password for the local test
+    )
+    .with_cipher(cipher);
+
+    let mut spec = DataSourceSpec::new(
+        "ds-live",
+        "t1",
+        DatabaseType::Postgres,
+        CredentialRef::Inline {
+            value: std::env::var("SSH_TUNNEL_DB_PASSWORD").unwrap_or_else(|_| "postgres".into()),
+        },
+    );
+    spec.name = "live".into();
+    spec.host = Some(target_host);
+    spec.port = Some(target_port);
+    spec.database = Some(std::env::var("SSH_TUNNEL_DB_NAME").unwrap_or_else(|_| "platform".into()));
+    spec.username = Some(std::env::var("SSH_TUNNEL_DB_USER").unwrap_or_else(|_| "postgres".into()));
+    spec.pool = PoolConfig {
+        max_connections: 2,
+        acquire_timeout_secs: 5,
+    };
+    spec.ssh_tunnel = Some(SshTunnelSpec {
+        host: ssh.host,
+        port: ssh.port,
+        user: ssh.user,
+        auth: SshAuthKind::Password,
+        secret: ssh_secret,
+        host_key_sha256: ssh.host_key_sha256,
+        connect_timeout_secs: ssh.connect_timeout_secs,
+        keepalive_secs: ssh.keepalive_secs,
+    });
+
+    let registry = DataSourceRegistry::new();
+    let expected = fingerprint(&spec, None);
+    let handle = registry
+        .register_from_spec_with_fingerprint(
+            &spec,
+            &resolver,
+            expected,
+            None,
+            &RegistryOptions {
+                allow_ssh_tunnel: true,
+                allow_insecure_ssh_host_key: false,
+            },
+        )
+        .await
+        .expect("registry builds a tunneled pool");
+
+    assert!(handle.tunnel().is_some(), "handle must carry the tunnel");
+    assert_eq!(handle.tunnel().unwrap().state().await, TunnelState::Up);
+    handle
+        .adapter()
+        .ping()
+        .await
+        .expect("ping through the tunnel");
+
+    let health = registry.health_check("ds-live").await.expect("health");
+    assert_eq!(health.status, platform_core::HealthStatus::Healthy);
+}
