@@ -8,6 +8,7 @@ pub mod credential;
 pub mod crypto;
 pub mod registry;
 pub mod spec;
+pub mod tunnel;
 
 pub use adapter::{
     DatabaseAdapter, MetadataColumn, MetadataForeignKey, MetadataIndex, MetadataPage, QueryLimits,
@@ -23,3 +24,4 @@ pub use crypto::{
 };
 pub use registry::{needs_reload, DataSourceHandle, DataSourceRegistry};
 pub use spec::{fingerprint, DataSourceSpec, PoolConfig};
+pub use tunnel::{reconnect_backoff, SshAuth, SshTunnel, SshTunnelConfig, TunnelState};

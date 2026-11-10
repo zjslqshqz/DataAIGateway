@@ -26,6 +26,7 @@ tracing = { workspace = true }
 # dependency graph (via rustls) so this adds no new download.
 ring = "0.17"
 base64 = "0.22"
+russh = { workspace = true }
 
 [dev-dependencies]
 testcontainers = { workspace = true }

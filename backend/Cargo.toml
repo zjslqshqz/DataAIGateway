@@ -32,6 +32,10 @@ rmcp = { version = "3.9", default-features = false, features = ["server", "trans
 # "visitor" enables the AST Visitor used by the read-only SQL guard (BE-03).
 sqlparser = { version = "0.63", features = ["visitor"] }
 arc-swap = "1"
+# SSH jump-host client for data-source tunnels (interfaces §46).
+# Pinned exactly: the 0.65 line depends on pre-release crypto crates
+# (rsa 0.10-rc / ssh-key 0.7-rc / pkcs1 0.8-rc) — see docs/spike-ssh-tunnel.md.
+russh = { version = "=0.65.1", default-features = false, features = ["ring", "rsa"] }
 notify = "8"
 thiserror = "2"
 anyhow = "1"
