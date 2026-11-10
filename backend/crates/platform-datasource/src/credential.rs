@@ -90,6 +90,23 @@ pub trait CredentialResolver: Send + Sync {
         let _ = datasource_id;
         self.resolve(reference).await
     }
+
+    /// Resolve a secret bound to a **purpose scope** (§46.4).
+    ///
+    /// Only encrypted references can be scoped; the default is "not supported"
+    /// so a resolver that predates scopes fails closed instead of silently
+    /// falling back to the unscoped AAD.
+    async fn resolve_scoped(
+        &self,
+        scope: &str,
+        datasource_id: &str,
+        reference: &CredentialRef,
+    ) -> Result<SecretString, PlatformError> {
+        let _ = (scope, datasource_id, reference);
+        Err(PlatformError::CredentialNotFound(
+            "this resolver does not support purpose-scoped secrets".into(),
+        ))
+    }
 }
 
 /// Resolves `Env` references; the only backend usable with no infrastructure.
@@ -351,6 +368,26 @@ impl CredentialResolver for CompositeResolver {
         }
         self.resolve(reference).await
     }
+
+    async fn resolve_scoped(
+        &self,
+        scope: &str,
+        datasource_id: &str,
+        reference: &CredentialRef,
+    ) -> Result<SecretString, PlatformError> {
+        match (&self.encrypted, reference) {
+            (Some(resolver), CredentialRef::Encrypted { .. }) => {
+                resolver.decrypt_scoped(scope, datasource_id, reference)
+            }
+            (None, CredentialRef::Encrypted { .. }) => Err(PlatformError::CredentialNotFound(
+                "encrypted credentials are not configured (no master key)".into(),
+            )),
+            // v1: SSH secrets only come from the encrypted column (§46.9).
+            (_, other) => Err(PlatformError::CredentialNotFound(format!(
+                "scoped secrets support encrypted references only, got {other:?}"
+            ))),
+        }
+    }
 }
 
 /// Resolves `Encrypted` references with the platform master key (`§9.2`).
@@ -367,6 +404,18 @@ impl EncryptedResolver {
 impl std::fmt::Debug for EncryptedResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EncryptedResolver").finish_non_exhaustive()
+    }
+}
+
+impl EncryptedResolver {
+    /// Decrypt a secret that was sealed with a purpose scope (§46.4).
+    pub fn decrypt_scoped(
+        &self,
+        scope: &str,
+        datasource_id: &str,
+        reference: &CredentialRef,
+    ) -> Result<SecretString, PlatformError> {
+        self.cipher.decrypt_scoped(scope, datasource_id, reference)
     }
 }
 

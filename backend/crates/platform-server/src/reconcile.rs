@@ -46,6 +46,8 @@ pub async fn reconcile_datasources(
     open_timeout: Duration,
 ) -> ReconcileReport {
     let mut report = ReconcileReport::default();
+    // §46.6 开关在每轮读取一次：改环境变量需重启进程，避免运行中悄悄放行。
+    let options = platform_datasource::RegistryOptions::from_env();
 
     let records = match storage.datasources().list_all_enabled().await {
         Ok(records) => records,
@@ -89,6 +91,7 @@ pub async fn reconcile_datasources(
                 resolver,
                 desired_fingerprint,
                 record.key_version,
+                &options,
             ),
         )
         .await;

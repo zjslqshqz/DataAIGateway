@@ -5,7 +5,9 @@
 //! exactly one place.
 
 use platform_core::PlatformError;
-use platform_datasource::{parse_credential_ref, DataSourceSpec, PoolConfig};
+use platform_datasource::{
+    parse_credential_ref, CredentialRef, DataSourceSpec, PoolConfig, SshTunnelJson, SshTunnelSpec,
+};
 use platform_storage::DataSourceRecord;
 
 /// Translate a stored row into a [`DataSourceSpec`], parsing the opaque
@@ -33,9 +35,40 @@ pub fn spec_from_record(
     spec.write_enabled = record.write_enabled;
     spec.allowed_schemas = record.allowed_schemas.clone();
     spec.statement_timeout_secs = statement_timeout_secs;
+    spec.ssh_tunnel = ssh_tunnel_from_record(record)?;
     Ok(spec)
 }
 
+/// Rebuild the tunnel spec from the two columns (§46.3). The secret column holds
+/// a serialised `CredentialRef` envelope; decryption happens in the registry,
+/// through the resolver, so no key material is needed here.
+fn ssh_tunnel_from_record(
+    record: &DataSourceRecord,
+) -> Result<Option<SshTunnelSpec>, PlatformError> {
+    let Some(value) = &record.ssh_tunnel else {
+        return Ok(None);
+    };
+    let Some(secret) = record.ssh_secret_enc.as_deref() else {
+        return Err(PlatformError::Config(format!(
+            "data source `{}` has ssh_tunnel without ssh_secret_enc",
+            record.id
+        )));
+    };
+    let parsed: SshTunnelJson = serde_json::from_value(value.clone())
+        .map_err(|e| PlatformError::Config(format!("invalid ssh_tunnel JSON: {e}")))?;
+    let reference: CredentialRef = serde_json::from_str(secret)
+        .map_err(|e| PlatformError::Config(format!("invalid ssh_secret_enc: {e}")))?;
+    Ok(Some(SshTunnelSpec {
+        host: parsed.host,
+        port: parsed.port,
+        user: parsed.user,
+        auth: parsed.auth,
+        secret: reference,
+        host_key_sha256: parsed.host_key_sha256,
+        connect_timeout_secs: parsed.connect_timeout_secs,
+        keepalive_secs: parsed.keepalive_secs,
+    }))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

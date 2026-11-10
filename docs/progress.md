@@ -1166,6 +1166,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **真机用例 3 条**（`tests/ssh_tunnel_live.rs`，`--ignored` + `SSH_TUNNEL_*` 环境）：① 经真实 sshd 转发到 PG16 并拿回 `SSLRequest` 应答；② 错指纹 ⇒ `SshTunnelUnreachable("ds-live")`；③ 运行中重启跳板机 ⇒ 固定本地端口上自愈（实测 14.68s 恢复，未重建监听端口）。
     - **未执行**：接入 `DataSourceSpec`/`build_adapter`（S3）、管理面（S4）、`sqlx` 池经隧道（S5）。
 
+124. **SSH 隧道 S3：接线（2026-11-10）**：`DataSourceSpec` 新增 `ssh_tunnel: Option<SshTunnelSpec>`（`secret` 为 `CredentialRef`，与 DB 口令同一套解析/轮换）；`fingerprint` 追加 `ssh_tunnel` 规范化块与 `ssh_secret_digest`（sha256 序列化信封，AEAD 新 nonce ⇒ 重存即重建）。`DataSourceHandle` 持有 `Arc<SshTunnel>`；`register_from_spec_with_fingerprint` 先建隧道再建读写两池，两池都指向 `127.0.0.1:<临时端口>`；`health_check` 在隧道 `Down` 时直接返回 `ssh_tunnel: <reason>`，不打 DB。新增 `RegistryOptions`（`PLATFORM_SSH_TUNNEL_ENABLED` / `PLATFORM_ALLOW_INSECURE_SSH_HOST_KEY`，默认均 false），**关闭时建池失败（fail-closed，绝不回落直连）**；reconcile 每轮读取一次。`CredentialResolver` 新增默认方法 `resolve_scoped`（默认 `CredentialNotFound`，防静默退化），`CompositeResolver` 委托 `EncryptedResolver::decrypt_scoped`。管理面 `spec_from_record` 从两列重建隧道 spec。
+    - **验证**：`fmt` / `clippy -D warnings` / `check --workspace --all-targets` / `cargo test --workspace`（54 suite）全绿；`cargo audit` exit 0。
+    - **新增单测**：指纹随隧道/密钥/指纹 pin 变化、无关字段不变；sqlite+隧道 ⇒ `Config`；开关关闭 ⇒ `Config`（fail-closed）。
+    - **真机 4/4**（真实 sshd + PG16，`--ignored`）：`registry_reaches_postgres_through_the_tunnel`（registry 建隧道池 → `ping` 通 → `health_check` = Healthy）、字节转发、错指纹拒绝、跳板机重启自愈。
+    - **已知限制**：S3 暂不支持私钥 passphrase（单列只放一个信封，需第二列或信封扩容）；已记入计划书 §13 Q7，S4 前定。
+
 ---
 
 ## 8. 配置与环境变量

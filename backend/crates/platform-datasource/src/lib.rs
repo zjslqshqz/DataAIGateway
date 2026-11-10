@@ -22,6 +22,8 @@ pub use crypto::{
     parse_master_key, CredentialCipher, MasterKey, DB_CREDENTIAL_SCOPE, DEFAULT_KEY_VERSION,
     MASTER_KEY_ENV, MASTER_KEY_FILE_ENV, MASTER_KEY_VERSION_ENV, SSH_SECRET_SCOPE,
 };
-pub use registry::{needs_reload, DataSourceHandle, DataSourceRegistry};
-pub use spec::{fingerprint, DataSourceSpec, PoolConfig};
+pub use registry::{needs_reload, DataSourceHandle, DataSourceRegistry, RegistryOptions};
+pub use spec::{
+    fingerprint, DataSourceSpec, PoolConfig, SshAuthKind, SshTunnelJson, SshTunnelSpec,
+};
 pub use tunnel::{reconnect_backoff, SshAuth, SshTunnel, SshTunnelConfig, TunnelState};
