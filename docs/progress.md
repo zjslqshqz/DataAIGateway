@@ -1182,6 +1182,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **未覆盖**：`health_check` 的 `Down` 短路（需连续 10 次失败 ≈70s 才会置 Down，S5 未等）；并发 `max_connections` 级别的吞吐压测；镜像 / 部署。
     - **运维前提复述**：跳板机需 `AllowTcpForwarding local`（默认 `no` 会静默拒转发，见 `docs/spike-ssh-tunnel.md §3.2`）。
 
+127. **SSH 隧道 S6：前端（2026-11-10）**：`types/datasource.ts` 新增 `SshTunnel` 与 `ssh_tunnel` / `has_ssh_secret` 字段；`DataSourceForm` 增加「SSH 隧道（可选）」区（开关 / 跳板机 host+port / user / 认证方式 / 密码或私钥+口令 / 主机密钥指纹 / 握手上限 / 保活），sqlite 下整块隐藏；密钥是只写字段（编辑时留空 = 沿用，提示「留空则不修改」），关闭开关即 `ssh_tunnel: null`（清空回直连）；i18n 中英 24 个键；新增 `e2e/24-ssh-tunnel.spec.ts`（UI 填写 → 保存 → 用 API 断言非密字段与 `has_ssh_secret`，并断言响应不含 `ssh_password`/`ciphertext`/`nonce`）。`deploy/ci/local-all.sh` 的 e2e 栈补 `PLATFORM_SSH_TUNNEL_ENABLED=true`（否则录入隧道会 400）。
+    - **验证**：`corepack pnpm --dir frontend verify` 全绿（format / lint / stylelint / type-check / build）；真栈 e2e **1 passed（6.7s）**（PG16 + platform-server + Vite + Chromium，`--no-deps --workers=1`）；`bash -n deploy/ci/local-all.sh` OK。
+    - **环境**：工具链镜像补齐 Playwright 的 Chromium 系统库（此前 e2e 报 `libglib-2.0.so.0` 缺失），镜像为本地 gitignored 资产，不入库。
+    - **未执行**：全量 e2e 套件（只跑受影响的 24 号 spec）、其他浏览器（仅 chromium）。
+
 ---
 
 ## 8. 配置与环境变量

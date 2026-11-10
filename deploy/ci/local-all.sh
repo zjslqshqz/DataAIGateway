@@ -174,6 +174,8 @@ step_e2e() {
   PLATFORM_MASTER_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
   PLATFORM_BOOTSTRAP_ADMIN_USERNAME=admin \
   PLATFORM_BOOTSTRAP_ADMIN_PASSWORD=admin123 \
+  # §46：e2e 需要能写入带隧道的数据源（只放行写入，真实连通由真机用例覆盖）
+  PLATFORM_SSH_TUNNEL_ENABLED=true \
   ./backend/target/debug/platform-server -f config/default.yaml \
     >"$LOG_DIR/platform-server.log" 2>&1 &
   server_pid=$!

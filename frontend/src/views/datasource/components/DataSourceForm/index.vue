@@ -127,6 +127,97 @@
         </a-collapse-panel>
       </a-collapse>
 
+      <template v-if="form.db_type !== 'sqlite'">
+        <a-divider orientation="left">{{ $t('datasource.sectionSshTunnel') }}</a-divider>
+        <a-form-item :label="$t('datasource.sshEnabled')" :help="$t('datasource.sshEnabledHint')">
+          <a-switch v-model:checked="sshEnabled" data-testid="ds-ssh-enabled" />
+        </a-form-item>
+        <template v-if="sshEnabled">
+          <a-row :gutter="12">
+            <a-col :span="16">
+              <a-form-item :label="$t('datasource.sshHost')">
+                <a-input v-model:value="ssh.host" data-testid="ds-ssh-host" />
+              </a-form-item>
+            </a-col>
+            <a-col :span="8">
+              <a-form-item :label="$t('datasource.sshPort')">
+                <a-input-number
+                  v-model:value="ssh.port"
+                  data-testid="ds-ssh-port"
+                  :min="1"
+                  :max="65535"
+                  style="width: 100%"
+                />
+              </a-form-item>
+            </a-col>
+          </a-row>
+          <a-form-item :label="$t('datasource.sshUser')">
+            <a-input v-model:value="ssh.user" data-testid="ds-ssh-user" />
+          </a-form-item>
+          <a-form-item :label="$t('datasource.sshAuth')">
+            <a-radio-group v-model:value="ssh.auth" data-testid="ds-ssh-auth">
+              <a-radio-button value="password">{{ $t('datasource.sshAuthPassword') }}</a-radio-button>
+              <a-radio-button value="private_key">{{ $t('datasource.sshAuthKey') }}</a-radio-button>
+            </a-radio-group>
+          </a-form-item>
+          <a-form-item
+            v-if="ssh.auth === 'password'"
+            :label="$t('datasource.sshPassword')"
+            :help="sshSecretHint"
+          >
+            <a-input-password
+              v-model:value="sshPassword"
+              autocomplete="new-password"
+              data-testid="ds-ssh-password"
+              :placeholder="sshSecretPlaceholder"
+            />
+          </a-form-item>
+          <template v-else>
+            <a-form-item :label="$t('datasource.sshPrivateKey')" :help="sshSecretHint">
+              <a-textarea
+                v-model:value="sshPrivateKey"
+                :rows="4"
+                data-testid="ds-ssh-private-key"
+                :placeholder="sshSecretPlaceholder"
+              />
+            </a-form-item>
+            <a-form-item :label="$t('datasource.sshPassphrase')" :help="$t('datasource.sshPassphraseHint')">
+              <a-input-password v-model:value="sshPassphrase" data-testid="ds-ssh-passphrase" />
+            </a-form-item>
+          </template>
+          <a-form-item :label="$t('datasource.sshHostKey')" :help="$t('datasource.sshHostKeyHint')">
+            <a-input
+              v-model:value="ssh.host_key_sha256"
+              placeholder="SHA256:..."
+              data-testid="ds-ssh-host-key"
+            />
+          </a-form-item>
+          <a-row :gutter="12">
+            <a-col :span="12">
+              <a-form-item :label="$t('datasource.sshConnectTimeout')">
+                <a-input-number
+                  v-model:value="ssh.connect_timeout_secs"
+                  :min="1"
+                  :max="10"
+                  style="width: 100%"
+                  data-testid="ds-ssh-timeout"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col :span="12">
+              <a-form-item :label="$t('datasource.sshKeepalive')">
+                <a-input-number
+                  v-model:value="ssh.keepalive_secs"
+                  :min="0"
+                  :max="300"
+                  style="width: 100%"
+                  data-testid="ds-ssh-keepalive"
+                />
+              </a-form-item>
+            </a-col>
+          </a-row>
+        </template>
+      </template>
       <a-divider orientation="left">{{ $t('datasource.poolConfig') }}</a-divider>
       <a-row :gutter="12">
         <a-col :span="12">
@@ -198,6 +289,7 @@ import type {
   DataSource,
   DataSourcePayload,
   DataSourceType,
+  SshTunnel,
   TestConnectionResult,
 } from '@/types/datasource'
 
@@ -217,6 +309,27 @@ const mode = ref<CredentialMode>('password')
 const password = ref('')
 const advancedOpen = ref<string[]>([])
 const cred = reactive({ var: '', path: '', key: '', namespace: '', name: '' })
+const sshEnabled = ref(false)
+const ssh = reactive<SshTunnel>({
+  host: '',
+  port: 22,
+  user: '',
+  auth: 'password',
+  host_key_sha256: '',
+  connect_timeout_secs: 10,
+  keepalive_secs: 30,
+})
+const sshPassword = ref('')
+const sshPrivateKey = ref('')
+const sshPassphrase = ref('')
+
+const hasStoredSshSecret = computed(() => Boolean(props.editing?.has_ssh_secret))
+const sshSecretPlaceholder = computed(() =>
+  hasStoredSshSecret.value ? t('datasource.sshSecretKeepPlaceholder') : '',
+)
+const sshSecretHint = computed(() =>
+  hasStoredSshSecret.value ? t('datasource.sshSecretKeepHint') : undefined,
+)
 
 const isEditing = computed(() => !!props.editing)
 const hasStoredPassword = computed(() => Boolean(props.editing?.has_password))
@@ -277,6 +390,22 @@ watch(
     cred.key = (r.key as string) ?? ''
     cred.namespace = (r.namespace as string) ?? ''
     cred.name = (r.name as string) ?? ''
+
+    // §46：编辑时回填非密字段；密钥永不回显，留空即沿用。
+    const tunnel = props.editing?.ssh_tunnel ?? null
+    sshEnabled.value = Boolean(tunnel)
+    Object.assign(ssh, {
+      host: tunnel?.host ?? '',
+      port: tunnel?.port ?? 22,
+      user: tunnel?.user ?? '',
+      auth: tunnel?.auth ?? 'password',
+      host_key_sha256: tunnel?.host_key_sha256 ?? '',
+      connect_timeout_secs: tunnel?.connect_timeout_secs ?? 10,
+      keepalive_secs: tunnel?.keepalive_secs ?? 30,
+    })
+    sshPassword.value = ''
+    sshPrivateKey.value = ''
+    sshPassphrase.value = ''
   },
 )
 
@@ -359,6 +488,30 @@ function buildPayload(): DataSourcePayload {
   } else {
     payload.credential_ref = buildCredentialRef()
   }
+  if (form.db_type === 'sqlite') {
+    // SQLite is a local file — a tunnel is a 400 on the server (§46.2).
+    payload.ssh_tunnel = null
+  } else if (sshEnabled.value) {
+    payload.ssh_tunnel = {
+      host: ssh.host,
+      port: ssh.port ?? 22,
+      user: ssh.user,
+      auth: ssh.auth,
+      host_key_sha256: ssh.host_key_sha256 || undefined,
+      connect_timeout_secs: ssh.connect_timeout_secs ?? 10,
+      keepalive_secs: ssh.keepalive_secs ?? 30,
+    }
+    // 密钥是只写字段：留空 = 沿用已存（§46.1 #4）。
+    if (ssh.auth === 'password') {
+      if (sshPassword.value) payload.ssh_password = sshPassword.value
+    } else if (sshPrivateKey.value) {
+      payload.ssh_private_key = sshPrivateKey.value
+      if (sshPassphrase.value) payload.ssh_private_key_passphrase = sshPassphrase.value
+    }
+  } else {
+    // 显式关闭 = 清空隧道，回到直连。
+    payload.ssh_tunnel = null
+  }
   return payload
 }
 
@@ -371,6 +524,21 @@ async function onSave() {
     await formRef.value?.validate()
   } catch {
     return
+  }
+  if (sshEnabled.value) {
+    if (!ssh.host.trim() || !ssh.user.trim()) {
+      message.error(t('datasource.sshRequired'))
+      return
+    }
+    if (!ssh.host_key_sha256?.trim()) {
+      message.error(t('datasource.sshHostKeyRequired'))
+      return
+    }
+    const hasNewSecret = ssh.auth === 'password' ? Boolean(sshPassword.value) : Boolean(sshPrivateKey.value)
+    if (!hasStoredSshSecret.value && !hasNewSecret) {
+      message.error(t('datasource.sshSecretRequired'))
+      return
+    }
   }
   if (mode.value === 'password' && !isEditing.value && !password.value) {
     message.error(t('datasource.passwordRequired'))
