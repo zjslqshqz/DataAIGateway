@@ -1187,6 +1187,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **环境**：工具链镜像补齐 Playwright 的 Chromium 系统库（此前 e2e 报 `libglib-2.0.so.0` 缺失），镜像为本地 gitignored 资产，不入库。
     - **未执行**：全量 e2e 套件（只跑受影响的 24 号 spec）、其他浏览器（仅 chromium）。
 
+128. **SSH 隧道收尾（2026-11-10）**：补齐 S5 遗留的「隧道 Down 时健康短路」用例 `health_short_circuits_when_tunnel_is_down`（真机：编排方启测 2s 后停掉 sshd，健康检查在下一次轮询即返回 `ssh_tunnel: …`，实测 5.12s 内判定，无需等 10 次失败退避）。**Down 在会话断开时立即置位**，10 次失败只用于细化 `reason`——这一点已写进用例注释，避免后人误以为要等 78s。
+    - **本功能遗留清单（后续可选，不阻塞发布）**：① 隧道 `Down` 期间池内已有连接的行为只做了 `ping` 级验证，未做并发查询压测；② 全量 e2e 与多浏览器（仅 chromium）未纳入常态；③ 镜像 / K8s 部署链路未单独验证（纯 Rust 依赖，无新系统包）；④ 跳板机运维前提 `AllowTcpForwarding local` + `PermitOpen` 需写入部署 runbook；⑤ `russh` 链上 3 个 RC 依赖，升级须重跑 `docs/spike-ssh-tunnel.md §3` 六条。
+    - **验证**：`cargo fmt` / `clippy -D warnings` / `cargo test --workspace` 全绿；新增用例真机实跑 **ok（5.12s）**，其余 3 条真机用例在 S5（#126）已分别验证；**全量 e2e 44 passed / 12 skipped / 0 failed（2.9m，全新库 + chromium）**。
+    - **环境注意（本次踩到）**：e2e 的 `platform-server` 必须与 PG 同网络命名空间（容器里用 `--network host`），否则 18/23 号 spec 里 `host=127.0.0.1` 的数据源连不上 PG，工具列表缺 `<ds>_list_tables`，表现为 404 假失败。改网络后两条 spec 立即转绿。
+
 ---
 
 ## 8. 配置与环境变量
