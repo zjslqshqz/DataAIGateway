@@ -1172,6 +1172,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **真机 4/4**（真实 sshd + PG16，`--ignored`）：`registry_reaches_postgres_through_the_tunnel`（registry 建隧道池 → `ping` 通 → `health_check` = Healthy）、字节转发、错指纹拒绝、跳板机重启自愈。
     - **已知限制**：S3 暂不支持私钥 passphrase（单列只放一个信封，需第二列或信封扩容）；已记入计划书 §13 Q7，S4 前定。
 
+125. **SSH 隧道 S4：管理面（2026-11-10）**：`DataSourceUpsertRequest` / `DataSourceTestRequest` 接受 `ssh_tunnel` + 三个只写入站字段（`ssh_password` / `ssh_private_key` / `ssh_private_key_passphrase`）；`DataSourceDto` 新增 `ssh_tunnel`（只含非密字段）与 `has_ssh_secret`，不回显任何密钥。校验按 §46.2 映射成 **400 `invalid_argument`**（sqlite+隧道、pin 形状、auth 枚举、超时/keepalive 越界、私钥不可解析）；**开关关闭时写入即 400**（§46.6）。更新语义：不传新密钥则沿用已存密文（且 `auth` 变化必须给新密钥，否则 400）；不传 `ssh_tunnel` 则清空三列（回到直连）——修掉了 S1 遗留的「编辑即清空隧道」隐患。审计快照只记 `ssh_tunnel` 非密字段与 `has_ssh_secret`。**Q7 已决**：私钥 passphrase 在写入时解析并**规范化为无加密 PEM** 后再 AES-GCM 加密存储（`normalize_private_key`），passphrase 本身不落库，因而不需要第二列。
+    - **验证**：`fmt` / `clippy -D warnings` / `check --workspace --all-targets` / `cargo test --workspace`（54 suite）全绿；`cargo audit` exit 0；真 PG16 `platform-admin --test datasource_http` **3/3**（新增 2 例：建源+脱敏+更新保留+清空、三类 400）。
+    - **反向用例**：把「无新密钥时沿用已存密文」改成写 `None` 后，`create_with_tunnel_persists_and_redacts` **FAILED**（更新把隧道密钥清空 = 静默失效）；恢复后通过。
+    - **未执行**：前端表单 / i18n / e2e（S6）、`sqlx` 池经隧道在跳板机重启后的曲线（S5）。
+
 ---
 
 ## 8. 配置与环境变量

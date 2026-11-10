@@ -384,6 +384,36 @@ pub struct DataSourceUpsertRequest {
     /// Free-text tags (§36); normalised to lowercase, deduplicated.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Jump-host tunnel (§46). Absent or `null` clears it (direct connection).
+    #[serde(default)]
+    pub ssh_tunnel: Option<SshTunnelUpsert>,
+    /// SSH password — **inbound only**. Absent/empty keeps the stored secret.
+    #[serde(default)]
+    pub ssh_password: Option<String>,
+    /// SSH private key (OpenSSH/PEM) — **inbound only**.
+    #[serde(default)]
+    pub ssh_private_key: Option<String>,
+    /// Passphrase for an encrypted private key — **inbound only**; consumed at
+    /// validation time and never stored (§46.1).
+    #[serde(default)]
+    pub ssh_private_key_passphrase: Option<String>,
+}
+
+/// Inbound jump-host shape (§46.1). Field requirements live in
+/// `platform-datasource` (§46.2); this struct only carries them.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SshTunnelUpsert {
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    pub user: String,
+    pub auth: String,
+    #[serde(default)]
+    pub host_key_sha256: Option<String>,
+    #[serde(default)]
+    pub connect_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub keepalive_secs: Option<u64>,
 }
 
 impl DataSourceUpsertRequest {
@@ -470,6 +500,14 @@ pub struct DataSourceTestRequest {
     pub readonly: bool,
     #[serde(default)]
     pub allowed_schemas: Vec<String>,
+    #[serde(default)]
+    pub ssh_tunnel: Option<SshTunnelUpsert>,
+    #[serde(default)]
+    pub ssh_password: Option<String>,
+    #[serde(default)]
+    pub ssh_private_key: Option<String>,
+    #[serde(default)]
+    pub ssh_private_key_passphrase: Option<String>,
 }
 
 /// Enable / disable body for `PATCH /api/v1/datasources/:id`.
@@ -506,12 +544,17 @@ pub struct DataSourceDto {
     /// Whether an encrypted credential is stored. The plaintext `password` is
     /// never echoed.
     pub has_password: bool,
+    /// Jump-host config (§46.1). Never carries the secret.
+    pub ssh_tunnel: Option<Value>,
+    /// Whether an encrypted SSH secret is stored (§46.1).
+    pub has_ssh_secret: bool,
     pub health: Option<HealthReport>,
 }
 
 impl DataSourceDto {
     pub fn from_record(record: DataSourceRecord, health: Option<HealthReport>) -> Self {
         let has_password = record.has_password();
+        let has_ssh_secret = record.ssh_secret_enc.is_some();
         Self {
             id: record.id,
             tenant_id: record.tenant_id,
@@ -531,6 +574,8 @@ impl DataSourceDto {
             created_at: record.created_at,
             updated_at: record.updated_at,
             has_password,
+            ssh_tunnel: record.ssh_tunnel,
+            has_ssh_secret,
             health,
         }
     }
@@ -1348,6 +1393,10 @@ mod tests {
             write_enabled: false,
             allowed_schemas: vec![],
             tags: Vec::new(),
+            ssh_tunnel: None,
+            ssh_password: None,
+            ssh_private_key: None,
+            ssh_private_key_passphrase: None,
         };
         assert!(req.validate_credential_ref(false).is_err());
     }
@@ -1369,6 +1418,10 @@ mod tests {
             write_enabled: false,
             allowed_schemas: vec![],
             tags: Vec::new(),
+            ssh_tunnel: None,
+            ssh_password: None,
+            ssh_private_key: None,
+            ssh_private_key_passphrase: None,
         };
         assert!(req.validate_credential_ref(false).is_ok());
     }
@@ -1390,6 +1443,10 @@ mod tests {
             write_enabled: false,
             allowed_schemas: vec![],
             tags: Vec::new(),
+            ssh_tunnel: None,
+            ssh_password: None,
+            ssh_private_key: None,
+            ssh_private_key_passphrase: None,
         };
         assert_eq!(req.password(), None);
         req.password = Some(String::new());
@@ -1415,6 +1472,10 @@ mod tests {
             write_enabled: false,
             allowed_schemas: vec![],
             tags: Vec::new(),
+            ssh_tunnel: None,
+            ssh_password: None,
+            ssh_private_key: None,
+            ssh_private_key_passphrase: None,
         };
         assert!(req.validate_credential_ref(false).is_ok());
     }

@@ -443,7 +443,7 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 | **S0** | Spike：`russh` 在 `rust:1.94-slim` 内编译 + 最小隧道跑通 + `cargo audit` / 体积测量 | `docs/` 下新增的 spike 结论文档（版本钉死 + 依赖增量，S0 交付物） | — |
 | **S1** | 迁移 021 + 存储读写 + 加解密作用域 + `reencrypt` 覆盖 + `PlatformError::SshTunnelUnreachable` 与 502 映射 + `ErrorCode` 新枚举项（§45 词表 19 → 20） | 存储层 + `platform-core` 用例绿 | S0（契约 §46 已冻结） |
 
-> 进度：**S0、S1、S2、S3 已完成**（`progress.md §7 #121`–`#124`）。S1 的 `ssh_secret_enc` 存 `CredentialRef::Encrypted` 的 JSON 序列化（ciphertext + nonce + key_version），与 `credential_ref` 同构；`ssh_key_version` 冗余列供按版本扫描。
+> 进度：**S0、S1、S2、S3、S4 已完成**（`progress.md §7 #121`–`#125`）。S1 的 `ssh_secret_enc` 存 `CredentialRef::Encrypted` 的 JSON 序列化（ciphertext + nonce + key_version），与 `credential_ref` 同构；`ssh_key_version` 冗余列供按版本扫描。
 | **S2** | `tunnel.rs`：配置校验、握手、host-key pin、accept/supervise、指标 | 单测 + 一个「本地 sshd 容器」最小用例 | S1 |
 | **S3** | 接线：`spec`/`fingerprint`/`build_adapter`/`handle`/health/reconcile/开关 | 真机 AC-2 绿 | S2 |
 | **S4** | 管理面：DTO、校验、`test`/`test_unsaved`、审计脱敏 | `datasource_http` 全绿 | S3 |
@@ -487,7 +487,7 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 | Q4 | 是否为隧道失败新增 §45 业务码 | 复用 `database_error` / 新增 | **已决（2026-11-10）：新增** `ssh_tunnel_unreachable`（502 / `retryable=true` / `details.datasource_id`），随 §46 冻结，词表 19 → 20 |
 | Q5 | 是否引入 `tls_server_name` 以恢复证书主机名校验 | v1 不做 | 作为隧道模式的后续增强，单独 PR |
 | Q6 | 是否允许「首次信任」主机密钥（TOFU） | 否 / 开关控制 | v1 否；只留不安全开关，且默认关 |
-| Q7 | 私钥 passphrase 存哪 | 第二列 / 信封内嵌 / 不支持 | **当前不支持**（S3）：单列只放一个密文信封；S4 前决定是否加 `ssh_passphrase_enc` 列 |
+| Q7 | 私钥 passphrase 存哪 | 第二列 / 信封内嵌 / 不支持 | **已决（S4）**：写入时解析并规范化为**无加密 PEM** 再整体加密存储（`normalize_private_key`），passphrase 不落库、不加列 |
 
 ## 13.1 决策记录
 

@@ -142,3 +142,167 @@ async fn cross_tenant_datasource_id_is_409_without_takeover() {
         .await
         .expect("cleanup tenant");
 }
+
+// ---------------------------------------------------------------------------
+// §46 SSH tunnel over the HTTP surface
+// ---------------------------------------------------------------------------
+
+const PIN: &str = "SHA256:6H1L1Fb9qBp2KoCiEsW3NAAM1um3XcvCu9ibYLPG5ho";
+
+fn tunnel_body(id: &str, with_secret: bool, with_tunnel: bool) -> Value {
+    let mut body = json!({
+        "id": id,
+        "name": "tunneled",
+        "db_type": "postgres",
+        "host": "pg.internal",
+        "port": 5432,
+        "database": "analytics",
+        "username": "reader",
+        "password": "db-pass",
+        "readonly": true,
+        "allowed_schemas": ["public"]
+    });
+    if with_tunnel {
+        body["ssh_tunnel"] = json!({
+            "host": "bastion.example.com",
+            "port": 22,
+            "user": "gateway",
+            "auth": "password",
+            "host_key_sha256": PIN,
+            "connect_timeout_secs": 1,
+            "keepalive_secs": 30
+        });
+    }
+    if with_secret {
+        body["ssh_password"] = json!("ssh-pass");
+    }
+    body
+}
+
+/// §46.1: the tunnel is accepted, the secret is stored, and **nothing secret**
+/// comes back in the response.
+#[tokio::test]
+async fn create_with_tunnel_persists_and_redacts() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    std::env::set_var("PLATFORM_SSH_TUNNEL_ENABLED", "true");
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let token = harness
+        .auth
+        .issue_token("t46-user", TEST_TENANT, Role::Admin, Vec::new())
+        .expect("token");
+    let id = format!("t46-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/datasources",
+        &token,
+        Some(tunnel_body(&id, true, true)),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "create: {envelope}");
+    let data = &envelope["data"];
+    assert_eq!(data["ssh_tunnel"]["host"], "bastion.example.com");
+    assert_eq!(data["has_ssh_secret"], true);
+    let text = envelope.to_string();
+    for forbidden in ["ssh_password", "ssh_private_key", "ciphertext", "nonce"] {
+        assert!(
+            !text.contains(forbidden),
+            "response leaked {forbidden}: {text}"
+        );
+    }
+
+    // Update without a new secret keeps the stored one (§46.1 #4).
+    let (status, envelope) = call(
+        &harness.app,
+        "PUT",
+        &format!("/api/v1/datasources/{id}"),
+        &token,
+        Some(tunnel_body(&id, false, true)),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "update: {envelope}");
+    assert_eq!(envelope["data"]["has_ssh_secret"], true, "{envelope}");
+
+    // Dropping ssh_tunnel clears all three columns.
+    let (status, envelope) = call(
+        &harness.app,
+        "PUT",
+        &format!("/api/v1/datasources/{id}"),
+        &token,
+        Some(tunnel_body(&id, false, false)),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "clear: {envelope}");
+    assert_eq!(envelope["data"]["has_ssh_secret"], false, "{envelope}");
+    assert!(envelope["data"]["ssh_tunnel"].is_null(), "{envelope}");
+}
+
+/// §46.2: the shape rejections the UI relies on.
+#[tokio::test]
+async fn tunnel_validation_is_400() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    std::env::set_var("PLATFORM_SSH_TUNNEL_ENABLED", "true");
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool, GrantStore::new());
+    let token = harness
+        .auth
+        .issue_token("t46-user2", TEST_TENANT, Role::Admin, Vec::new())
+        .expect("token");
+
+    let id = format!("t46v-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "sqlite plus tunnel",
+            {
+                let mut b = tunnel_body(&id, true, true);
+                b["db_type"] = json!("sqlite");
+                b["database"] = json!("/tmp/x.sqlite");
+                b
+            },
+            "sqlite",
+        ),
+        (
+            "bad pin",
+            {
+                let mut b = tunnel_body(&id, true, true);
+                b["ssh_tunnel"]["host_key_sha256"] = json!("SHA256:short");
+                b
+            },
+            "host_key_sha256",
+        ),
+        (
+            "missing secret",
+            tunnel_body(&id, false, true),
+            "ssh_password",
+        ),
+    ];
+
+    for (label, body, needle) in cases {
+        let (status, envelope) = call(
+            &harness.app,
+            "POST",
+            "/api/v1/datasources",
+            &token,
+            Some(body),
+        )
+        .await;
+        assert_eq!(status.as_u16(), 400, "{label}: {envelope}");
+        assert_eq!(
+            envelope["data"]["error"]["code"], "invalid_argument",
+            "{label}: {envelope}"
+        );
+        assert!(
+            envelope["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(needle),
+            "{label}: expected message to mention {needle}, got {envelope}"
+        );
+    }
+}

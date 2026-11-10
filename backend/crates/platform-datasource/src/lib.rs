@@ -26,4 +26,6 @@ pub use registry::{needs_reload, DataSourceHandle, DataSourceRegistry, RegistryO
 pub use spec::{
     fingerprint, DataSourceSpec, PoolConfig, SshAuthKind, SshTunnelJson, SshTunnelSpec,
 };
-pub use tunnel::{reconnect_backoff, SshAuth, SshTunnel, SshTunnelConfig, TunnelState};
+pub use tunnel::{
+    normalize_private_key, reconnect_backoff, SshAuth, SshTunnel, SshTunnelConfig, TunnelState,
+};

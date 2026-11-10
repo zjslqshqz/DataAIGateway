@@ -8,6 +8,7 @@ rust-version.workspace = true
 platform-core = { path = "../platform-core" }
 platform-storage = { path = "../platform-storage" }
 platform-datasource = { path = "../platform-datasource" }
+secrecy = { workspace = true }
 platform-mcp-server = { path = "../platform-mcp-server" }
 platform-gateway = { path = "../platform-gateway" }
 platform-auth = { path = "../platform-auth" }
