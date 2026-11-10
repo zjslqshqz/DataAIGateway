@@ -8,19 +8,27 @@
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use chrono::Utc;
-use platform_core::{DataSourceStatus, HealthReport, Permission, PlatformError, TenantContext};
+use platform_core::{
+    DataSourceStatus, DatabaseType, HealthReport, Permission, PlatformError, TenantContext,
+};
+use platform_datasource::tunnel::{
+    DEFAULT_CONNECT_TIMEOUT_SECS, DEFAULT_KEEPALIVE_SECS, DEFAULT_SSH_PORT,
+};
 use platform_datasource::{
-    parse_credential_ref, CredentialCipher, CredentialRef, DataSourceRegistry, DataSourceSpec,
-    PoolConfig,
+    normalize_private_key, parse_credential_ref, CredentialCipher, CredentialRef,
+    DataSourceRegistry, DataSourceSpec, PoolConfig, RegistryOptions, SshAuth, SshAuthKind,
+    SshTunnelConfig, SshTunnelJson, SSH_SECRET_SCOPE,
 };
 use platform_storage::{DataSourceFilter, DataSourceRecord, DataSourceSort, NewAdminChange};
+use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::dto::{
     normalize_paging, normalize_tags, parse_sort, parse_tag_filter, DataSourceDto,
-    DataSourceListQuery, DataSourceTestRequest, DataSourceUpsertRequest, StatusPatchRequest,
+    DataSourceListQuery, DataSourceTestRequest, DataSourceUpsertRequest, SshTunnelUpsert,
+    StatusPatchRequest,
 };
 use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
@@ -94,10 +102,12 @@ pub async fn create(
     }
 
     let credential = resolve_credential(&req, None, state.cipher.as_ref())?;
+    let ssh = resolve_ssh(&req, existing.as_ref(), state.cipher.as_ref())?;
     let record = build_record(
         &ctx.tenant_id,
         req,
         credential,
+        ssh,
         DataSourceStatus::Enabled,
         tags,
     );
@@ -148,7 +158,8 @@ pub async fn update(
 
     let existing = tenant_record(&state, &ctx, &id).await?;
     let credential = resolve_credential(&req, Some(&existing), state.cipher.as_ref())?;
-    let record = build_record(&ctx.tenant_id, req, credential, existing.status, tags);
+    let ssh = resolve_ssh(&req, Some(&existing), state.cipher.as_ref())?;
+    let record = build_record(&ctx.tenant_id, req, credential, ssh, existing.status, tags);
     if !state.datasources.update(&record).await? {
         return Err(PlatformError::DataSourceNotFound(id).into());
     }
@@ -322,6 +333,31 @@ fn spec_from_test_request(
     spec.readonly = req.readonly;
     spec.allowed_schemas = req.allowed_schemas.clone();
     spec.statement_timeout_secs = statement_timeout_secs;
+    // §46.1: a probe honours the tunnel too, so the UI can test before saving.
+    if let Some(tunnel) = req.ssh_tunnel.as_ref() {
+        let (json, reference) = ssh_tunnel_parts(
+            tunnel,
+            req.db_type,
+            id,
+            req.ssh_password.as_deref(),
+            req.ssh_private_key.as_deref(),
+            req.ssh_private_key_passphrase.as_deref(),
+            cipher,
+        )?;
+        let reference = reference
+            .ok_or_else(|| ApiError::bad_request("an SSH secret is required to test a tunnel"))?;
+        spec.ssh_tunnel = Some(platform_datasource::SshTunnelSpec {
+            host: json.host,
+            port: json.port,
+            user: json.user,
+            auth: json.auth,
+            secret: reference,
+            host_key_sha256: json.host_key_sha256,
+            connect_timeout_secs: json.connect_timeout_secs,
+            keepalive_secs: json.keepalive_secs,
+        });
+    }
+
     Ok(spec)
 }
 
@@ -383,14 +419,168 @@ fn resolve_credential(
 }
 
 /// Build a persistable record from an upsert body and its resolved credential.
+/// Columns for the three SSH fields (§46.3):
+/// `(ssh_tunnel, ssh_secret_enc, ssh_key_version)`.
+type SshColumns = (Option<serde_json::Value>, Option<String>, Option<i32>);
+
+/// Resolve the tunnel block for create/update (§46.1 / §46.2).
+///
+/// - No `ssh_tunnel` in the body ⇒ all three columns are cleared (direct link).
+/// - A new secret (`ssh_password` / `ssh_private_key`) is encrypted with the
+///   `ssh-secret` AAD scope.
+/// - Without a new secret, the stored one is reused — but only when the auth
+///   kind is unchanged, otherwise the caller gets a 400 instead of a silently
+///   broken source.
+fn resolve_ssh(
+    req: &DataSourceUpsertRequest,
+    existing: Option<&DataSourceRecord>,
+    cipher: &CredentialCipher,
+) -> Result<SshColumns, ApiError> {
+    let Some(tunnel) = req.ssh_tunnel.as_ref() else {
+        return Ok((None, None, None));
+    };
+    let (json, reference) = ssh_tunnel_parts(
+        tunnel,
+        req.db_type,
+        &req.id,
+        req.ssh_password.as_deref(),
+        req.ssh_private_key.as_deref(),
+        req.ssh_private_key_passphrase.as_deref(),
+        cipher,
+    )?;
+
+    if let Some(reference) = reference {
+        let stored = serde_json::to_string(&reference)
+            .map_err(|e| ApiError::from(PlatformError::Internal(e.to_string())))?;
+        let value = serde_json::to_value(&json)
+            .map_err(|e| ApiError::from(PlatformError::Internal(e.to_string())))?;
+        return Ok((Some(value), Some(stored), Some(cipher.key_version() as i32)));
+    }
+
+    // No new secret: reuse the stored one, but only for the same auth kind.
+    match existing {
+        Some(record) if record.ssh_secret_enc.is_some() => {
+            let previous_auth = record
+                .ssh_tunnel
+                .as_ref()
+                .and_then(|v| v.get("auth"))
+                .and_then(|v| v.as_str());
+            if previous_auth != Some(json.auth.as_str()) {
+                return Err(ApiError::bad_request(
+                    "changing ssh_tunnel.auth requires a new SSH secret",
+                ));
+            }
+            let value = serde_json::to_value(&json)
+                .map_err(|e| ApiError::from(PlatformError::Internal(e.to_string())))?;
+            Ok((
+                Some(value),
+                record.ssh_secret_enc.clone(),
+                record.ssh_key_version,
+            ))
+        }
+        _ => Err(ApiError::bad_request(match json.auth {
+            SshAuthKind::Password => "ssh_password is required for a new tunnel",
+            SshAuthKind::PrivateKey => "ssh_private_key is required for a new tunnel",
+        })),
+    }
+}
+
+/// Shared tunnel parsing: validate §46.2 and encrypt a new secret, if given.
+/// Returns the stored JSON plus the encrypted reference (None = reuse stored).
+#[allow(clippy::too_many_arguments)]
+fn ssh_tunnel_parts(
+    tunnel: &SshTunnelUpsert,
+    db_type: DatabaseType,
+    id: &str,
+    password: Option<&str>,
+    private_key: Option<&str>,
+    passphrase: Option<&str>,
+    cipher: &CredentialCipher,
+) -> Result<(SshTunnelJson, Option<CredentialRef>), ApiError> {
+    if db_type == DatabaseType::Sqlite {
+        return Err(ApiError::bad_request(
+            "ssh_tunnel is not supported for sqlite data sources",
+        ));
+    }
+    let auth = match tunnel.auth.trim() {
+        "password" => SshAuthKind::Password,
+        "private_key" => SshAuthKind::PrivateKey,
+        other => {
+            return Err(ApiError::bad_request(format!(
+                "ssh_tunnel.auth must be password or private_key, got {other}"
+            )))
+        }
+    };
+    let json = SshTunnelJson {
+        host: tunnel.host.clone(),
+        port: tunnel.port.unwrap_or(DEFAULT_SSH_PORT),
+        user: tunnel.user.clone(),
+        auth,
+        host_key_sha256: tunnel.host_key_sha256.clone(),
+        connect_timeout_secs: tunnel
+            .connect_timeout_secs
+            .unwrap_or(DEFAULT_CONNECT_TIMEOUT_SECS),
+        keepalive_secs: tunnel.keepalive_secs.unwrap_or(DEFAULT_KEEPALIVE_SECS),
+    };
+
+    let options = RegistryOptions::from_env();
+    // §46.6: writing a tunnel while the server switch is off is a 400, not a
+    // stored-but-unusable row.
+    if !options.allow_ssh_tunnel {
+        return Err(ApiError::bad_request(
+            "ssh tunnel is disabled on this server (PLATFORM_SSH_TUNNEL_ENABLED)",
+        ));
+    }
+    let shape = SshTunnelConfig {
+        host: json.host.clone(),
+        port: json.port,
+        user: json.user.clone(),
+        auth: SshAuth::Password(SecretString::from("placeholder".to_string())),
+        host_key_sha256: json.host_key_sha256.clone(),
+        connect_timeout_secs: json.connect_timeout_secs,
+        keepalive_secs: json.keepalive_secs,
+        allow_insecure_host_key: options.allow_insecure_ssh_host_key,
+    };
+    shape
+        .validate_shape()
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+
+    let plaintext: Option<String> = match auth {
+        SshAuthKind::Password => password.filter(|p| !p.is_empty()).map(str::to_string),
+        SshAuthKind::PrivateKey => match private_key.filter(|k| !k.is_empty()) {
+            Some(key) => {
+                let normalized = normalize_private_key(key, passphrase)
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+                Some(normalized.expose_secret().to_string())
+            }
+            None => None,
+        },
+    };
+
+    match plaintext {
+        Some(secret) => {
+            if auth == SshAuthKind::Password && secret.is_empty() {
+                return Err(ApiError::bad_request("ssh_password must not be empty"));
+            }
+            let reference = cipher
+                .encrypt_scoped(SSH_SECRET_SCOPE, id, &secret)
+                .map_err(ApiError::from)?;
+            Ok((json, Some(reference)))
+        }
+        None => Ok((json, None)),
+    }
+}
+
 fn build_record(
     tenant_id: &str,
     req: DataSourceUpsertRequest,
     credential: CredentialColumns,
+    ssh: SshColumns,
     status: DataSourceStatus,
     tags: Vec<String>,
 ) -> DataSourceRecord {
     let (credential_ref, credential_enc, key_version) = credential;
+    let (ssh_tunnel, ssh_secret_enc, ssh_key_version) = ssh;
     let now = Utc::now();
     DataSourceRecord {
         id: req.id,
@@ -407,9 +597,9 @@ fn build_record(
         pool_config: req.pool_config.unwrap_or_else(|| json!({})),
         readonly: req.readonly,
         write_enabled: req.write_enabled,
-        ssh_tunnel: None,
-        ssh_secret_enc: None,
-        ssh_key_version: None,
+        ssh_tunnel,
+        ssh_secret_enc,
+        ssh_key_version,
         allowed_schemas: req.allowed_schemas,
         status,
         created_at: now,
@@ -443,6 +633,9 @@ fn change_snapshot(record: &DataSourceRecord) -> serde_json::Value {
         "tags": record.tags,
         "status": record.status,
         "credential_kind": credential_kind,
+        // §46: non-secret tunnel view only — never the ciphertext or key version.
+        "ssh_tunnel": record.ssh_tunnel,
+        "has_ssh_secret": record.ssh_secret_enc.is_some(),
     })
 }
 
@@ -552,6 +745,10 @@ mod tests {
             write_enabled: false,
             allowed_schemas: vec![],
             tags: Vec::new(),
+            ssh_tunnel: None,
+            ssh_password: None,
+            ssh_private_key: None,
+            ssh_private_key_passphrase: None,
         }
     }
 
@@ -637,6 +834,10 @@ mod tests {
             pool_config: None,
             readonly: true,
             allowed_schemas: vec![],
+            ssh_tunnel: None,
+            ssh_password: None,
+            ssh_private_key: None,
+            ssh_private_key_passphrase: None,
         }
     }
 

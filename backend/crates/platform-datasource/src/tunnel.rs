@@ -115,6 +115,13 @@ impl SshTunnelConfig {
     /// Validate the shape frozen in §46.2. Pure, so the admin layer can call it
     /// before persisting anything.
     pub fn validate(&self) -> Result<(), PlatformError> {
+        self.validate_shape()?;
+        self.validate_auth()
+    }
+
+    /// Everything except the secret material (§46.2). Callers that keep an
+    /// existing secret (update without a new one) still validate the shape.
+    pub fn validate_shape(&self) -> Result<(), PlatformError> {
         if self.host.trim().is_empty() {
             return Err(invalid("host", "must not be empty"));
         }
@@ -148,6 +155,11 @@ impl SshTunnelConfig {
                 format!("must be 0 or {MIN_KEEPALIVE_SECS}..={MAX_KEEPALIVE_SECS}"),
             ));
         }
+        Ok(())
+    }
+
+    /// Check the secret material (§46.2).
+    pub fn validate_auth(&self) -> Result<(), PlatformError> {
         match &self.auth {
             SshAuth::Password(password) => {
                 if password.expose_secret().is_empty() {
@@ -155,15 +167,34 @@ impl SshTunnelConfig {
                 }
             }
             SshAuth::PrivateKey { key, passphrase } => {
-                decode_secret_key(
+                normalize_private_key(
                     key.expose_secret(),
                     passphrase.as_ref().map(|p| p.expose_secret()),
-                )
-                .map_err(|e| invalid("ssh_private_key", format!("cannot be parsed: {e}")))?;
+                )?;
             }
         }
         Ok(())
     }
+}
+
+/// Parse a private key (optionally passphrase-protected) and return it as an
+/// **unencrypted** OpenSSH PEM.
+///
+/// Why normalise: the contract allows a passphrase, but the storage has a single
+/// secret column (§46.3). We consume the passphrase here and store the key
+/// itself, still AES-GCM encrypted under the master key — the passphrase is
+/// never persisted, and restoring it later needs no second column.
+pub fn normalize_private_key(
+    pem: &str,
+    passphrase: Option<&str>,
+) -> Result<SecretString, PlatformError> {
+    use russh::keys::ssh_key::LineEnding;
+    let key = decode_secret_key(pem, passphrase)
+        .map_err(|e| invalid("ssh_private_key", format!("cannot be parsed: {e}")))?;
+    let pem = key
+        .to_openssh(LineEnding::LF)
+        .map_err(|e| invalid("ssh_private_key", format!("cannot be re-encoded: {e}")))?;
+    Ok(SecretString::from(pem.to_string()))
 }
 
 /// Shape check for ^SHA256:[A-Za-z0-9+/]{43}$ (§46.2).
