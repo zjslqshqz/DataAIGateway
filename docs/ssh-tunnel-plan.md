@@ -208,11 +208,11 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 
 ## 5. 技术方案
 
-### 5.1 选型（待 S0 spike 定稿，先给结论倾向）
+### 5.1 选型（**S0 已定稿**：russh，见 `docs/spike-ssh-tunnel.md`）
 
 | 方案 | 优 | 劣 | 结论 |
 |---|---|---|---|
-| **A. `russh`（纯 Rust，tokio）** | 无 C 依赖、无系统包；异常可精确映射到 `PlatformError`；同进程可测 | 依赖树较大（含 `ml-kem`/`p521` 等）；需跑 `cargo audit` 看新增风险 | **建议采用** |
+| **A. `russh`（纯 Rust，tokio）** | 无 C 依赖、无系统包；异常可精确映射到 `PlatformError`；同进程可测；S0 实测 6 条功能项全通、audit 无新增 | 依赖树 +106 normal（含 `rsa`/`ssh-key`/`pkcs1` 三个 RC）；`Channel` 不实现 AsyncRead（需 `into_stream`） | **已采用（0.65.1，`default-features=false` + `ring`,`rsa`）** |
 | B. `ssh2`（libssh2 绑定） | 成熟 | 需 C 工具链 + 可能需 openssl，镜像体积与供应链都变重；阻塞式 API 需包线程 | 备选 |
 | C. 子进程 `ssh -L` | 零新依赖、行为最接近运维手工操作 | 依赖运行时镜像含 openssh-client；主机密钥/退出码/僵尸进程都要自己管；单测难 | 备选（若 A 的审计不过） |
 | D. 只在文档里要求运维自建隧道（`ssh -L` 由外部托管） | 零开发 | 无租户归属、无审计、无健康、重启即断 | 不采纳（但这仍是 v1 的降级运行方式） |
@@ -222,8 +222,9 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 - `backend/Cargo.toml` [workspace.dependencies] 增加 `russh`，**固定小版本**（如 `0.65`），
   `default-features = false` 按需开客户端所需特性（具体组合由 S0 实测确定，不在此臆断）。
 - `platform-datasource/Cargo.toml` 引用 workspace 依赖；`ssh-key` 若需单独解析私钥，同样走 workspace 固定版本。
-- S0 必须产出：`cargo tree -p platform-datasource | wc -l` 变化量、`cargo audit` 结论、
-  镜像体积变化、以及「在 `rust:1.94-slim` 构建镜像内可编译」的证据。
+- S0 产出（已完成，见 `docs/spike-ssh-tunnel.md`）：依赖 +107 全量 / +106 normal、`cargo audit` exit 0、
+  无新增 `-sys` 依赖、`rust:1.94-slim` 内可编译、6 条功能项（含错指纹拒绝）实测通过。
+- **版本固定**：`russh = "=0.65.1"`，不让小版本漂移；升级必须重跑 spike §3 的 6 条 + `cargo audit`。
 
 ### 5.3 运行时结构
 
@@ -384,6 +385,7 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
    SshTunnel ──▶ PgPool
 ```
 
+- sshd 侧必须把 `AllowTcpForwarding` 设为 `local`（镜像默认是 `no`，S0 实测会直接拒转发，见 `docs/spike-ssh-tunnel.md §3.2`）。
 - 与既有容器用例一致：`#[ignore = "requires Docker (testcontainers)"]`；**PG 不映射端口**（避免与 5432 白名单冲突，
   `progress.md §7 #18` 的坑），sshd 用独立端口 2222。
 - 测试内生成 ed25519 密钥对（`ssh-key` crate）写入 sshd 容器，避免把任何密钥提交进仓库。
@@ -417,6 +419,7 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 | R5 | 管理员误配跳板机成为内网跳板 | 横向移动 | 权限 + 审计 + 只允许单目标 `direct-tcpip` + 出口白名单（第二阶段） |
 | R6 | 云 CI 停用期本地无完整验证 | 质量风险 | 按 `ci-local-verification.md` 跑矩阵；真机用例必须真跑并贴输出 |
 | R7 | 主密钥轮换漏掉新列 | 轮换后源全挂 | `reencrypt` 覆盖 + 专门用例（S1 验收） |
+| R8 | `russh` 链上 3 个 release candidate（`rsa 0.10-rc` / `ssh-key 0.7-rc` / `pkcs1 0.8-rc`） | RC 的 API 在小版本内可变，升级易破 | 精确固定版本；每次升级重跑 S0 §3 六条 + audit；S2 评估能否去掉 `rsa` feature（只留 ed25519/ECDSA） |
 
 ## 11. 分期、并行度、文件范围
 
@@ -490,6 +493,8 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 | 2026-11-10 | 契约 `§46` + 新业务码 `ssh_tunnel_unreachable` 冻结（PR #312） | 契约先行（CODEBUDDY.md §2） |
 | 2026-11-10 | Q1：SSH 凭据 v1 不做 `env`/`vault`/`k8s` 引用 | 与 DB 口令现状一致，避免本轮引入第二个凭据解析面；缺口写入 §46.9 |
 | 2026-11-10 | Q4：新增隧道专用业务码而非复用 `database_error` | 前端 / Skill 需区分「跳板机不通」与「数据库不通」，复用会让两层故障不可辨 |
+| 2026-11-10 | S0 定稿：采用 `russh 0.65.1`（`ring`+`rsa`，精确固定版本） | S0 spike 6 条功能项全通、audit 无新增；备选 `ssh2` 引入 C 依赖、子进程方案无法精确映射错误码（`docs/spike-ssh-tunnel.md`） |
+| 2026-11-10 | 跳板机最小权限 = `AllowTcpForwarding local` + `PermitOpen <db>:<port>`，**不是** `no` | `AllowTcpForwarding no`（镜像默认）会让 `direct-tcpip` 直接被拒，且两侧都不提示配置原因 |
 
 ## 附录 A：契约正文
 
