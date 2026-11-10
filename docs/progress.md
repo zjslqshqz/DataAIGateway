@@ -1148,6 +1148,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check`、`clippy --workspace --all-targets -D warnings`、`check --workspace --all-targets` 全绿；`cargo test --workspace` 全绿；`platform-gateway --lib` **94/94**；`platform-mcp-server --test tools_e2e` **2/2**；`cargo audit` 由「2 vulnerabilities」变为 **exit 0**（余 3 条 unmaintained 仅 warning，非阻断）。
     - **未执行**：真 PG16（本次无 SQL / 存储改动）、前端、e2e、镜像。
 
+121. **SSH 隧道 S0 spike 完成（2026-11-10，未接线）**：新增 `docs/spike-ssh-tunnel.md`，结论=采用 `russh 0.65.1`（`default-features=false` + `ring`,`rsa`，精确固定版本）。实测：1.94-slim 内可编译（dev 15s / release 15.74s、独立产物 4.5 MB）；密码认证、主机密钥 pin（错指纹必拒）、`direct-tcpip` 到 PG16 拿到 `SSLRequest` 应答 `N`、本地监听 + `copy_bidirectional` 转发均通过。依赖增量 **+107 全量 / +106 normal**（新增 75 包，无新增 `-sys`），`cargo audit` **exit 0**（无新增 advisory）。
+    - **关键运维事实**：`linuxserver/openssh-server` 默认 `AllowTcpForwarding no`，会让通道打开直接被拒且两侧都不提示原因；最小权限应为 `local` + `PermitOpen`。
+    - **API 事实（防照抄旧示例）**：0.65 的 `check_server_key` 收 `PublicKeyOrCertificate`（证书分支 v1 直接拒）；`Channel` 不实现 `AsyncRead/AsyncWrite`，须 `into_stream()` 得到 `ChannelStream`。
+    - **新风险 R8**：链上 3 个 release candidate（`rsa 0.10-rc` / `ssh-key 0.7-rc` / `pkcs1 0.8-rc`）——固定版本 + 升级即重跑 spike 六条；S2 评估去掉 `rsa` feature。
+    - **未执行**：接线后的二进制 / 镜像增量、并发 channel、真实 `sqlx` 经隧道（S5）。
+
 ---
 
 ## 8. 配置与环境变量
