@@ -183,3 +183,49 @@ async fn channel_cap_closes_extra_connections() {
     }
     drop(first);
 }
+
+/// S5 补充：隧道进入 Down 后，健康检查必须短路成 ssh_tunnel: …（不再白等 DB 超时）。
+///
+/// Down 在会话断开时**立即**置位（10 次失败只用于细化 reason），用例本身只需几秒；
+/// 编排方在测试开始 3s 后停掉 sshd、结束后再启动。
+#[tokio::test]
+#[ignore = "requires a live sshd that the orchestrator stops"]
+async fn health_short_circuits_when_tunnel_is_down() {
+    let id = format!("s5down-{}", std::process::id());
+    let (spec, resolver) = tunneled_spec(&id, &env("SSH_TUNNEL_PASSWORD"));
+    let registry = DataSourceRegistry::new();
+    let expected = fingerprint(&spec, None);
+    let handle = registry
+        .register_from_spec_with_fingerprint(&spec, &resolver, expected, None, &options())
+        .await
+        .expect("tunneled pool builds");
+    assert_eq!(
+        handle.tunnel().expect("tunnel").state().await,
+        tunnel::TunnelState::Up
+    );
+
+    // 编排窗口：从这里开始 sshd 会被停掉。
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let mut down = None;
+    for _ in 0..60 {
+        let report = registry.health_check(&id).await.expect("health");
+        if let Some(err) = report.error.as_deref() {
+            if err.starts_with("ssh_tunnel:") {
+                down = Some(err.to_string());
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let err = down.expect("tunnel never reported Down via health_check");
+    assert!(
+        err.contains("ssh_tunnel:"),
+        "unexpected health error: {err}"
+    );
+    let state = handle.tunnel().expect("tunnel").state().await;
+    assert!(
+        matches!(state, tunnel::TunnelState::Down { .. }),
+        "state should be Down, got {state:?}"
+    );
+}
