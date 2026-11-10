@@ -3637,7 +3637,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "platform-admin"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "async-trait",
  "axum",
@@ -3664,7 +3664,7 @@ dependencies = [
 
 [[package]]
 name = "platform-auth"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "argon2",
  "async-trait",
@@ -3680,7 +3680,7 @@ dependencies = [
 
 [[package]]
 name = "platform-cli"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3702,7 +3702,7 @@ dependencies = [
 
 [[package]]
 name = "platform-core"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3722,7 +3722,7 @@ dependencies = [
 
 [[package]]
 name = "platform-datasource"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3752,7 +3752,7 @@ dependencies = [
 
 [[package]]
 name = "platform-gateway"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "async-trait",
  "axum",
@@ -3785,7 +3785,7 @@ dependencies = [
 
 [[package]]
 name = "platform-mcp-server"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "async-trait",
  "metrics",
@@ -3808,7 +3808,7 @@ dependencies = [
 
 [[package]]
 name = "platform-server"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3840,7 +3840,7 @@ dependencies = [
 
 [[package]]
 name = "platform-storage"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "async-trait",
  "chrono",
