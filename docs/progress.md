@@ -1217,6 +1217,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：去掉 `is_catalog_schema` 例外 ⇒ `catalog_schema_is_readable_with_an_empty_allow_list` 与 `precheck_catalog_schema_follows_the_allow_list` FAILED；恢复后转绿。
     - **未执行**：真 MySQL 执行链路（守卫逻辑为方言无关单测，预检用真 PG16 覆盖）、全量 e2e、镜像。
 
+132. **MySQL 写路径事务协议兼容（2026-11-16）**：排查 §47.4 只读事务之外的写路径时发现，`mysql_statement` 的 `expect_rows=false` 分支用**预处理协议**（`sqlx::query`）执行，导致 MySQL 的 `BEGIN` / `COMMIT` / `ROLLBACK`（以及 `CREATE PROCEDURE` 等 DDL）报 **1295** `This command is not supported in the prepared statement protocol yet`。影响 **MySQL 8 与 5.5 的 P2b 会话事务**（P2b 现有用例仅覆盖 SQLite，未暴露）。修复：写路径非结果语句统一改走简单协议（`sqlx::raw_sql`），`rows_affected` 不变。
+    - **影响面**：P1 自动提交（`START TRANSACTION` / DML / `COMMIT`）在 MySQL 8/5.5 均正常；P2b 会话事务恢复；含 `CALL` / `RETURNING` 的 `expect_rows=true` 路径不变。
+    - **契约**：§20.5.3 补「MySQL TCL/部分 DDL 必须走简单协议」的方言注意；wire 形状与错误码不变。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **55 suites / 590 passed / 0 failed / 16 ignored**（含 SQLite 会话事务全套）；真容器 PG16 + MySQL 8 **2/2**（MySQL 8 新增 `BEGIN` / `ROLLBACK` 断言，回滚后的行不可见）；MySQL **5.5** 读 / 写 / 会话事务 **3/3**（`mysql55_privileged_writes_and_session_transactions` 覆盖 P1 自动提交与 P2b `BEGIN…COMMIT`）。
+    - **反向**：修复前两条新用例均以 `1295 ... prepared statement protocol` 变红（MySQL 8 与 5.5 各复现一次）；改回 `sqlx::query` 后同样变红。
+    - **未执行**：全量 e2e（无前端改动）、镜像、真集群。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

@@ -660,6 +660,41 @@ async fn mysql_builds_pool_and_lists_tables() {
     assert_eq!(inserted.rows_affected, 1);
     assert_eq!(inserted.additional_result_sets, 0);
 
+    // §20.5 / §47.4: session transactions send BEGIN / ROLLBACK as ordinary
+    // statements. MySQL rejects TCL on the prepared-statement protocol (1295),
+    // so these must go over the simple protocol — on 8.x as well as 5.5.
+    let mut session = write.begin_session().await.expect("open MySQL session");
+    session
+        .execute("BEGIN", false, 4096)
+        .await
+        .expect("BEGIN on MySQL");
+    session
+        .execute(
+            "INSERT INTO seeded (id, name) VALUES (1001, 'tx-row')",
+            false,
+            4096,
+        )
+        .await
+        .expect("write inside MySQL session");
+    session
+        .execute("ROLLBACK", false, 4096)
+        .await
+        .expect("ROLLBACK on MySQL");
+    let leaked: i64 = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT COUNT(*) AS n FROM seeded WHERE id = 1001",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("count rolled-back row")
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(-1);
+    assert_eq!(leaked, 0, "ROLLBACK must discard the session write");
+
     // Both halves on the same source (§20.9): the row written through the write
     // pool is visible to the read pool, which still refuses to write.
     let read_back = writer
@@ -804,4 +839,92 @@ async fn mysql55_reads_without_read_only_transaction() {
     assert_eq!(report.status, HealthStatus::Healthy);
     let version = report.server_version.expect("mysql55 server version");
     assert!(version.starts_with("5.5."), "unexpected version {version}");
+}
+
+/// §47.4 / §20.5: transaction compatibility on MySQL 5.5 must cover the write
+/// paths too: P1 autocommit (`START TRANSACTION` simple protocol) and P2b
+/// session transactions (`BEGIN` / `COMMIT` sent as ordinary statements).
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers) and the mysql:5.5 image"]
+async fn mysql55_privileged_writes_and_session_transactions() {
+    let container = with_optional_port_request(
+        GenericImage::new("mysql", "5.5")
+            .with_exposed_port(3306.tcp())
+            .with_wait_for(WaitFor::message_on_either_std("port: 3306"))
+            .with_env_var("MYSQL_ALLOW_EMPTY_PASSWORD", "yes")
+            .with_env_var("MYSQL_DATABASE", "test"),
+        3306,
+        "PLATFORM_TESTCONTAINERS_MYSQL55_PORT",
+    )
+    .start()
+    .await
+    .expect("start mysql 5.5");
+    let host = host_of(&container).await;
+    let port = container
+        .get_host_port_ipv4(3306)
+        .await
+        .expect("mysql port");
+
+    let admin_url = format!("mysql://root@{host}:{port}/test");
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .connect(&admin_url)
+        .await
+        .expect("connect to seed");
+    sqlx::query("CREATE TABLE legacy_write (id INT PRIMARY KEY)")
+        .execute(&pool)
+        .await
+        .expect("create table");
+
+    std::env::set_var("DS_TEST_MYSQL55_WRITE_PW", "");
+    let registry = DataSourceRegistry::new();
+    let mut spec = DataSourceSpec::new(
+        "mysql55-write",
+        "t1",
+        DatabaseType::Mysql,
+        CredentialRef::Env {
+            var: "DS_TEST_MYSQL55_WRITE_PW".into(),
+        },
+    );
+    spec.host = Some(host);
+    spec.port = Some(port);
+    spec.database = Some("test".into());
+    spec.username = Some("root".into());
+    spec.readonly = false;
+    spec.write_enabled = true;
+    spec.pool = pool_config();
+
+    let handle = registry
+        .register_from_spec(&spec, &EnvResolver)
+        .await
+        .expect("register writable mysql 5.5");
+    let write = handle.write_adapter().expect("write pool");
+
+    // P1: autocommit wraps one statement in START TRANSACTION / COMMIT.
+    let outcome = write
+        .execute_statement("INSERT INTO legacy_write (id) VALUES (10)", false, 4096)
+        .await
+        .expect("autocommit write on MySQL 5.5");
+    assert_eq!(outcome.rows_affected, 1);
+
+    // P2b: BEGIN / COMMIT are ordinary statements on a pinned session.
+    let mut session = write.begin_session().await.expect("open session");
+    session
+        .execute("BEGIN", false, 4096)
+        .await
+        .expect("BEGIN on MySQL 5.5");
+    session
+        .execute("INSERT INTO legacy_write (id) VALUES (11)", false, 4096)
+        .await
+        .expect("write inside session");
+    session
+        .execute("COMMIT", false, 4096)
+        .await
+        .expect("COMMIT on MySQL 5.5");
+
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM legacy_write ORDER BY id")
+        .fetch_all(&pool)
+        .await
+        .expect("read back");
+    assert_eq!(ids, vec![10, 11]);
 }

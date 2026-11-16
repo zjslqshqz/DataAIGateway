@@ -2291,7 +2291,12 @@ async fn mysql_statement(
             duration_ms: 0,
         }
     } else {
-        let result = sqlx::query(AssertSqlSafe(sql.to_string()))
+        // §20.5 / §47.4: MySQL rejects several write-path commands on the
+        // prepared-statement protocol (error 1295) — notably BEGIN / COMMIT /
+        // ROLLBACK and some DDL (e.g. CREATE PROCEDURE). Session transactions
+        // send TCL as ordinary statements, so the write path must use the
+        // simple protocol. `rows_affected` is still available.
+        let result = sqlx::raw_sql(AssertSqlSafe(sql.to_string()))
             .execute(&mut *conn)
             .await?;
         StatementOutcome {
