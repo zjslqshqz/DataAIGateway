@@ -400,6 +400,34 @@ async fn rollback_to_savepoint_keeps_the_transaction_open() {
     .await
     .expect("insert after partial rollback");
 
+    // RELEASE SAVEPOINT is TCL too and must keep the transaction open.
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "SAVEPOINT s2", "transaction_id": id }),
+    )
+    .await
+    .expect("second savepoint");
+    let released = write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "RELEASE SAVEPOINT s2", "transaction_id": id }),
+    )
+    .await
+    .expect("release savepoint");
+    assert_eq!(released["committed"], "pending");
+    assert_eq!(released["transaction"]["state"], "open");
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "INSERT INTO w (id) VALUES (4)", "transaction_id": id }),
+    )
+    .await
+    .expect("insert after release savepoint");
+
     // Still isolated from the read pool until COMMIT.
     let during = read(&tools, &admin, "SELECT id FROM w").await;
     assert_eq!(during["row_count"], 0, "read pool saw uncommitted rows");
@@ -415,8 +443,8 @@ async fn rollback_to_savepoint_keeps_the_transaction_open() {
     assert_eq!(committed["committed"], "all");
 
     let after = read(&tools, &admin, "SELECT id FROM w ORDER BY id").await;
-    assert_eq!(after["row_count"], 2);
-    assert_eq!(after["rows"], json!([[1], [3]]));
+    assert_eq!(after["row_count"], 3);
+    assert_eq!(after["rows"], json!([[1], [3], [4]]));
 }
 
 #[tokio::test]

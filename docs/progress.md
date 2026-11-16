@@ -1229,6 +1229,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **说明**：本次只补测试，无生产代码 / 契约 / 迁移变更（§20.5.4 #4 早已冻结该语义）。
     - **未执行**：全量 e2e、镜像、真集群。
 
+134. **数据库适配器测试矩阵补全（2026-11-16）**：按「适配器矩阵」补齐近期改动的真机覆盖；纯测试补充，无生产代码 / 契约 / 迁移变更。
+    - **MySQL 5.5**：新增 `mysql55_metadata_ddl_and_default_schema` —— `list_tables` / `describe_table`（列注释、主键、FK、索引、`images-keyword` / 中文表名）/ `sample_data` / `table_stats(checksum)` / `search_schema_page`；写路径 `CREATE PROCEDURE` + `CALL` 多结果集（`additional_result_sets=1`）；无库 DSN 的 `missing_default_schema`。
+    - **MySQL 8**：`CREATE PROCEDURE` 改由写路径创建（验证简单协议 DDL）；新增 `RELEASE SAVEPOINT` 链；补无库 DSN 的 `missing_default_schema`。
+    - **PG16**：容器用例新增写池会话事务 `BEGIN → SAVEPOINT → ROLLBACK TO → RELEASE → COMMIT`（只落 1/3）；`PLATFORM_TEST_PG=1` 的 tools 层过期 / 提交用例实跑通过。
+    - **SQLite**：`rollback_to_savepoint_keeps_the_transaction_open` 增加 `RELEASE SAVEPOINT`（提交后 1/3/4）。
+    - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` **55 suites / 591 passed / 0 failed / 18 ignored**；容器矩阵 PG16 + MySQL 8 **2/2**、MySQL **5.5 3/3**、`describe_table_containers` **2/2**、`statement_timeout_containers` **1/1**；真 PG16 `db-tests.sh` **128 passed / 0 failed**。
+    - **未覆盖（按选定范围排除）**：tools 层 MySQL 真机链路（`execute_query` 读 `information_schema`、策略 / 审计）；只做适配器与平台状态机，不额外做并发压测。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
