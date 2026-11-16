@@ -695,6 +695,67 @@ async fn mysql_builds_pool_and_lists_tables() {
         .unwrap_or(-1);
     assert_eq!(leaked, 0, "ROLLBACK must discard the session write");
 
+    // SAVEPOINT / ROLLBACK TO SAVEPOINT stay inside the transaction (§20.5.4 #4)
+    // and must also use the simple protocol on MySQL.
+    session
+        .execute("BEGIN", false, 4096)
+        .await
+        .expect("BEGIN before SAVEPOINT");
+    session
+        .execute(
+            "INSERT INTO seeded (id, name) VALUES (1002, 'keep-1')",
+            false,
+            4096,
+        )
+        .await
+        .expect("write before SAVEPOINT");
+    session
+        .execute("SAVEPOINT sp1", false, 4096)
+        .await
+        .expect("SAVEPOINT on MySQL");
+    session
+        .execute(
+            "INSERT INTO seeded (id, name) VALUES (1003, 'drop-me')",
+            false,
+            4096,
+        )
+        .await
+        .expect("write after SAVEPOINT");
+    session
+        .execute("ROLLBACK TO SAVEPOINT sp1", false, 4096)
+        .await
+        .expect("ROLLBACK TO SAVEPOINT on MySQL");
+    session
+        .execute(
+            "INSERT INTO seeded (id, name) VALUES (1004, 'keep-2')",
+            false,
+            4096,
+        )
+        .await
+        .expect("write after partial rollback");
+    session
+        .execute("COMMIT", false, 4096)
+        .await
+        .expect("COMMIT after savepoint rollback");
+
+    let kept: Vec<i64> = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT id FROM seeded WHERE id IN (1002, 1003, 1004) ORDER BY id",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("read savepoint rows")
+        .rows
+        .iter()
+        .filter_map(|row| row.first().and_then(serde_json::Value::as_i64))
+        .collect();
+    assert_eq!(
+        kept,
+        vec![1002, 1004],
+        "ROLLBACK TO SAVEPOINT must discard only the row after the savepoint"
+    );
+
     // Both halves on the same source (§20.9): the row written through the write
     // pool is visible to the read pool, which still refuses to write.
     let read_back = writer
@@ -922,9 +983,40 @@ async fn mysql55_privileged_writes_and_session_transactions() {
         .await
         .expect("COMMIT on MySQL 5.5");
 
+    // SAVEPOINT / ROLLBACK TO SAVEPOINT on 5.5: partial rollback keeps the
+    // transaction (and the earlier insert) alive.
+    session
+        .execute("BEGIN", false, 4096)
+        .await
+        .expect("BEGIN before SAVEPOINT on MySQL 5.5");
+    session
+        .execute("INSERT INTO legacy_write (id) VALUES (12)", false, 4096)
+        .await
+        .expect("write before SAVEPOINT on 5.5");
+    session
+        .execute("SAVEPOINT sp1", false, 4096)
+        .await
+        .expect("SAVEPOINT on MySQL 5.5");
+    session
+        .execute("INSERT INTO legacy_write (id) VALUES (13)", false, 4096)
+        .await
+        .expect("write after SAVEPOINT on 5.5");
+    session
+        .execute("ROLLBACK TO SAVEPOINT sp1", false, 4096)
+        .await
+        .expect("ROLLBACK TO SAVEPOINT on MySQL 5.5");
+    session
+        .execute("INSERT INTO legacy_write (id) VALUES (14)", false, 4096)
+        .await
+        .expect("write after partial rollback on 5.5");
+    session
+        .execute("COMMIT", false, 4096)
+        .await
+        .expect("COMMIT after savepoint rollback on 5.5");
+
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM legacy_write ORDER BY id")
         .fetch_all(&pool)
         .await
         .expect("read back");
-    assert_eq!(ids, vec![10, 11]);
+    assert_eq!(ids, vec![10, 11, 12, 14]);
 }

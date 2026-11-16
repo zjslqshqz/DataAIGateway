@@ -341,6 +341,85 @@ async fn nested_begin_is_rejected_and_the_transaction_survives() {
 }
 
 #[tokio::test]
+async fn rollback_to_savepoint_keeps_the_transaction_open() {
+    let (tools, admin) = build(tx_cfg(true), false).await;
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "CREATE TABLE w (id INTEGER PRIMARY KEY)" }),
+    )
+    .await
+    .expect("create table");
+
+    let id = begin(&tools, &admin).await;
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "INSERT INTO w (id) VALUES (1)", "transaction_id": id }),
+    )
+    .await
+    .expect("insert before savepoint");
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "SAVEPOINT s1", "transaction_id": id }),
+    )
+    .await
+    .expect("savepoint");
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "INSERT INTO w (id) VALUES (2)", "transaction_id": id }),
+    )
+    .await
+    .expect("insert after savepoint");
+
+    // §20.5.4 #4: a partial rollback must not end (or burn) the transaction.
+    let rolled = write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "ROLLBACK TO SAVEPOINT s1", "transaction_id": id }),
+    )
+    .await
+    .expect("rollback to savepoint");
+    assert_eq!(rolled["committed"], "pending");
+    assert_eq!(rolled["transaction"]["id"], id);
+    assert_eq!(rolled["transaction"]["state"], "open");
+
+    write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "INSERT INTO w (id) VALUES (3)", "transaction_id": id }),
+    )
+    .await
+    .expect("insert after partial rollback");
+
+    // Still isolated from the read pool until COMMIT.
+    let during = read(&tools, &admin, "SELECT id FROM w").await;
+    assert_eq!(during["row_count"], 0, "read pool saw uncommitted rows");
+
+    let committed = write(
+        &tools,
+        &admin,
+        "local",
+        json!({ "sql": "COMMIT", "transaction_id": id }),
+    )
+    .await
+    .expect("commit after savepoint rollback");
+    assert_eq!(committed["committed"], "all");
+
+    let after = read(&tools, &admin, "SELECT id FROM w ORDER BY id").await;
+    assert_eq!(after["row_count"], 2);
+    assert_eq!(after["rows"], json!([[1], [3]]));
+}
+
+#[tokio::test]
 async fn savepoint_without_a_handle_is_rejected() {
     let (tools, admin) = build(tx_cfg(true), false).await;
     let err = write(&tools, &admin, "local", json!({ "sql": "SAVEPOINT s1" }))
