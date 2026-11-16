@@ -178,6 +178,9 @@ pub struct HealthReport {
     /// Error message when `status == Unhealthy`.
     pub error: Option<String>,
     pub checked_at: chrono::DateTime<chrono::Utc>,
+    /// §48: best-effort server version for display; `None` when unavailable.
+    #[serde(default)]
+    pub server_version: Option<String>,
 }
 
 impl HealthReport {
@@ -187,6 +190,7 @@ impl HealthReport {
             latency_ms: Some(latency_ms),
             error: None,
             checked_at: chrono::Utc::now(),
+            server_version: None,
         }
     }
 
@@ -196,7 +200,14 @@ impl HealthReport {
             latency_ms: None,
             error: Some(error.into()),
             checked_at: chrono::Utc::now(),
+            server_version: None,
         }
+    }
+
+    /// §48: attach the detected server version (informational only).
+    pub fn with_server_version(mut self, version: Option<String>) -> Self {
+        self.server_version = version;
+        self
     }
 }
 

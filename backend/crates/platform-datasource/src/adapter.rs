@@ -138,6 +138,13 @@ pub trait DatabaseAdapter: Send + Sync {
     /// Cheap liveness probe used by health checks.
     async fn ping(&self) -> Result<(), PlatformError>;
 
+    /// §48: best-effort server version for display (`None` when unavailable).
+    /// Errors must never turn a healthy probe unhealthy; callers treat them as
+    /// "unknown" and leave the field empty.
+    async fn server_version(&self) -> Result<Option<String>, PlatformError> {
+        Ok(None)
+    }
+
     async fn list_schemas(&self) -> Result<Vec<String>, PlatformError>;
 
     async fn list_tables(&self, schema: Option<&str>) -> Result<Vec<TableInfo>, PlatformError>;
@@ -852,6 +859,14 @@ impl DatabaseAdapter for PgAdapter {
         Ok(())
     }
 
+    /// §48: short version string, e.g. `16.16`.
+    async fn server_version(&self) -> Result<Option<String>, PlatformError> {
+        let version: String = sqlx::query_scalar("SELECT current_setting('server_version')")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(Some(version))
+    }
+
     async fn list_schemas(&self) -> Result<Vec<String>, PlatformError> {
         let rows = sqlx::query(
             "SELECT schema_name FROM information_schema.schemata \
@@ -1392,6 +1407,14 @@ impl DatabaseAdapter for MySqlAdapter {
         Ok(())
     }
 
+    /// §48: `VERSION()`, e.g. `8.0.36` or `5.5.62-log`.
+    async fn server_version(&self) -> Result<Option<String>, PlatformError> {
+        let version: String = sqlx::query_scalar("SELECT VERSION()")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(Some(version))
+    }
+
     async fn list_schemas(&self) -> Result<Vec<String>, PlatformError> {
         let rows = sqlx::query(
             "SELECT schema_name FROM information_schema.schemata \
@@ -1842,6 +1865,14 @@ impl DatabaseAdapter for SqliteAdapter {
     async fn ping(&self) -> Result<(), PlatformError> {
         sqlx::query("SELECT 1").execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// §48: `sqlite_version()`, e.g. `3.45.1`.
+    async fn server_version(&self) -> Result<Option<String>, PlatformError> {
+        let version: String = sqlx::query_scalar("SELECT sqlite_version()")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(Some(version))
     }
 
     async fn list_schemas(&self) -> Result<Vec<String>, PlatformError> {

@@ -85,6 +85,8 @@ export interface TestConnectionResult {
   /** 不健康时的原因（连接失败 / 凭证解析失败等）。 */
   error?: string | null
   checked_at?: string
+  /** §48：best-effort 服务器版本；不可得时为 null。 */
+  server_version?: string | null
 }
 
 export interface DataSourceHealth {
@@ -93,4 +95,5 @@ export interface DataSourceHealth {
   latency_ms?: number
   error?: string
   checked_at?: string
+  server_version?: string
 }

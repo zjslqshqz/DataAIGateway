@@ -1203,6 +1203,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：① 去掉标识符转义 ⇒ `sqlite_accepts_identifiers_that_need_quoting` FAILED（`a"b` 语法错误）；② 强制 `mysql_readonly_txn_supported` 为 true ⇒ MySQL 5.5 用例 FAILED（1064 near `READ ONLY`，与线上反馈一致）；③ 去掉 create 的 `validate_database` ⇒ `mysql_without_database_is_rejected` FAILED（返回 200 而非 400）；恢复后均转绿。
     - **未执行**：全量 e2e（只跑受影响的 02 号 spec）、镜像构建、真集群。
 
+130. **数据源服务器版本探测（2026-11-16）**：`HealthReport` 新增 `server_version`（`interfaces.md §48`），健康探测成功时附带一次轻量版本查询：PG `current_setting('server_version')`、MySQL / MariaDB `VERSION()`、SQLite `sqlite_version()`；查询失败或不可得为 `null`，**不改变健康结论**（与 ping 共享 5s 预算，best-effort）。
+    - **生效端点**：`POST /datasources/test`、`POST /datasources/{id}/test` 的 200 响应；列表 / 详情 `health` 同形状。
+    - **前端**：测试连接成功提示展示版本（表单 / 列表行 / 详情），详情健康行展示 `版本 <ver>`；MySQL < 5.6.5 追加 warning 提示只读事务降级（§47.4），仅提示不阻断。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **55 suites / 587 passed / 0 failed / 16 ignored**；真 PG16 `db-tests.sh` **127 passed / 0 failed**；真容器 PG16 + MySQL 8 **2/2**、MySQL **5.5.62 1/1**（均断言 `server_version` 前缀）；前端 `pnpm verify` 全绿；真栈 e2e `08-test-connection.spec.ts` **6 passed**（含新增「测试成功展示数据库版本」）。
+    - **未执行**：全量 e2e、镜像构建、真集群。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

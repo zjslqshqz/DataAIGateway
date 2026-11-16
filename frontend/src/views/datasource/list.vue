@@ -187,6 +187,7 @@ import ColumnMaskDrawer from './components/ColumnMaskDrawer.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
 import { listTags } from '@/api/tags'
+import { mysqlLacksReadonlyTxn } from '@/utils/dbVersion'
 import type { DataSource, DataSourceHealth, DataSourceStatus, DataSourceType } from '@/types/datasource'
 
 const TYPES: DataSourceType[] = ['postgres', 'mysql', 'sqlite']
@@ -278,9 +279,17 @@ async function onTest(record: DataSource) {
     healthy,
     latency_ms: res.latency_ms ?? undefined,
     error: res.error ?? undefined,
+    server_version: res.server_version ?? undefined,
   }
-  if (healthy) message.success(t('datasource.testSuccess'))
-  else message.error(res.error || t('datasource.testFailed'))
+  const version = res.server_version?.trim()
+  if (healthy) {
+    message.success(
+      version ? t('datasource.testSuccessWithVersion', { version }) : t('datasource.testSuccess'),
+    )
+    if (record.db_type === 'mysql' && version && mysqlLacksReadonlyTxn(version)) {
+      message.warning(t('datasource.mysqlReadonlyFallback', { version }))
+    }
+  } else message.error(res.error || t('datasource.testFailed'))
 }
 async function onDelete(record: DataSource) {
   await store.remove(record.id)

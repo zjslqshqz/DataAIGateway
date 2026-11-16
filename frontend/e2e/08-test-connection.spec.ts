@@ -9,6 +9,27 @@ test.beforeEach(async ({ request }) => {
   test.skip(!(await hasStack(request)), STACK_HINT)
 })
 
+test('未保存数据源：测试成功展示数据库版本', async ({ page }) => {
+  await uiLogin(page)
+  await page.goto('/datasource')
+  await page.getByTestId('ds-create').click()
+
+  await page.getByTestId('ds-id').fill(uniqueId('e2e-testconn-ok'))
+  await page.getByTestId('ds-name').fill('e2e test-connection ok')
+  await page.getByTestId('ds-host').fill('127.0.0.1')
+  await page.getByTestId('ds-port').fill('5432')
+  await page.getByTestId('ds-database').fill('postgres')
+  await page.getByTestId('ds-username').fill('postgres')
+  await page.getByTestId('ds-password').fill('postgres')
+
+  await page.getByTestId('ds-test').click()
+
+  const msg = page.locator('.ant-message')
+  await expect(msg).toBeVisible({ timeout: 15_000 })
+  // §48：e2e 栈固定 PG16，成功提示带上探测到的服务端版本
+  await expect(msg).toContainText('连接成功（16.')
+})
+
 test('未保存数据源：测试连接用当前表单，失败时展示原因', async ({ page }) => {
   await uiLogin(page)
   await page.goto('/datasource')

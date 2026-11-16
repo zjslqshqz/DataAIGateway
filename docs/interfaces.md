@@ -3470,3 +3470,18 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
   去掉 MySQL `database` 校验 ⇒ 无 `database` 创建 / 测试用例变红。
 - MySQL 5.5 容器：`execute_readonly("SELECT 1")` 成功（无 1064）；MySQL 8 仍走只读事务
   （现有「读池拒写」用例即为反向断言）。
+
+## 48. 数据源服务器版本探测（2026-11-16，additive）
+
+- `HealthReport` 新增 **`server_version: string | null`**（可空；旧客户端忽略即可）。
+- 语义：健康检查探测成功时附带一次轻量版本查询：
+  - PostgreSQL：`current_setting('server_version')`（如 `16.16`）；
+  - MySQL / MariaDB：`VERSION()`（如 `8.0.36`、`5.5.62-log`、`10.11.6-MariaDB-…`）；
+  - SQLite：`sqlite_version()`（如 `3.45.1`）。
+- **best-effort**：版本查询失败或权限不足时字段为 `null`，**不得**改变健康结论；健康检查的超时预算仍为 5s。
+- 生效端点：
+  - `POST /api/v1/datasources/test`（未保存探针）；
+  - `POST /api/v1/datasources/{id}/test`（已保存源）。
+  两者 200 响应直接返回该字段；`GET /api/v1/datasources` / `{id}` 中的 `health` 同形状。
+- 前端：测试连接成功提示展示版本；MySQL < 5.6.5 额外提示只读事务降级（§47.4，仅提示，不阻断）。
+- **兼容性**：纯加字段，无迁移、无新配置项、无新错误码；`HealthReport` 反序列化对缺失字段按 `null` 处理。

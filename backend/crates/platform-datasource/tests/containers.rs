@@ -455,6 +455,11 @@ async fn postgres_builds_pool_and_lists_tables() {
     let report = registry.health_check("pg").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
     assert!(report.latency_ms.is_some());
+    let version = report.server_version.expect("pg server version");
+    assert!(
+        version.starts_with("16."),
+        "unexpected PG version {version}"
+    );
 }
 
 #[tokio::test]
@@ -705,6 +710,8 @@ async fn mysql_builds_pool_and_lists_tables() {
 
     let report = registry.health_check("mysql").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
+    let version = report.server_version.expect("mysql server version");
+    assert!(!version.is_empty(), "empty MySQL version");
 }
 
 /// §47.4: MySQL 5.5 rejects `START TRANSACTION READ ONLY` (1064), which used to
@@ -789,4 +796,12 @@ async fn mysql55_reads_without_read_only_transaction() {
         .expect("read on MySQL 5.5 must not fail on READ ONLY");
     assert_eq!(result.row_count, 1);
     assert_eq!(result.rows[0][0].as_i64(), Some(1));
+
+    let report = registry
+        .health_check("mysql55")
+        .await
+        .expect("health check");
+    assert_eq!(report.status, HealthStatus::Healthy);
+    let version = report.server_version.expect("mysql55 server version");
+    assert!(version.starts_with("5.5."), "unexpected version {version}");
 }

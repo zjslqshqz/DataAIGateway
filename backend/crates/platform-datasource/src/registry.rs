@@ -167,10 +167,18 @@ impl DataSourceRegistry {
             }
         }
         let started = Instant::now();
-        let probe = tokio::time::timeout(Duration::from_secs(5), handle.adapter.ping()).await;
+        // §48: the version probe is best-effort and shares the 5s budget; a
+        // failure there must not turn a reachable source unhealthy.
+        let probe = tokio::time::timeout(Duration::from_secs(5), async {
+            handle.adapter.ping().await?;
+            Ok::<Option<String>, PlatformError>(
+                handle.adapter.server_version().await.unwrap_or(None),
+            )
+        })
+        .await;
         let elapsed = started.elapsed().as_millis() as u64;
         Ok(match probe {
-            Ok(Ok(())) => HealthReport::healthy(elapsed),
+            Ok(Ok(version)) => HealthReport::healthy(elapsed).with_server_version(version),
             Ok(Err(e)) => HealthReport::unhealthy(e.to_string()),
             Err(_) => HealthReport::unhealthy("health check timed out after 5s".to_string()),
         })
@@ -569,6 +577,11 @@ mod tests {
         let report = registry.health_check("local").await.unwrap();
         assert_eq!(report.status, platform_core::HealthStatus::Healthy);
         assert!(report.latency_ms.is_some());
+        let version = report.server_version.expect("sqlite version");
+        assert!(
+            version.starts_with("3."),
+            "unexpected sqlite version {version}"
+        );
 
         let missing = registry.health_check("nope").await.unwrap_err();
         assert!(matches!(missing, PlatformError::DataSourceNotFound(_)));
