@@ -1224,6 +1224,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：修复前两条新用例均以 `1295 ... prepared statement protocol` 变红（MySQL 8 与 5.5 各复现一次）；改回 `sqlx::query` 后同样变红。
     - **未执行**：全量 e2e（无前端改动）、镜像、真集群。
 
+133. **SAVEPOINT / ROLLBACK TO SAVEPOINT 真机用例（2026-11-16）**：补齐 §20.5.4 #4 的真机覆盖。MySQL 8：`BEGIN → INSERT → SAVEPOINT sp1 → INSERT → ROLLBACK TO SAVEPOINT sp1 → INSERT → COMMIT`，断言只回滚 savepoint 之后的行（保留 1002/1004，丢弃 1003）；MySQL **5.5.62** 跑同一链路（保留 10/11/12/14，丢弃 13）。平台层新增 SQLite 真库用例 `rollback_to_savepoint_keeps_the_transaction_open`：`ROLLBACK TO SAVEPOINT` 后 `committed=pending`、`transaction.state=open`、句柄不失效，提交后只落 1/3 两行。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **55 suites / 591 passed / 0 failed / 17 ignored**；`platform-mcp-server --test session_transactions` **12/12**；真容器 MySQL 8 **1/1**、MySQL 5.5 **2/2**；真 PG16 `db-tests.sh` **128 passed / 0 failed**。
+    - **说明**：本次只补测试，无生产代码 / 契约 / 迁移变更（§20.5.4 #4 早已冻结该语义）。
+    - **未执行**：全量 e2e、镜像、真集群。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
