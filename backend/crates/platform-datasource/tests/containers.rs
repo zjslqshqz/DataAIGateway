@@ -28,6 +28,33 @@ fn pool_config() -> PoolConfig {
     }
 }
 
+/// The bundled `Mysql` module waits for 8.x-only log lines (X Plugin), so pin
+/// 5.5 through a `GenericImage` and wait for the final listening server.
+async fn start_mysql55() -> (
+    testcontainers_modules::testcontainers::ContainerAsync<GenericImage>,
+    String,
+    u16,
+) {
+    let container = with_optional_port_request(
+        GenericImage::new("mysql", "5.5")
+            .with_exposed_port(3306.tcp())
+            .with_wait_for(WaitFor::message_on_either_std("port: 3306"))
+            .with_env_var("MYSQL_ALLOW_EMPTY_PASSWORD", "yes")
+            .with_env_var("MYSQL_DATABASE", "test"),
+        3306,
+        "PLATFORM_TESTCONTAINERS_MYSQL55_PORT",
+    )
+    .start()
+    .await
+    .expect("start mysql 5.5");
+    let host = host_of(&container).await;
+    let port = container
+        .get_host_port_ipv4(3306)
+        .await
+        .expect("mysql port");
+    (container, host, port)
+}
+
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers)"]
 async fn postgres_builds_pool_and_lists_tables() {
@@ -452,6 +479,72 @@ async fn postgres_builds_pool_and_lists_tables() {
         after_denial.rows
     );
 
+    // §20.5: PG session transactions + savepoints run through the write pool.
+    let mut writer_spec = spec.clone();
+    writer_spec.id = "pg-write".into();
+    writer_spec.readonly = false;
+    writer_spec.write_enabled = true;
+    let writer = registry
+        .register_from_spec(&writer_spec, &EnvResolver)
+        .await
+        .expect("register writable postgres");
+    let write = writer.write_adapter().expect("pg write pool");
+    write
+        .execute_statement("CREATE TABLE tx_probe (id INT PRIMARY KEY)", false, 4096)
+        .await
+        .expect("DDL through the PG write path");
+    let mut session = write.begin_session().await.expect("open PG session");
+    session
+        .execute("BEGIN", false, 4096)
+        .await
+        .expect("BEGIN on PG");
+    for id in [1, 2, 3] {
+        session
+            .execute(
+                &format!("INSERT INTO tx_probe (id) VALUES ({id})"),
+                false,
+                4096,
+            )
+            .await
+            .expect("insert inside PG session");
+        if id == 1 {
+            session
+                .execute("SAVEPOINT sp1", false, 4096)
+                .await
+                .expect("SAVEPOINT on PG");
+        } else if id == 2 {
+            session
+                .execute("ROLLBACK TO SAVEPOINT sp1", false, 4096)
+                .await
+                .expect("ROLLBACK TO SAVEPOINT on PG");
+        }
+    }
+    session
+        .execute("RELEASE SAVEPOINT sp1", false, 4096)
+        .await
+        .expect("RELEASE SAVEPOINT on PG");
+    session
+        .execute("COMMIT", false, 4096)
+        .await
+        .expect("COMMIT on PG");
+    let ids: Vec<i64> = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT id FROM tx_probe ORDER BY id",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("read PG session rows")
+        .rows
+        .iter()
+        .filter_map(|row| row.first().and_then(serde_json::Value::as_i64))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![1, 3],
+        "PG savepoint rollback must discard only row 2"
+    );
+
     let report = registry.health_check("pg").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
     assert!(report.latency_ms.is_some());
@@ -756,6 +849,54 @@ async fn mysql_builds_pool_and_lists_tables() {
         "ROLLBACK TO SAVEPOINT must discard only the row after the savepoint"
     );
 
+    // RELEASE SAVEPOINT is also TCL: it must run over the simple protocol and
+    // not disturb the surrounding transaction.
+    session
+        .execute("BEGIN", false, 4096)
+        .await
+        .expect("BEGIN before RELEASE SAVEPOINT");
+    session
+        .execute(
+            "INSERT INTO seeded (id, name) VALUES (1005, 'keep-3')",
+            false,
+            4096,
+        )
+        .await
+        .expect("write before RELEASE SAVEPOINT");
+    session
+        .execute("SAVEPOINT sp2", false, 4096)
+        .await
+        .expect("SAVEPOINT sp2");
+    session
+        .execute("RELEASE SAVEPOINT sp2", false, 4096)
+        .await
+        .expect("RELEASE SAVEPOINT on MySQL");
+    session
+        .execute(
+            "INSERT INTO seeded (id, name) VALUES (1006, 'keep-4')",
+            false,
+            4096,
+        )
+        .await
+        .expect("write after RELEASE SAVEPOINT");
+    session
+        .execute("COMMIT", false, 4096)
+        .await
+        .expect("COMMIT after RELEASE SAVEPOINT");
+    let released: Vec<i64> = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT id FROM seeded WHERE id IN (1005, 1006) ORDER BY id",
+            QueryLimits::default(),
+        )
+        .await
+        .expect("read released-savepoint rows")
+        .rows
+        .iter()
+        .filter_map(|row| row.first().and_then(serde_json::Value::as_i64))
+        .collect();
+    assert_eq!(released, vec![1005, 1006]);
+
     // Both halves on the same source (§20.9): the row written through the write
     // pool is visible to the read pool, which still refuses to write.
     let read_back = writer
@@ -786,12 +927,16 @@ async fn mysql_builds_pool_and_lists_tables() {
 
     // §20.4 #8 / §20.10 P2a: `CALL` yields one result set per `SELECT`; only
     // the first is returned, the rest are counted (and must still be drained).
-    sqlx::raw_sql(
-        "CREATE PROCEDURE two_sets() BEGIN SELECT 41 AS first_set; SELECT 42 AS second_set; END",
-    )
-    .execute(&pool)
-    .await
-    .expect("create procedure");
+    // Creating the routine through the *write path* also covers DDL on the
+    // simple protocol (prepared statements reject it with 1295).
+    write
+        .execute_statement(
+            "CREATE PROCEDURE two_sets() BEGIN SELECT 41 AS first_set; SELECT 42 AS second_set; END",
+            false,
+            5 * 1024 * 1024,
+        )
+        .await
+        .expect("create procedure through the write path");
     let called = write
         .execute_statement("CALL two_sets()", true, 5 * 1024 * 1024)
         .await
@@ -802,6 +947,24 @@ async fn mysql_builds_pool_and_lists_tables() {
     assert_eq!(
         called.additional_result_sets, 1,
         "second result set was not counted"
+    );
+
+    // A DSN without a database must fail with an actionable error on 8.x too.
+    let mut no_db = spec.clone();
+    no_db.id = "mysql-nodb".into();
+    no_db.database = None;
+    let nodb = registry
+        .register_from_spec(&no_db, &EnvResolver)
+        .await
+        .expect("register db-less mysql");
+    let err = nodb
+        .adapter()
+        .list_tables(None)
+        .await
+        .expect_err("schema-less call without a default database must fail");
+    assert!(
+        matches!(&err, PlatformError::BadRequest(msg) if msg.starts_with("missing_default_schema")),
+        "{err}"
     );
 
     let report = registry.health_check("mysql").await.expect("health check");
@@ -816,25 +979,7 @@ async fn mysql_builds_pool_and_lists_tables() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers) and the mysql:5.5 image"]
 async fn mysql55_reads_without_read_only_transaction() {
-    // The bundled `Mysql` module waits for 8.x-only log lines (X Plugin), so
-    // pin 5.5 through a GenericImage and wait for the final listening server.
-    let container = with_optional_port_request(
-        GenericImage::new("mysql", "5.5")
-            .with_exposed_port(3306.tcp())
-            .with_wait_for(WaitFor::message_on_either_std("port: 3306"))
-            .with_env_var("MYSQL_ALLOW_EMPTY_PASSWORD", "yes")
-            .with_env_var("MYSQL_DATABASE", "test"),
-        3306,
-        "PLATFORM_TESTCONTAINERS_MYSQL55_PORT",
-    )
-    .start()
-    .await
-    .expect("start mysql 5.5");
-    let host = host_of(&container).await;
-    let port = container
-        .get_host_port_ipv4(3306)
-        .await
-        .expect("mysql port");
+    let (_container, host, port) = start_mysql55().await;
 
     let admin_url = format!("mysql://root@{host}:{port}/test");
     let pool = sqlx::mysql::MySqlPoolOptions::new()
@@ -908,23 +1053,7 @@ async fn mysql55_reads_without_read_only_transaction() {
 #[tokio::test]
 #[ignore = "requires Docker (testcontainers) and the mysql:5.5 image"]
 async fn mysql55_privileged_writes_and_session_transactions() {
-    let container = with_optional_port_request(
-        GenericImage::new("mysql", "5.5")
-            .with_exposed_port(3306.tcp())
-            .with_wait_for(WaitFor::message_on_either_std("port: 3306"))
-            .with_env_var("MYSQL_ALLOW_EMPTY_PASSWORD", "yes")
-            .with_env_var("MYSQL_DATABASE", "test"),
-        3306,
-        "PLATFORM_TESTCONTAINERS_MYSQL55_PORT",
-    )
-    .start()
-    .await
-    .expect("start mysql 5.5");
-    let host = host_of(&container).await;
-    let port = container
-        .get_host_port_ipv4(3306)
-        .await
-        .expect("mysql port");
+    let (_container, host, port) = start_mysql55().await;
 
     let admin_url = format!("mysql://root@{host}:{port}/test");
     let pool = sqlx::mysql::MySqlPoolOptions::new()
@@ -1019,4 +1148,153 @@ async fn mysql55_privileged_writes_and_session_transactions() {
         .await
         .expect("read back");
     assert_eq!(ids, vec![10, 11, 12, 14]);
+}
+
+/// MySQL 5.5 parity for the metadata surface, write-path DDL / multi-result
+/// `CALL`, and the empty-default-database error.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers) and the mysql:5.5 image"]
+async fn mysql55_metadata_ddl_and_default_schema() {
+    let (_container, host, port) = start_mysql55().await;
+    let admin_url = format!("mysql://root@{host}:{port}/test");
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .connect(&admin_url)
+        .await
+        .expect("connect to seed");
+    for stmt in [
+        "CREATE TABLE `images-keyword` (id INT PRIMARY KEY, `odd name` VARCHAR(16) COMMENT 'odd column', note VARCHAR(32))",
+        "CREATE TABLE child (id INT PRIMARY KEY, parent_id INT, \
+         CONSTRAINT fk_parent FOREIGN KEY (parent_id) REFERENCES `images-keyword`(id))",
+        "CREATE INDEX child_parent_idx ON child(parent_id)",
+        "CREATE TABLE `函数说明` (id INT)",
+        "INSERT INTO `images-keyword` (id, `odd name`, note) VALUES (1, 'x', 'n')",
+    ] {
+        sqlx::query(stmt)
+            .execute(&pool)
+            .await
+            .expect("seed MySQL 5.5 metadata");
+    }
+
+    std::env::set_var("DS_TEST_MYSQL55_META_PW", "");
+    let registry = DataSourceRegistry::new();
+    let mut spec = DataSourceSpec::new(
+        "mysql55-meta",
+        "t1",
+        DatabaseType::Mysql,
+        CredentialRef::Env {
+            var: "DS_TEST_MYSQL55_META_PW".into(),
+        },
+    );
+    spec.host = Some(host);
+    spec.port = Some(port);
+    spec.database = Some("test".into());
+    spec.username = Some("root".into());
+    spec.pool = pool_config();
+
+    let handle = registry
+        .register_from_spec(&spec, &EnvResolver)
+        .await
+        .expect("register mysql 5.5 metadata");
+    let tables = handle
+        .adapter()
+        .list_tables(Some("test"))
+        .await
+        .expect("list tables on 5.5");
+    assert!(tables.iter().any(|t| t.name == "images-keyword"));
+
+    let described = handle
+        .adapter()
+        .describe_table(Some("test"), "images-keyword")
+        .await
+        .expect("describe weird name on 5.5");
+    assert!(described
+        .columns
+        .iter()
+        .any(|c| c.name == "odd name" && c.comment.as_deref() == Some("odd column")));
+    assert!(described
+        .columns
+        .iter()
+        .any(|c| c.name == "id" && c.primary_key));
+
+    let child = handle
+        .adapter()
+        .describe_table(Some("test"), "child")
+        .await
+        .expect("describe child on 5.5");
+    assert_eq!(child.foreign_keys[0].referenced_table, "images-keyword");
+    assert!(child.indexes.iter().any(|i| i.name == "child_parent_idx"));
+    assert!(handle
+        .adapter()
+        .describe_table(Some("test"), "函数说明")
+        .await
+        .is_ok());
+
+    let sampled = handle
+        .adapter()
+        .sample_data(Some("test"), "images-keyword", 5)
+        .await
+        .expect("sample on 5.5");
+    assert_eq!(sampled.row_count, 1);
+
+    let stats = handle
+        .adapter()
+        .table_stats(Some("test"), "images-keyword", true)
+        .await
+        .expect("stats + checksum on 5.5");
+    assert_eq!(stats.table, "images-keyword");
+    assert!(stats.engine.is_some());
+    assert!(stats.checksum.is_some(), "{stats:?}");
+
+    let (matches, _) = handle
+        .adapter()
+        .search_schema_page("images-k", 10, 0)
+        .await
+        .expect("search on 5.5");
+    assert!(matches.iter().any(|m| m.table == "images-keyword"));
+
+    // Write-path DDL and CALL both rely on the simple protocol on 5.5.
+    let mut writer_spec = spec.clone();
+    writer_spec.id = "mysql55-meta-write".into();
+    writer_spec.readonly = false;
+    writer_spec.write_enabled = true;
+    let writer = registry
+        .register_from_spec(&writer_spec, &EnvResolver)
+        .await
+        .expect("register writable 5.5");
+    let write = writer.write_adapter().expect("write pool");
+    write
+        .execute_statement(
+            "CREATE PROCEDURE tx_proc_55() BEGIN SELECT 41 AS first_set; SELECT 42 AS second_set; END",
+            false,
+            5 * 1024 * 1024,
+        )
+        .await
+        .expect("CREATE PROCEDURE through the write path on 5.5");
+    let called = write
+        .execute_statement("CALL tx_proc_55()", true, 5 * 1024 * 1024)
+        .await
+        .expect("CALL through the write path on 5.5");
+    assert_eq!(called.columns, vec!["first_set".to_string()]);
+    assert_eq!(called.rows[0][0].as_i64(), Some(41));
+    assert_eq!(called.additional_result_sets, 1);
+
+    // A DSN without a database must fail with an actionable error, not a raw
+    // MySQL "no database selected".
+    let mut no_db = spec.clone();
+    no_db.id = "mysql55-nodb".into();
+    no_db.database = None;
+    let nodb = registry
+        .register_from_spec(&no_db, &EnvResolver)
+        .await
+        .expect("register db-less 5.5");
+    let err = nodb
+        .adapter()
+        .list_tables(None)
+        .await
+        .expect_err("a schema-less call without a default database must fail");
+    assert!(
+        matches!(&err, PlatformError::BadRequest(msg) if msg.starts_with("missing_default_schema")),
+        "{err}"
+    );
 }
