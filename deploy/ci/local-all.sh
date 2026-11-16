@@ -140,11 +140,14 @@ step_e2e() {
   local pg=local-ci-e2e-pg
   local server_pid=0
   cleanup_e2e() {
-    if [ "$server_pid" -ne 0 ]; then
-      kill "$server_pid" >/dev/null 2>&1 || true
-      wait "$server_pid" >/dev/null 2>&1 || true
+    # The EXIT trap can fire after this function returned, so the locals above
+    # may be out of scope; fall back to the fixed names.
+    local pid="${server_pid:-0}"
+    if [ "$pid" -ne 0 ]; then
+      kill "$pid" >/dev/null 2>&1 || true
+      wait "$pid" >/dev/null 2>&1 || true
     fi
-    docker rm -f "$pg" >/dev/null 2>&1 || true
+    docker rm -f "${pg:-local-ci-e2e-pg}" >/dev/null 2>&1 || true
   }
   trap cleanup_e2e EXIT
 
@@ -170,11 +173,11 @@ step_e2e() {
   cd "$ROOT/backend"
   cargo build -p platform-server -p platform-cli
   cd "$ROOT"
+  # §46：e2e 需要能写入带隧道的数据源（只放行写入，真实连通由真机用例覆盖）
   PLATFORM_JWT_SECRET=e2e-only-not-a-real-secret \
   PLATFORM_MASTER_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= \
   PLATFORM_BOOTSTRAP_ADMIN_USERNAME=admin \
   PLATFORM_BOOTSTRAP_ADMIN_PASSWORD=admin123 \
-  # §46：e2e 需要能写入带隧道的数据源（只放行写入，真实连通由真机用例覆盖）
   PLATFORM_SSH_TUNNEL_ENABLED=true \
   ./backend/target/debug/platform-server -f config/default.yaml \
     >"$LOG_DIR/platform-server.log" 2>&1 &
