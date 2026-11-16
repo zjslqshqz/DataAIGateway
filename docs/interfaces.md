@@ -1529,6 +1529,7 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
 
 1. **开启**：`sql` 为**单条** `BEGIN` / `START TRANSACTION`，且未携带 `transaction_id` ⇒ 从写池取出**一条连接**并钉住，返回 `transaction.id`、`state = open`。
 2. **延续**：后续调用携带 `transaction_id` ⇒ 在**同一条连接**上执行，不重新取连接、不自动提交。`COMMIT` / `ROLLBACK` / `SAVEPOINT` 系列同样作为 `sql` 发送并携带同一 id。
+   **方言注意（2026-11-16）**：MySQL 的 `BEGIN` / `COMMIT` / `ROLLBACK` 以及部分 DDL（如 `CREATE PROCEDURE`）在预处理协议下报 **1295** `This command is not supported in the prepared statement protocol yet`；写路径必须走**简单协议**（`raw_sql`）。该细节对客户端不可见，`sql` / `transaction_id` 形状与错误码不变。
 3. **结束**：`COMMIT` ⇒ 提交并归还连接（`state = committed`）；`ROLLBACK` ⇒ 回滚并归还（`state = rolled_back`）。两者之后该 id **立即作废**，再用 ⇒ 404 `TransactionNotFound`。
 4. **空闲超时**：距该事务**上一次调用的结束**超过 `mcp.transaction_idle_timeout_secs`（缺省 **60**）⇒ 自动 `ROLLBACK` 并归还连接，id 作废。
 5. **总时长上限**：自 `BEGIN` 起超过 `mcp.transaction_max_lifetime_secs`（缺省 **600**）⇒ 同上，**无论是否活跃**。
