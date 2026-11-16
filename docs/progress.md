@@ -1209,6 +1209,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **55 suites / 587 passed / 0 failed / 16 ignored**；真 PG16 `db-tests.sh` **127 passed / 0 failed**；真容器 PG16 + MySQL 8 **2/2**、MySQL **5.5.62 1/1**（均断言 `server_version` 前缀）；前端 `pnpm verify` 全绿；真栈 e2e `08-test-connection.spec.ts` **6 passed**（含新增「测试成功展示数据库版本」）。
     - **未执行**：全量 e2e、镜像构建、真集群。
 
+131. **information_schema 只读访问放开（2026-11-16）**：`execute_query` / `execute_statement` 的只读语句在 `allowed_schemas` 为空时允许访问 `information_schema`（`interfaces.md §49`，修订 §8.3 #1；§47.5 的「本版不做」同步作废）；其它系统 schema（PG `pg_catalog` / `pg_toast`、MySQL `mysql` / `performance_schema` / `sys`）仍默认拒；非空白名单仍须显式列入，默认 schema 仍取列表第一个元素。
+    - **安全边界**：空白名单本就没有 schema 级边界（可读全部非系统 schema）；有白名单的数据源保持精确匹配，避免 catalog 泄露隐藏 schema 的元数据。
+    - **预检一致**：`/api/v1/mcp/sql/precheck` 与 `execute_query` 共用同一判定，不会出现「预检放行、执行拒绝」。
+    - **前端 Skill 资产**：`mcp-skill.md` 补充空白名单 / 白名单两种 catalog 用法。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **55 suites / 590 passed / 0 failed / 16 ignored**；`platform-mcp-server --lib sql_guard` **16/16**；真 PG16 `platform-admin --test sql_precheck_http` **5/5**（新增：空列表允许 catalog、`pg_catalog` 仍拒、白名单源拒绝 catalog）；真 PG16 `db-tests.sh` **128 passed / 0 failed**；前端 `pnpm verify` 全绿。
+    - **反向**：去掉 `is_catalog_schema` 例外 ⇒ `catalog_schema_is_readable_with_an_empty_allow_list` 与 `precheck_catalog_schema_follows_the_allow_list` FAILED；恢复后转绿。
+    - **未执行**：真 MySQL 执行链路（守卫逻辑为方言无关单测，预检用真 PG16 覆盖）、全量 e2e、镜像。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

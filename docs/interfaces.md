@@ -449,7 +449,8 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 1. **空列表 = 不限 schema**（与 `guarded_schema` 既有语义一致），但**系统 schema 默认拒**：
    PG `pg_catalog` / `information_schema` / `pg_toast`；MySQL `mysql` / `information_schema` / `performance_schema` / `sys`；
-   SQLite 无系统 schema。显式写入 `allowed_schemas` 才放行。
+   SQLite 无系统 schema。**例外（§49）**：`information_schema` 在空列表下允许只读访问；
+   其余系统 schema 仍需显式写入 `allowed_schemas` 才放行；非空列表下 `information_schema` 同样需显式列入。
 2. **非空列表**：AST 中每个**限定名**的 schema 必须逐字匹配列表，否则 `SqlRejected`。
    限定名按 `schema.table` 释义；MySQL 三段 `db.schema.table` 取**倒数第二段**。
    带引号的标识符按去引号后的值比较（`"public"."t"` 等价 `public.t`）。
@@ -3457,8 +3458,8 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 
 ### 47.5 本版不做
 
-- 不为 `execute_query` 默认放行 `information_schema`：系统 schema 仍按 §8.3 #1 默认拒绝；
-  确有需要可由管理员显式加入 `allowed_schemas`。
+- ~~不为 `execute_query` 默认放行 `information_schema`~~：已由 §49 放开空白名单下的只读访问；
+  其它系统 schema 仍默认拒绝，非空白名单仍须显式列入。
 - 不自动回填存量数据源的 `database`；无迁移。
 
 ### 47.6 验收与反向用例
@@ -3485,3 +3486,19 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
   两者 200 响应直接返回该字段；`GET /api/v1/datasources` / `{id}` 中的 `health` 同形状。
 - 前端：测试连接成功提示展示版本；MySQL < 5.6.5 额外提示只读事务降级（§47.4，仅提示，不阻断）。
 - **兼容性**：纯加字段，无迁移、无新配置项、无新错误码；`HealthReport` 反序列化对缺失字段按 `null` 处理。
+
+## 49. information_schema 只读访问（2026-11-16，additive）
+
+- **语义**：`allowed_schemas` 为空（=「不限用户 schema」）时，`execute_query` 与 `execute_statement` 的只读语句
+  允许引用 `information_schema`；其它系统 schema（PG `pg_catalog` / `pg_toast`，MySQL `mysql` /
+  `performance_schema` / `sys`）仍默认拒绝。
+- **非空白名单不变**：`information_schema` 必须显式列入（例如 `["bgmw1.0", "information_schema"]`），
+  否则 `SqlRejected`。默认 schema 仍取列表第一个元素，因此业务库放第一位即可。
+- **预检一致**：`POST /api/v1/mcp/sql/precheck` 使用同一判定（§8.3 #6），两处结论不会分叉。
+- **安全边界**：空白名单的数据源本就没有 schema 级边界（可读全部非系统 schema），放行 catalog 不扩大该边界；
+  有白名单的数据源保持精确匹配，避免读取隐藏 schema 的元数据。`mysql` / `performance_schema` / `sys` /
+  `pg_catalog` 仍不可读。
+- **兼容性**：仅改变空白名单下 `information_schema` 的判定（由拒变允许）；其它语句、错误码与返回形状不变。
+  无迁移、无配置项。
+- **验收与反向**：PG / MySQL 空列表 → `SELECT … FROM information_schema.*` 放行；`pg_catalog` / `mysql` /
+  `sys` 仍拒；非空列表未列入 → 拒；预检与执行同结论。去掉 `is_catalog_schema` 例外 ⇒ 正向用例变红。

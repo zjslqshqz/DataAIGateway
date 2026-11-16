@@ -45,7 +45,9 @@ const FORBIDDEN_FUNCTIONS: &[&str] = &[
 ];
 
 /// Schemas that stay unreachable unless a data source explicitly allows them
-/// (`docs/interfaces.md` §8.3).
+/// (`docs/interfaces.md` §8.3). `information_schema` is the one exception:
+/// §49 allows it when the allow-list is empty (there is no per-schema boundary
+/// to leak across); a non-empty list still requires listing it explicitly.
 fn system_schemas(db: DatabaseType) -> &'static [&'static str] {
     match db {
         DatabaseType::Postgres => &["pg_catalog", "information_schema", "pg_toast"],
@@ -53,6 +55,24 @@ fn system_schemas(db: DatabaseType) -> &'static [&'static str] {
         // SQLite attaches databases (`main` / `temp`), there is no system schema.
         DatabaseType::Sqlite => &[],
     }
+}
+
+fn is_catalog_schema(schema: &str) -> bool {
+    schema.eq_ignore_ascii_case("information_schema")
+}
+
+/// One decision point for both guards (§8.3 #1/#2 + §49).
+fn schema_allowed(db: DatabaseType, allowed: &[String], schema: &str) -> bool {
+    if allowed.iter().any(|s| s == schema) {
+        return true;
+    }
+    if !allowed.is_empty() {
+        return false;
+    }
+    is_catalog_schema(schema)
+        || !system_schemas(db)
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(schema))
 }
 
 /// §19.1.1: only a top-level `SELECT` (Query, including CTEs) can be resumed by
@@ -187,15 +207,10 @@ struct Guard<'a> {
 
 impl Guard<'_> {
     /// Empty allow-list means "any schema except the system ones"; a non-empty
-    /// one is an exact allow-list (`docs/interfaces.md` §8.3 #1/#2).
+    /// one is an exact allow-list (`docs/interfaces.md` §8.3 #1/#2). §49 carves
+    /// out `information_schema` for empty lists.
     fn schema_allowed(&self, schema: &str) -> bool {
-        if self.allowed_schemas.iter().any(|s| s == schema) {
-            return true;
-        }
-        self.allowed_schemas.is_empty()
-            && !system_schemas(self.db)
-                .iter()
-                .any(|s| s.eq_ignore_ascii_case(schema))
+        schema_allowed(self.db, self.allowed_schemas, schema)
     }
 }
 
@@ -450,13 +465,7 @@ struct WriteGuard<'a> {
 
 impl WriteGuard<'_> {
     fn schema_allowed(&self, schema: &str) -> bool {
-        if self.allowed_schemas.iter().any(|s| s == schema) {
-            return true;
-        }
-        self.allowed_schemas.is_empty()
-            && !system_schemas(self.db)
-                .iter()
-                .any(|s| s.eq_ignore_ascii_case(schema))
+        schema_allowed(self.db, self.allowed_schemas, schema)
     }
 }
 
@@ -570,7 +579,6 @@ mod tests {
     fn system_schemas_are_denied_by_default() {
         for sql in [
             "SELECT * FROM pg_catalog.pg_class",
-            "SELECT * FROM information_schema.tables",
             "SELECT table_name FROM pg_toast.pg_toast_1",
         ] {
             let err = check(sql).unwrap_err();
@@ -579,7 +587,7 @@ mod tests {
                 "should reject {sql}: {err}"
             );
         }
-        // MySQL's own system schemas take the same path.
+        // MySQL's own non-catalog system schemas take the same path.
         assert!(check_in(DatabaseType::Mysql, &[], "SELECT * FROM mysql.user").is_err());
         assert!(check_in(
             DatabaseType::Mysql,
@@ -587,6 +595,50 @@ mod tests {
             "SELECT * FROM performance_schema.threads"
         )
         .is_err());
+        assert!(check_in(DatabaseType::Mysql, &[], "SELECT * FROM sys.config").is_err());
+    }
+
+    /// §49: with an empty allow-list the SQL-standard catalog is readable; the
+    /// other system schemas above stay denied.
+    #[test]
+    fn catalog_schema_is_readable_with_an_empty_allow_list() {
+        assert!(check_in(
+            DatabaseType::Postgres,
+            &[],
+            "SELECT table_schema, table_name FROM information_schema.tables"
+        )
+        .is_ok());
+        assert!(check_in(
+            DatabaseType::Mysql,
+            &[],
+            "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'bgmw1.0'"
+        )
+        .is_ok());
+        // Still case-insensitive for the deny side.
+        assert!(check_in(
+            DatabaseType::Postgres,
+            &[],
+            "SELECT * FROM PG_CATALOG.pg_class"
+        )
+        .is_err());
+    }
+
+    /// §49: a scoped data source keeps the exact allow-list boundary, so the
+    /// catalog must be listed explicitly (the pre-§49 behaviour).
+    #[test]
+    fn catalog_schema_needs_explicit_listing_when_allow_list_is_non_empty() {
+        assert!(check_in(
+            DatabaseType::Postgres,
+            &["public"],
+            "SELECT * FROM information_schema.tables"
+        )
+        .is_err());
+        assert!(check_in(
+            DatabaseType::Postgres,
+            &["public", "information_schema"],
+            "SELECT * FROM information_schema.tables"
+        )
+        .is_ok());
     }
 
     #[test]

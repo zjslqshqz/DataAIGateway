@@ -55,6 +55,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 
 - `schema` 可省略：优先取数据源 `allowed_schemas` 的第一个；未配置时 MySQL 用当前连接默认库，PostgreSQL 用 `search_path`，SQLite 用 `main`。**不要假设 schema 叫 `public`**——那是 PG 习惯，MySQL 里是库名。
 - schema（省略时的默认值，或显式传入值）不存在时，`list_tables` / `describe_table` / `sample_data` 返回错误，消息以 `missing_schema` 开头；schema 存在但为空则正常返回空结果。显式值仍须在 `allowed_schemas` 白名单内，否则先返回 `Forbidden`。
+- `information_schema` 只读查询：`allowed_schemas` 为空时可直接用 `execute_query` 查询（其它系统 schema 仍拒绝）；配了白名单的数据源需把 `information_schema` 显式加入，并把业务库放在第一位以免占用默认 schema。
 - `execute_query` 的结果被截断时：
   - `truncated: true`；
   - `next_cursor`（字符串或 `null`）；有游标时带原 `sql` 和该 cursor 再调一次即可续取；
