@@ -241,6 +241,10 @@ export default {
     allowedSchemasPlaceholder: 'Type and press Enter',
     testConnection: 'Test connection',
     testSuccess: 'Connection succeeded',
+    testSuccessWithVersion: 'Connection succeeded ({version})',
+    mysqlReadonlyFallback:
+      'MySQL {version} does not support READ ONLY transactions; read-only is enforced by the SQL guard only',
+    serverVersion: 'Version',
     testFailed: 'Connection failed',
     deleteConfirm: 'Delete data source {name}?',
     selectedCount: '{n} selected',

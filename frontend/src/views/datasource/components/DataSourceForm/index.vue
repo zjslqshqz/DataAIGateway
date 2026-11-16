@@ -283,6 +283,7 @@ import FormDrawer from '@/components/FormDrawer.vue'
 import * as dsApi from '@/api/datasource'
 import { listTags } from '@/api/tags'
 import { useDataSourceStore } from '@/stores/datasource'
+import { mysqlLacksReadonlyTxn } from '@/utils/dbVersion'
 import type {
   CredentialMode,
   CredentialRef,
@@ -583,8 +584,16 @@ async function onSave() {
 }
 
 function reportTest(res: TestConnectionResult) {
-  if (res.status === 'healthy') message.success(t('datasource.testSuccess'))
-  else message.error(res.error || t('datasource.testFailed'))
+  const version = res.server_version?.trim()
+  if (res.status === 'healthy') {
+    message.success(
+      version ? t('datasource.testSuccessWithVersion', { version }) : t('datasource.testSuccess'),
+    )
+    // §47.4/§48: MySQL < 5.6.5 has no READ ONLY transactions; surface it early.
+    if (form.db_type === 'mysql' && version && mysqlLacksReadonlyTxn(version)) {
+      message.warning(t('datasource.mysqlReadonlyFallback', { version }))
+    }
+  } else message.error(res.error || t('datasource.testFailed'))
 }
 
 async function onTest() {

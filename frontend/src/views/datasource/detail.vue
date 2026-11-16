@@ -50,6 +50,9 @@
               <span v-if="health.latency_ms != null" class="latency">
                 {{ health.latency_ms }} {{ $t('common.ms') }}
               </span>
+              <span v-if="health.server_version" class="version" data-testid="ds-server-version">
+                {{ $t('datasource.serverVersion') }} {{ health.server_version }}
+              </span>
             </template>
             <span v-else>-</span>
           </a-descriptions-item>
@@ -75,6 +78,7 @@ import AsyncState from '@/components/AsyncState.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import * as dsApi from '@/api/datasource'
 import { errorMessage } from '@/utils/errorMessage'
+import { mysqlLacksReadonlyTxn } from '@/utils/dbVersion'
 import type { DataSource, DataSourceHealth } from '@/types/datasource'
 
 const route = useRoute()
@@ -108,9 +112,17 @@ async function onTest() {
       healthy,
       latency_ms: res.latency_ms ?? undefined,
       error: res.error ?? undefined,
+      server_version: res.server_version ?? undefined,
     }
-    if (healthy) message.success(t('datasource.testSuccess'))
-    else message.error(res.error || t('datasource.testFailed'))
+    const version = res.server_version?.trim()
+    if (healthy) {
+      message.success(
+        version ? t('datasource.testSuccessWithVersion', { version }) : t('datasource.testSuccess'),
+      )
+      if (data.value?.db_type === 'mysql' && version && mysqlLacksReadonlyTxn(version)) {
+        message.warning(t('datasource.mysqlReadonlyFallback', { version }))
+      }
+    } else message.error(res.error || t('datasource.testFailed'))
   } finally {
     testing.value = false
   }
@@ -128,6 +140,11 @@ onMounted(load)
 }
 
 .latency {
+  margin-left: 8px;
+  color: var(--app-text-tertiary);
+}
+
+.version {
   margin-left: 8px;
   color: var(--app-text-tertiary);
 }
