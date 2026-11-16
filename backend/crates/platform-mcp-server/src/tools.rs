@@ -532,7 +532,7 @@ impl DatabaseTools {
     ///
     /// Counts are computed from the same registry / policy / grant stores the
     /// per-data-source tools use, so the answer matches what `list` would show.
-    pub fn status(&self, ctx: &TenantContext) -> Result<Value, PlatformError> {
+    pub async fn status(&self, ctx: &TenantContext) -> Result<Value, PlatformError> {
         if !self.grants.authorize_operation(ctx, Permission::ToolCall) {
             return Err(PlatformError::Forbidden);
         }
@@ -561,11 +561,29 @@ impl DatabaseTools {
         let mut tool_total = 0usize;
         let mut tool_disabled = 0usize;
         let mut tool_denied = 0usize;
+        let mut datasources = Vec::new();
 
         for id in &ids {
             let datasource_visible_here = self.grants.authorize(ctx, GrantKind::Datasource, id);
             if datasource_visible_here {
                 datasource_visible += 1;
+                if let Some(handle) = self.registry.get_for_tenant(&ctx.tenant_id, id) {
+                    // §50: the per-handle cache makes this one query per process
+                    // per source; a failure/timeout stays `null` and is retried
+                    // on the next status call (the cache only stores successes).
+                    let version =
+                        match tokio::time::timeout(Duration::from_secs(2), handle.server_version())
+                            .await
+                        {
+                            Ok(Ok(version)) => version,
+                            _ => None,
+                        };
+                    datasources.push(json!({
+                        "id": id,
+                        "db_type": handle.db_type(),
+                        "server_version": version,
+                    }));
+                }
             }
             for base in BASE_TOOLS {
                 if !self.policies.is_enabled(&ctx.tenant_id, id, base) {
@@ -600,10 +618,11 @@ impl DatabaseTools {
             "build_version": platform_core::BUILD_VERSION,
             // max_bytes is added once PR3 lands; the name is frozen and will not
             // change, but we must not advertise an unimplemented capability.
-            "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
+            "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status", "server_version"],
             "scope": scope,
             "datasource_total": ids.len(),
             "datasource_visible": datasource_visible,
+            "datasources": datasources,
             "tool_total": tool_total,
             "tool_disabled": tool_disabled,
             "tool_denied": tool_denied,
@@ -2155,23 +2174,43 @@ mod tests {
         (DatabaseTools::new(registry, Limits::default()), dir)
     }
 
-    #[test]
-    fn status_without_datasources_is_diagnosable() {
+    #[tokio::test]
+    async fn status_without_datasources_is_diagnosable() {
         let tools = DatabaseTools::new(
             Arc::new(platform_datasource::DataSourceRegistry::new()),
             Limits::default(),
         );
         let status = tools
             .status(&TenantContext::new("t1", Role::Viewer))
+            .await
             .unwrap();
         assert_eq!(status["reason"], "no_datasource");
         assert_eq!(status["datasource_total"], 0);
         assert_eq!(status["tool_total"], 0);
-        assert!(status["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f == "gateway_status"));
+        assert_eq!(status["datasources"], json!([]));
+        let features = status["features"].as_array().unwrap();
+        assert!(features.iter().any(|f| f == "gateway_status"));
+        assert!(features.iter().any(|f| f == "server_version"));
+    }
+
+    /// §50: the status payload carries the cached server version per visible
+    /// source; a second call reuses the cache and returns the same value.
+    #[tokio::test]
+    async fn status_reports_server_version_for_visible_sources() {
+        let (tools, _dir) = sqlite_tools().await;
+        let ctx = TenantContext::new("t1", Role::Viewer);
+        let first = tools.status(&ctx).await.unwrap();
+        let datasources = first["datasources"].as_array().unwrap();
+        assert_eq!(datasources.len(), 1);
+        assert_eq!(datasources[0]["id"], "prod-pg");
+        assert_eq!(datasources[0]["db_type"], "sqlite");
+        let version = datasources[0]["server_version"]
+            .as_str()
+            .expect("sqlite server version");
+        assert!(version.starts_with("3."), "unexpected version {version}");
+
+        let second = tools.status(&ctx).await.unwrap();
+        assert_eq!(second["datasources"], first["datasources"]);
     }
 
     /// Two sources in one tenant, for scope tests (§8.5 v2).
@@ -2210,28 +2249,32 @@ mod tests {
 
         let mut key = TenantContext::new("t1", Role::Viewer);
         key.datasource_ids = vec!["ds-a".into()];
-        let status = tools.status(&key).unwrap();
+        let status = tools.status(&key).await.unwrap();
         assert_eq!(status["scope"], "key");
         assert_eq!(status["datasource_total"], 1);
         assert_eq!(status["datasource_visible"], 1);
         assert_eq!(status["tool_total"], BASE_TOOLS.len());
         assert_eq!(status["tool_denied"], 0, "must not count invisible sources");
         assert_eq!(status["reason"], "ok");
+        assert_eq!(status["datasources"].as_array().unwrap().len(), 1);
+        assert_eq!(status["datasources"][0]["id"], "ds-a");
 
         // A tenant-wide credential keeps the full view.
         let tenant = TenantContext::new("t1", Role::Viewer);
-        let status = tools.status(&tenant).unwrap();
+        let status = tools.status(&tenant).await.unwrap();
         assert_eq!(status["scope"], "tenant");
         assert_eq!(status["datasource_total"], 2);
+        assert_eq!(status["datasources"].as_array().unwrap().len(), 2);
 
         // Bound ids that no longer exist must not fall back to tenant stats.
         let mut missing = TenantContext::new("t1", Role::Viewer);
         missing.datasource_ids = vec!["gone".into()];
-        let status = tools.status(&missing).unwrap();
+        let status = tools.status(&missing).await.unwrap();
         assert_eq!(status["scope"], "key");
         assert_eq!(status["datasource_total"], 0);
         assert_eq!(status["tool_denied"], 0);
         assert_eq!(status["reason"], "datasource_not_found");
+        assert_eq!(status["datasources"], json!([]));
     }
     #[tokio::test]
     async fn status_reports_all_tools_disabled() {
@@ -2254,6 +2297,7 @@ mod tests {
 
         let status = tools
             .status(&TenantContext::new("t1", Role::Viewer))
+            .await
             .unwrap();
         assert_eq!(status["reason"], "all_tools_disabled");
         assert_eq!(status["tool_total"], 0);

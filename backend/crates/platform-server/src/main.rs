@@ -54,12 +54,13 @@ use tracing::{error, info, warn};
 #[derive(Clone)]
 struct ToolsStatusProvider(DatabaseTools);
 
+#[async_trait::async_trait]
 impl GatewayStatusProvider for ToolsStatusProvider {
-    fn status(
+    async fn status(
         &self,
         ctx: &platform_core::TenantContext,
     ) -> Result<serde_json::Value, GatewayError> {
-        Ok(self.0.status(ctx)?)
+        Ok(self.0.status(ctx).await?)
     }
 }
 

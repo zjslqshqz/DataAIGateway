@@ -49,7 +49,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
 | `<ds>_table_stats` | `table`（必填）, `schema?`, `checksum?` | 表大小 / 行估计 / engine / auto_increment；MySQL 可选 CHECKSUM |
 | `<ds>_schema_snapshot` | `schema?`, `tables?` | 归一化 schema 快照 + `sha256`；无状态，客户端自行比对 |
 | `<ds>_execute_statement` | `sql`（必填）, `transaction_id?` | 特权写，仅在平台显式开启时出现；默认不可见、不可调用 |
-| `gateway_status` | — | 全局诊断：`scope`（key/tenant）、数据源/工具计数、`features`、`reason`；计数只覆盖调用者作用域，零数据源也可见 |
+| `gateway_status` | — | 全局诊断：`scope`（key/tenant）、数据源/工具计数、`features`、`reason`；计数只覆盖调用者作用域，零数据源也可见；`datasources[].server_version` 提供各可见源的数据库版本（best-effort，可能为 `null`） |
 
 参数说明：
 

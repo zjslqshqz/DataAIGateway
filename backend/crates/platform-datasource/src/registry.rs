@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use platform_core::{DatabaseType, HealthReport, PlatformError};
 use secrecy::ExposeSecret;
+use tokio::sync::OnceCell;
 
 use crate::adapter::{DatabaseAdapter, MySqlAdapter, PgAdapter, SqliteAdapter};
 use crate::credential::{CredentialRef, CredentialResolver};
@@ -35,6 +36,10 @@ pub struct DataSourceHandle {
     /// Jump-host tunnel, when the source uses one (§46). Kept on the handle so
     /// its lifetime matches the pools and health can report the tunnel layer.
     tunnel: Option<Arc<crate::tunnel::SshTunnel>>,
+    /// §50: in-process server-version cache. `Arc` so every cloned handle
+    /// shares it; first successful probe wins, failures are not cached (the
+    /// next caller retries), and a rebuilt handle starts empty.
+    version_cache: Arc<OnceCell<Option<String>>>,
 }
 
 impl std::fmt::Debug for DataSourceHandle {
@@ -95,6 +100,18 @@ impl DataSourceHandle {
     /// Jump-host tunnel, if this source uses one (§46).
     pub fn tunnel(&self) -> Option<Arc<crate::tunnel::SshTunnel>> {
         self.tunnel.clone()
+    }
+
+    /// §50: cached server version for `gateway_status` / health display.
+    ///
+    /// The first successful probe is cached on the handle; a failed probe is
+    /// not cached (the next caller retries) and a rebuilt handle resets it.
+    pub async fn server_version(&self) -> Result<Option<String>, PlatformError> {
+        let version = self
+            .version_cache
+            .get_or_try_init(|| async { self.adapter.server_version().await })
+            .await?;
+        Ok(version.clone())
     }
 }
 
@@ -171,9 +188,9 @@ impl DataSourceRegistry {
         // failure there must not turn a reachable source unhealthy.
         let probe = tokio::time::timeout(Duration::from_secs(5), async {
             handle.adapter.ping().await?;
-            Ok::<Option<String>, PlatformError>(
-                handle.adapter.server_version().await.unwrap_or(None),
-            )
+            // §50: seeds/reuses the per-handle cache; a failure here is
+            // best-effort and must not change the health verdict.
+            Ok::<Option<String>, PlatformError>(handle.server_version().await.unwrap_or(None))
         })
         .await;
         let elapsed = started.elapsed().as_millis() as u64;
@@ -282,6 +299,7 @@ impl DataSourceRegistry {
                 0
             },
             tunnel,
+            version_cache: Arc::new(OnceCell::new()),
         };
         self.register(handle.clone());
         Ok(handle)

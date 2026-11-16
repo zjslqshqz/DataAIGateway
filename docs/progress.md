@@ -1245,6 +1245,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **说明**：新增 `platform-gateway` dev-deps `testcontainers` / `testcontainers-modules`；无生产代码 / 契约 / 迁移变更。
     - **未覆盖**：QPS / `daily_quota` 的 MySQL 真机（governor 单测已覆盖限速语义）、全量 e2e、镜像 / 集群。
 
+136. **gateway_status 下发数据源版本（2026-11-16）**：`DatabaseTools::status` 改为 async，出参加 `datasources: [{id, db_type, server_version}]`（只含调用者通过 `datasource` 授权的源；`features` 增 `server_version`）；`GatewayStatusProvider` 随之为 async。健康检查复用同一缓存。
+    - **缓存**：`DataSourceHandle.version_cache: Arc<OnceCell<Option<String>>>` —— 首次成功查询后**跨 clone 共享**；失败 / 超时不缓存、下次重试；连接池重载 / 重建（新 Handle）重置；status 每源 2s 超时，取不到为 `null`。新增用例在**停库后**再次 status，仍返回缓存版本。
+    - **发现并修复一个真 bug**：最初用普通 `OnceCell` 字段，`get()` 每次 clone 得到**独立空缓存**，第二次 status 又会查库（停库后变 `null`）；改 `Arc<OnceCell>` 后共享。反向：去掉 `Arc` ⇒ 停库后的第二次 status 版本变 `null`，用例变红。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **56 suites / 592 passed / 0 failed / 20 ignored**；`platform-mcp-server --lib status_*` **4/4**；真容器 MySQL 8.1 / 5.5 tools 链路各 **1/1**（含 `gateway_status` 版本与停库后缓存）；真 PG16 `db-tests.sh` **128 passed / 0 failed**；前端 `pnpm verify` 全绿。
+    - **未覆盖**：版本无 TTL——数据库原地升级后需重建连接池 / 重启才更新；未做多源并发填充压测。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

@@ -175,8 +175,9 @@ pub trait ToolBackend: Send + Sync {
 ///
 /// Implemented by `platform-server` on top of `DatabaseTools::status`; kept as
 /// a trait so the router does not depend on the registry / policy stores.
+#[async_trait]
 pub trait GatewayStatusProvider: Send + Sync {
-    fn status(&self, ctx: &TenantContext) -> Result<Value, GatewayError>;
+    async fn status(&self, ctx: &TenantContext) -> Result<Value, GatewayError>;
 }
 
 /// Routes tool listings and calls across one or more [`ToolBackend`]s, enforcing
@@ -379,7 +380,7 @@ impl McpRouter {
             let provider = self.status_provider.as_ref().ok_or_else(|| {
                 GatewayError::Platform(PlatformError::ToolNotFound(name.to_string()))
             })?;
-            return provider.status(ctx);
+            return provider.status(ctx).await;
         }
         if self.backends.is_empty() {
             return Err(GatewayError::Platform(PlatformError::Internal(
@@ -494,8 +495,9 @@ mod tests {
 
     struct MockStatus;
 
+    #[async_trait]
     impl GatewayStatusProvider for MockStatus {
-        fn status(&self, _ctx: &TenantContext) -> Result<Value, GatewayError> {
+        async fn status(&self, _ctx: &TenantContext) -> Result<Value, GatewayError> {
             Ok(json!({ "reason": "no_datasource", "datasource_total": 0 }))
         }
     }
