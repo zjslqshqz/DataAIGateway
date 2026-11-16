@@ -185,3 +185,87 @@ async fn precheck_honours_the_datasource_schema_allow_list() {
     assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
     assert_eq!(envelope["data"]["allowed"], json!(true));
 }
+
+/// §49: the precheck shares the `execute_query` guard, so an empty allow-list
+/// permits `information_schema` but keeps the other system schemas denied; a
+/// scoped source still needs the catalog listed explicitly.
+#[tokio::test]
+async fn precheck_catalog_schema_follows_the_allow_list() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    let tenant = fresh_tenant(&pool, "b49-precheck").await;
+
+    let open_id = format!(
+        "b49-open-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let mut open = public_only_source(&open_id, &tenant);
+    open.allowed_schemas = Vec::new();
+    DataSourceRepo::new(pool.clone())
+        .save(&open)
+        .await
+        .expect("open data source should be saved");
+
+    let scoped_id = format!(
+        "b49-scoped-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    DataSourceRepo::new(pool.clone())
+        .save(&public_only_source(&scoped_id, &tenant))
+        .await
+        .expect("scoped data source should be saved");
+
+    let harness = build_state(pool, GrantStore::new());
+    let bearer = admin_token(&harness, &tenant);
+
+    let (status, envelope) = post_json(
+        &harness.app,
+        PRECHECK_PATH,
+        Some(&bearer),
+        json!({
+            "datasource_id": open_id,
+            "sql": "SELECT table_name FROM information_schema.tables"
+        }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
+    assert_eq!(envelope["data"]["allowed"], json!(true), "{envelope}");
+
+    let (status, envelope) = post_json(
+        &harness.app,
+        PRECHECK_PATH,
+        Some(&bearer),
+        json!({ "datasource_id": open_id, "sql": "SELECT * FROM pg_catalog.pg_class" }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
+    assert_eq!(envelope["data"]["allowed"], json!(false), "{envelope}");
+    assert!(
+        envelope["data"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("pg_catalog"),
+        "{envelope}"
+    );
+
+    let (status, envelope) = post_json(
+        &harness.app,
+        PRECHECK_PATH,
+        Some(&bearer),
+        json!({
+            "datasource_id": scoped_id,
+            "sql": "SELECT table_name FROM information_schema.tables"
+        }),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "envelope: {envelope}");
+    assert_eq!(envelope["data"]["allowed"], json!(false), "{envelope}");
+    assert!(
+        envelope["data"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("information_schema"),
+        "{envelope}"
+    );
+}
