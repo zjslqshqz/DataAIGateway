@@ -1237,6 +1237,14 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` **55 suites / 591 passed / 0 failed / 18 ignored**；容器矩阵 PG16 + MySQL 8 **2/2**、MySQL **5.5 3/3**、`describe_table_containers` **2/2**、`statement_timeout_containers` **1/1**；真 PG16 `db-tests.sh` **128 passed / 0 failed**。
     - **未覆盖（按选定范围排除）**：tools 层 MySQL 真机链路（`execute_query` 读 `information_schema`、策略 / 审计）；只做适配器与平台状态机，不额外做并发压测。
 
+135. **tools 层 MySQL 真机链路（2026-11-16）**：新增 `platform-gateway/tests/mysql_tools_live.rs`，在真实 MySQL **8.1** 与 **5.5.62** 上走完整 `McpRouter → DatasourceToolBackend → DatabaseTools → adapter` 链路（`#[ignore]`，需 Docker；端口用 `PLATFORM_TESTCONTAINERS_MYSQL_PORT` / `..._MYSQL55_PORT`）。
+    - **information_schema**：空 `allowed_schemas` 下 `execute_query` 读 `information_schema.tables` 返回目标表；`mysql.user` 仍按 §49 拒绝。
+    - **策略**：`execute_query` 的 `max_rows=2` 对 5 行投影生效（2 行 + `truncated=true`）；`enabled=false` 后工具从 `tools/list` 消失、直调被拒。
+    - **审计**：`ToolGovernor` + 录制型 `AuditSink` 断言三条记录（2 ok / 1 rejected），`tool_name` / `datasource_id` / `result_rows` 正确。
+    - **验证**：fmt / clippy / check 全绿；`cargo test --workspace` **56 suites / 591 passed / 0 failed / 20 ignored**；MySQL 8.1 / 5.5 tools 链各 **1/1**；真 PG16 `db-tests.sh` **128 passed / 0 failed**。
+    - **说明**：新增 `platform-gateway` dev-deps `testcontainers` / `testcontainers-modules`；无生产代码 / 契约 / 迁移变更。
+    - **未覆盖**：QPS / `daily_quota` 的 MySQL 真机（governor 单测已覆盖限速语义）、全量 e2e、镜像 / 集群。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
