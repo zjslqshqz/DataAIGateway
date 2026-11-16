@@ -511,10 +511,13 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 {
   "tenant_id": "default",
   "build_version": "0.0.x",
-  "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status"],
+  "features": ["max_bytes", "next_cursor", "default_schema", "gateway_status", "server_version"],
   "scope": "key",
   "datasource_total": 0,
   "datasource_visible": 0,
+  "datasources": [
+    { "id": "test", "db_type": "mysql", "server_version": "5.5.62" }
+  ],
   "tool_total": 0,
   "tool_disabled": 0,
   "tool_denied": 0,
@@ -524,9 +527,15 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 
 - `scope`（2026-11-06 增补，additive）：`key` = 调用者绑定了显式数据源（API Key 的 `datasource_ids` 非空），统计只覆盖这些已存在的数据源；`tenant` = 未绑定（本租户全部）。**统计不得包含作用域外的资源**，否则数据源级 Key 可推断租户内不可见资源的存在性与规模。
 - `datasource_total` = 作用域内**已存在**的数据源数；`datasource_visible` = 其中通过 `datasource` 授权者；`tool_*` 也只统计作用域内的数据源。
+- `datasources`（2026-11-16 增补，additive）：作用域内**通过 `datasource` 授权**的数据源数组，每项
+  `{id, db_type, server_version}`。`server_version` 为 **best-effort**（PG `current_setting('server_version')` /
+  MySQL `VERSION()` / SQLite `sqlite_version()`），取不到时为 `null`；不可见 / 作用域外的数据源不得出现
+  （与计数同口径，防止推断资源存在性）。版本按 `DataSourceHandle` **进程内缓存**：首次成功查询后复用，
+  失败 / 超时不缓存并在下次调用重试，连接池重载 / 重建（新 Handle）后重置；无 TTL。
 - `scope = key` 且绑定的 id 全部不存在 ⇒ `reason = datasource_not_found`（不退回 `no_datasource`，也不泄露租户其它资源）；`scope = tenant` 且本租户无数据源 ⇒ `no_datasource`。
 
-- `features` 的四个值**冻结**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status`；后续只增不改名。
+- `features` 的值逐项冻结、**只增不改名**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status` /
+  `server_version`（2026-11-16 新增，表示 `datasources[].server_version` 可用）。
   **只列当前构建已实现的能力**：未落地的值不得提前宣告；`max_bytes` 在预算能力落地后加入。
 - `tool_total` 仅统计 **11 个只读 base 工具**（含 `search_schema_page` / `inspect_metadata` / `sample_tables` / `table_stats` / `schema_snapshot`），不含 `execute_statement` 与 `gateway_status` 自身；`tool_disabled` / `tool_denied` 同口径。
 - `reason`：`ok` / `no_datasource` / `datasource_not_found` / `all_tools_disabled` / `all_tools_denied`；前两者按 `scope` 互斥（`key` → `datasource_not_found`，`tenant` → `no_datasource`），其余按顺序。

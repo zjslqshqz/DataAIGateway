@@ -20,7 +20,7 @@ use platform_core::{
 };
 use platform_datasource::{CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver};
 use platform_gateway::middleware::{status, AuditRecord, AuditSink, ToolGovernor};
-use platform_gateway::{DatasourceToolBackend, McpRouter};
+use platform_gateway::{DatasourceToolBackend, GatewayError, GatewayStatusProvider, McpRouter};
 use platform_mcp_server::{DatabaseTools, Limits};
 use serde_json::{json, Value};
 use testcontainers_modules::testcontainers::core::{IntoContainerPort, WaitFor};
@@ -39,6 +39,17 @@ impl AuditSink for RecordingSink {
     async fn record(&self, record: AuditRecord) -> Result<(), PlatformError> {
         self.records.lock().unwrap().push(record);
         Ok(())
+    }
+}
+
+/// §8.5/§50: the global tool delegates to `DatabaseTools::status`.
+#[derive(Clone)]
+struct DbStatusProvider(DatabaseTools);
+
+#[async_trait]
+impl GatewayStatusProvider for DbStatusProvider {
+    async fn status(&self, ctx: &TenantContext) -> Result<Value, GatewayError> {
+        Ok(self.0.status(ctx).await?)
     }
 }
 
@@ -97,7 +108,7 @@ async fn start_mysql(tag: &str, port_env: &str) -> (ContainerAsync<GenericImage>
 }
 
 async fn run_tools_chain(tag: &str, port_env: &str) {
-    let (_container, host, port) = start_mysql(tag, port_env).await;
+    let (container, host, port) = start_mysql(tag, port_env).await;
     let url = format!("mysql://root@{host}:{port}/test");
     let pool = sqlx::mysql::MySqlPoolOptions::new()
         .max_connections(2)
@@ -172,8 +183,10 @@ async fn run_tools_chain(tag: &str, port_env: &str) {
         sink.clone() as Arc<dyn AuditSink>,
         policies.clone(),
     ));
+    let status_tools = tools.clone();
     let router = McpRouter::with_backend(Vec::new(), Arc::new(DatasourceToolBackend::new(tools)))
-        .with_governor(governor);
+        .with_governor(governor)
+        .with_status_provider(Arc::new(DbStatusProvider(status_tools)));
     let ctx = TenantContext::new("t1", Role::Admin);
     assert_eq!(router.backend_count(), 1);
 
@@ -230,7 +243,36 @@ async fn run_tools_chain(tag: &str, port_env: &str) {
         assert_eq!(records[2].result_rows, None);
     }
 
-    // 5) Disabled policy hides the tool; direct dispatch is "not found".
+    // 5) §8.5/§50: gateway_status carries the per-source version from the
+    // handle cache; the second call reuses it and stays stable.
+    let status = router
+        .dispatch("gateway_status", json!({}), &ctx)
+        .await
+        .expect("gateway_status");
+    assert!(
+        status["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature == "server_version"),
+        "{status}"
+    );
+    let datasources = status["datasources"].as_array().expect("datasources");
+    assert_eq!(datasources.len(), 1, "{status}");
+    assert_eq!(datasources[0]["id"], "mysql");
+    assert_eq!(datasources[0]["db_type"], "mysql");
+    let version = datasources[0]["server_version"]
+        .as_str()
+        .expect("mysql server version");
+    let prefix = if tag == "5.5" { "5.5." } else { "8." };
+    assert!(version.starts_with(prefix), "unexpected version {version}");
+    let status_again = router
+        .dispatch("gateway_status", json!({}), &ctx)
+        .await
+        .expect("gateway_status again");
+    assert_eq!(status_again["datasources"], status["datasources"]);
+
+    // 6) Disabled policy hides the tool; direct dispatch is "not found".
     let mut disabled = PolicyTable::new();
     disabled.insert(
         "t1",
@@ -253,6 +295,20 @@ async fn run_tools_chain(tag: &str, port_env: &str) {
         .dispatch("mysql_execute_query", json!({ "sql": "SELECT 1" }), &ctx)
         .await
         .is_err());
+
+    // §50: the version lives on the handle cache, so a second status does not
+    // need the database. Stop the server and re-read the same value.
+    let cached = status["datasources"][0]["server_version"].clone();
+    assert!(cached.is_string(), "{status}");
+    container
+        .stop_with_timeout(Some(5))
+        .await
+        .expect("stop mysql");
+    let offline = router
+        .dispatch("gateway_status", json!({}), &ctx)
+        .await
+        .expect("gateway_status from cache");
+    assert_eq!(offline["datasources"][0]["server_version"], cached);
 }
 
 #[tokio::test]
