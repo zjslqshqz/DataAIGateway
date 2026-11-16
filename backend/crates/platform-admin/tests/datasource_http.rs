@@ -306,3 +306,72 @@ async fn tunnel_validation_is_400() {
         );
     }
 }
+
+/// §47.3: a MySQL source without a database would pass the form and then fail
+/// every schema-less catalog call with `missing_default_schema`. Reject it at
+/// both the save and the unsaved-probe endpoints.
+#[tokio::test]
+async fn mysql_without_database_is_rejected() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = harness
+        .auth
+        .issue_token("b47-user", TEST_TENANT, Role::Admin, Vec::new())
+        .expect("issue token");
+
+    let id = format!("b47-ds-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let body = json!({
+        "id": id,
+        "name": "mysql-no-database",
+        "db_type": "mysql",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "username": "root",
+        "password": "secret",
+        "readonly": true
+    });
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/datasources",
+        &admin,
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 400, "create: {envelope}");
+    assert!(
+        envelope["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("database is required for mysql data sources"),
+        "{envelope}"
+    );
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/datasources/test",
+        &admin,
+        Some(json!({
+            "db_type": "mysql",
+            "host": "127.0.0.1",
+            "port": 3306,
+            "username": "root",
+            "password": "secret"
+        })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 400, "test: {envelope}");
+
+    // Nothing was persisted by the rejected create.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM datasources WHERE id = $1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}

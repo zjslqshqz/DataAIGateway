@@ -17,8 +17,9 @@ use platform_datasource::{
 use support::{host_of, with_optional_port, with_optional_port_request};
 use testcontainers_modules::mysql::Mysql;
 use testcontainers_modules::postgres::Postgres;
+use testcontainers_modules::testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
-use testcontainers_modules::testcontainers::ImageExt;
+use testcontainers_modules::testcontainers::{GenericImage, ImageExt};
 
 fn pool_config() -> PoolConfig {
     PoolConfig {
@@ -71,6 +72,12 @@ async fn postgres_builds_pool_and_lists_tables() {
         "CREATE TABLE seeded_child (id INT PRIMARY KEY, seeded_id INT REFERENCES seeded(id), note TEXT)",
         "CREATE INDEX seeded_name_idx ON seeded(name)",
         "COMMENT ON COLUMN seeded.name IS 'display name'",
+        // §47.1: legal PG names that need quoting.
+        "CREATE TABLE public.\"images-keyword\" (id INT PRIMARY KEY, \"odd name\" TEXT)",
+        "INSERT INTO public.\"images-keyword\" (id, \"odd name\") VALUES (1, 'x')",
+        "CREATE TABLE public.\"函数说明\" (id INT)",
+        "CREATE TABLE public.\"a\"\"b\" (id INT)",
+        "INSERT INTO public.\"a\"\"b\" (id) VALUES (1)",
     ] {
         sqlx::query(stmt).execute(&pool).await.expect("seed schema");
     }
@@ -118,6 +125,43 @@ async fn postgres_builds_pool_and_lists_tables() {
         tables.iter().any(|t| t.name == "seeded"),
         "seeded table missing"
     );
+
+    // §47.1: names with `-`, spaces / CJK, and embedded quotes work through the
+    // metadata path instead of being rejected as "invalid identifier".
+    let weird = handle
+        .adapter()
+        .describe_table(Some("public"), "images-keyword")
+        .await
+        .expect("describe quoted name");
+    assert!(weird.columns.iter().any(|c| c.name == "odd name"));
+    let sampled = handle
+        .adapter()
+        .sample_data(Some("public"), "images-keyword", 5)
+        .await
+        .expect("sample quoted name");
+    assert_eq!(sampled.row_count, 1);
+    let quoted_stats = handle
+        .adapter()
+        .table_stats(Some("public"), "images-keyword", false)
+        .await
+        .expect("stats quoted name");
+    assert_eq!(quoted_stats.table, "images-keyword");
+    assert!(handle
+        .adapter()
+        .describe_table(Some("public"), "函数说明")
+        .await
+        .is_ok());
+    assert!(handle
+        .adapter()
+        .describe_table(Some("public"), "a\"b")
+        .await
+        .is_ok());
+    let quoted_sample = handle
+        .adapter()
+        .sample_data(Some("public"), "a\"b", 5)
+        .await
+        .expect("sample quote-shaped name");
+    assert_eq!(quoted_sample.row_count, 1);
 
     // B1 (`docs/interfaces.md` §8.3 #5): the registration above has an empty
     // allow-list and therefore still sees `secret` — that is the control half,
@@ -441,6 +485,12 @@ async fn mysql_builds_pool_and_lists_tables() {
     for stmt in [
         "CREATE TABLE stats_auto (id INT AUTO_INCREMENT PRIMARY KEY, name VARCHAR(64))",
         "INSERT INTO stats_auto (name) VALUES ('one')",
+        // §47.1: legal MySQL names that need backtick quoting.
+        "CREATE TABLE `images-keyword` (id INT PRIMARY KEY, `odd name` VARCHAR(16))",
+        "INSERT INTO `images-keyword` (id, `odd name`) VALUES (1, 'x')",
+        "CREATE TABLE `函数说明` (id INT)",
+        "CREATE TABLE `a``b` (id INT)",
+        "INSERT INTO `a``b` (id) VALUES (1)",
     ] {
         sqlx::query(stmt)
             .execute(&pool)
@@ -487,6 +537,43 @@ async fn mysql_builds_pool_and_lists_tables() {
         tables.iter().any(|t| t.name == "seeded"),
         "seeded table missing"
     );
+
+    // §47.1: the live report's `bgmw1.0` tables (`images-keyword`, CJK names)
+    // must work end to end; embedded backticks are doubled, never executed.
+    let weird = handle
+        .adapter()
+        .describe_table(Some("test"), "images-keyword")
+        .await
+        .expect("describe quoted name");
+    assert!(weird.columns.iter().any(|c| c.name == "odd name"));
+    let sampled = handle
+        .adapter()
+        .sample_data(Some("test"), "images-keyword", 5)
+        .await
+        .expect("sample quoted name");
+    assert_eq!(sampled.row_count, 1);
+    let quoted_stats = handle
+        .adapter()
+        .table_stats(Some("test"), "images-keyword", false)
+        .await
+        .expect("stats quoted name");
+    assert_eq!(quoted_stats.table, "images-keyword");
+    assert!(handle
+        .adapter()
+        .describe_table(Some("test"), "函数说明")
+        .await
+        .is_ok());
+    assert!(handle
+        .adapter()
+        .describe_table(Some("test"), "a`b")
+        .await
+        .is_ok());
+    let quoted_sample = handle
+        .adapter()
+        .sample_data(Some("test"), "a`b", 5)
+        .await
+        .expect("sample backtick-shaped name");
+    assert_eq!(quoted_sample.row_count, 1);
 
     // §41: MySQL metadata uses the same aggregation path.
     let metadata = handle
@@ -618,4 +705,88 @@ async fn mysql_builds_pool_and_lists_tables() {
 
     let report = registry.health_check("mysql").await.expect("health check");
     assert_eq!(report.status, HealthStatus::Healthy);
+}
+
+/// §47.4: MySQL 5.5 rejects `START TRANSACTION READ ONLY` (1064), which used to
+/// make *every* read fail. The adapter must detect the version and skip the
+/// transaction; the read-only statement guard still applies.
+#[tokio::test]
+#[ignore = "requires Docker (testcontainers) and the mysql:5.5 image"]
+async fn mysql55_reads_without_read_only_transaction() {
+    // The bundled `Mysql` module waits for 8.x-only log lines (X Plugin), so
+    // pin 5.5 through a GenericImage and wait for the final listening server.
+    let container = with_optional_port_request(
+        GenericImage::new("mysql", "5.5")
+            .with_exposed_port(3306.tcp())
+            .with_wait_for(WaitFor::message_on_either_std("port: 3306"))
+            .with_env_var("MYSQL_ALLOW_EMPTY_PASSWORD", "yes")
+            .with_env_var("MYSQL_DATABASE", "test"),
+        3306,
+        "PLATFORM_TESTCONTAINERS_MYSQL55_PORT",
+    )
+    .start()
+    .await
+    .expect("start mysql 5.5");
+    let host = host_of(&container).await;
+    let port = container
+        .get_host_port_ipv4(3306)
+        .await
+        .expect("mysql port");
+
+    let admin_url = format!("mysql://root@{host}:{port}/test");
+    let pool = sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(1)
+        .connect(&admin_url)
+        .await
+        .expect("connect to seed");
+    let version: String = sqlx::query_scalar("SELECT VERSION()")
+        .fetch_one(&pool)
+        .await
+        .expect("server version");
+    assert!(
+        version.starts_with("5.5."),
+        "expected MySQL 5.5, got {version}"
+    );
+    sqlx::query("CREATE TABLE legacy_read (id INT PRIMARY KEY, name VARCHAR(16))")
+        .execute(&pool)
+        .await
+        .expect("create table");
+    sqlx::query("INSERT INTO legacy_read (id, name) VALUES (1, 'ok')")
+        .execute(&pool)
+        .await
+        .expect("seed row");
+
+    std::env::set_var("DS_TEST_MYSQL55_PW", "");
+    let registry = DataSourceRegistry::new();
+    let mut spec = DataSourceSpec::new(
+        "mysql55",
+        "t1",
+        DatabaseType::Mysql,
+        CredentialRef::Env {
+            var: "DS_TEST_MYSQL55_PW".into(),
+        },
+    );
+    spec.host = Some(host);
+    spec.port = Some(port);
+    spec.database = Some("test".into());
+    spec.username = Some("root".into());
+    spec.pool = pool_config();
+
+    let handle = registry
+        .register_from_spec(&spec, &EnvResolver)
+        .await
+        .expect("register mysql 5.5");
+    let result = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT id, name FROM legacy_read",
+            QueryLimits {
+                max_rows: 10,
+                max_bytes: 5 * 1024 * 1024,
+            },
+        )
+        .await
+        .expect("read on MySQL 5.5 must not fail on READ ONLY");
+    assert_eq!(result.row_count, 1);
+    assert_eq!(result.rows[0][0].as_i64(), Some(1));
 }

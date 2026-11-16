@@ -89,6 +89,7 @@ pub async fn create(
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref(state.allow_inline_credentials)?;
     req.validate_write_enabled()?;
+    req.validate_database()?;
     let tags = normalize_tags(&req.tags)?;
 
     // `save` is an upsert keyed on `id`: refuse to clobber a row owned by another
@@ -151,6 +152,7 @@ pub async fn update(
     state.authorize(&ctx, Permission::DatasourceWrite)?;
     req.validate_credential_ref(state.allow_inline_credentials)?;
     req.validate_write_enabled()?;
+    req.validate_database()?;
     let tags = normalize_tags(&req.tags)?;
     if req.id != id {
         return Err(ApiError::bad_request("path id does not match body id"));
@@ -280,6 +282,7 @@ pub async fn test_unsaved(
     Json(req): Json<DataSourceTestRequest>,
 ) -> ApiResult<HealthReport> {
     state.authorize(&ctx, Permission::DatasourceRead)?;
+    req.validate_database()?;
 
     let id = req.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
     let timeout = state.hot.current().mcp.query_timeout_secs;

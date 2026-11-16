@@ -9,6 +9,7 @@ use platform_core::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, Column, MySqlPool, PgPool, Row, SqlitePool};
+use tokio::sync::OnceCell;
 
 /// Hard ceiling on rows read from the database, whatever the caller asks for.
 const HARD_FETCH_CAP: usize = 10_000;
@@ -296,17 +297,40 @@ fn mysql_wrappable(sql: &str) -> bool {
             .is_some_and(|p| p.eq_ignore_ascii_case("with"))
 }
 
-fn safe_ident(name: &str) -> Result<(), PlatformError> {
-    let ok = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-    if ok {
-        Ok(())
-    } else {
-        Err(PlatformError::SqlRejected(format!(
-            "invalid identifier `{name}`"
+/// Reject empty identifiers up front; any non-empty name is legal and must be
+/// quoted by the dialect-specific helpers below (§47.1).
+fn require_ident(kind: &str, name: &str) -> Result<(), PlatformError> {
+    if name.is_empty() {
+        Err(PlatformError::BadRequest(format!(
+            "invalid {kind} identifier `{name}`"
         )))
+    } else {
+        Ok(())
+    }
+}
+
+/// PostgreSQL / SQLite identifier quoting: double quotes, embedded `"` doubled.
+fn quote_double_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// MySQL identifier quoting: backticks, embedded `` ` `` doubled.
+fn quote_backtick_ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// `START TRANSACTION READ ONLY` landed in MySQL 5.6.5; MariaDB supports it from
+/// 10.0. Unknown / unparsable versions keep the old behaviour (assume supported).
+fn mysql_readonly_txn_supported(version: &str) -> bool {
+    let leading = version.trim().split(['-', '+']).next().unwrap_or("");
+    let mut it = leading.split('.').map(str::parse::<u64>);
+    let Some(v) = (|| Some((it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?)))() else {
+        return true;
+    };
+    if version.to_ascii_lowercase().contains("mariadb") {
+        v >= (10, 0, 0)
+    } else {
+        v >= (5, 6, 5)
     }
 }
 
@@ -896,7 +920,7 @@ impl DatabaseAdapter for PgAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
 
         let col_rows = sqlx::query(
             "SELECT c.column_name, c.data_type, c.is_nullable, c.column_default, \
@@ -1106,9 +1130,13 @@ impl DatabaseAdapter for PgAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
-        let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
+        let sql = format!(
+            "SELECT * FROM {}.{} LIMIT {limit}",
+            quote_double_ident(&schema),
+            quote_double_ident(table)
+        );
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
@@ -1202,7 +1230,7 @@ impl DatabaseAdapter for PgAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
         let row = sqlx::query(
             "SELECT c.reltuples::bigint, pg_relation_size(c.oid)::bigint, \
                     pg_indexes_size(c.oid)::bigint \
@@ -1241,6 +1269,8 @@ pub struct MySqlAdapter {
     allowed_schemas: Vec<String>,
     timeout_secs: u64,
     readonly: bool,
+    /// §47.4: lazily-cached `START TRANSACTION READ ONLY` support.
+    readonly_txn: OnceCell<bool>,
 }
 
 impl MySqlAdapter {
@@ -1255,7 +1285,23 @@ impl MySqlAdapter {
             allowed_schemas,
             timeout_secs,
             readonly,
+            readonly_txn: OnceCell::new(),
         }
+    }
+
+    /// §47.4: cache whether this server supports `START TRANSACTION READ ONLY`
+    /// (MySQL >= 5.6.5 / MariaDB >= 10.0). Unknown versions keep the old path.
+    async fn readonly_txn_supported(&self) -> Result<bool, PlatformError> {
+        let supported = self
+            .readonly_txn
+            .get_or_try_init(|| async {
+                let version: String = sqlx::query_scalar("SELECT VERSION()")
+                    .fetch_one(&self.pool)
+                    .await?;
+                Ok::<bool, PlatformError>(mysql_readonly_txn_supported(&version))
+            })
+            .await?;
+        Ok(*supported)
     }
 
     /// §8.3 #5: allow-list first, then the connection's current database
@@ -1270,7 +1316,7 @@ impl MySqlAdapter {
             .await?;
         current.ok_or_else(|| {
             PlatformError::BadRequest(
-                "no current database selected; pass `schema` explicitly".into(),
+                "missing_default_schema: no database selected; pass `schema` or set the data source `database`".into(),
             )
         })
     }
@@ -1285,8 +1331,12 @@ impl MySqlAdapter {
         let sql_with_hint =
             format!("SELECT /*+ MAX_EXECUTION_TIME({timeout_ms}) */ * FROM ({body}) AS _guarded");
 
+        // §47.4: ask the server once (cached) whether READ ONLY is available.
+        // Resolve this before acquiring the connection so a 1-connection pool
+        // cannot deadlock on the version probe.
+        let in_readonly_txn = self.readonly && self.readonly_txn_supported().await?;
         let mut conn = self.pool.acquire().await?;
-        if self.readonly {
+        if in_readonly_txn {
             // Defence in depth: the guard is the primary mechanism, this is a second lock.
             // MySQL rejects this statement in the prepared-statement protocol
             // (error 1295), so it must go over the simple protocol.
@@ -1311,7 +1361,7 @@ impl MySqlAdapter {
                 collect_stream!(stream, limits, DatabaseType::Mysql, mysql_value)
             }
         };
-        if self.readonly {
+        if in_readonly_txn {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
         }
         let (columns, rows, truncated, truncation_reason, largest_row_bytes) = collected?;
@@ -1410,7 +1460,7 @@ impl DatabaseAdapter for MySqlAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
 
         let col_rows = sqlx::query(
             "SELECT column_name, column_type, is_nullable, column_default, column_key, column_comment \
@@ -1575,9 +1625,13 @@ impl DatabaseAdapter for MySqlAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
-        let sql = format!("SELECT * FROM `{schema}`.`{table}` LIMIT {limit}");
+        let sql = format!(
+            "SELECT * FROM {}.{} LIMIT {limit}",
+            quote_backtick_ident(&schema),
+            quote_backtick_ident(table)
+        );
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
@@ -1672,7 +1726,7 @@ impl DatabaseAdapter for MySqlAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
         let row = sqlx::query(
             "SELECT engine, CAST(table_rows AS SIGNED), CAST(data_length AS SIGNED), \
                     CAST(index_length AS SIGNED), CAST(auto_increment AS SIGNED) \
@@ -1689,7 +1743,11 @@ impl DatabaseAdapter for MySqlAdapter {
             )));
         };
         let checksum = if checksum {
-            let sql = format!("CHECKSUM TABLE `{schema}`.`{table}`");
+            let sql = format!(
+                "CHECKSUM TABLE {}.{}",
+                quote_backtick_ident(&schema),
+                quote_backtick_ident(table)
+            );
             let row = sqlx::query(AssertSqlSafe(sql))
                 .fetch_one(&self.pool)
                 .await?;
@@ -1813,10 +1871,10 @@ impl DatabaseAdapter for SqliteAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(&schema)?;
         let rows = sqlx::query(AssertSqlSafe(format!(
-            "SELECT name, type FROM \"{schema}\".sqlite_master \
-             WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            "SELECT name, type FROM {}.sqlite_master \
+             WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            quote_double_ident(&schema)
         )))
         .fetch_all(&self.pool)
         .await?;
@@ -1850,11 +1908,12 @@ impl DatabaseAdapter for SqliteAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(&schema)?;
-        safe_ident(table)?;
+        require_ident("table", table)?;
 
         let col_rows = sqlx::query(AssertSqlSafe(format!(
-            "PRAGMA \"{schema}\".table_info(\"{table}\")"
+            "PRAGMA {}.table_info({})",
+            quote_double_ident(&schema),
+            quote_double_ident(table)
         )))
         .fetch_all(&self.pool)
         .await?;
@@ -1874,7 +1933,9 @@ impl DatabaseAdapter for SqliteAdapter {
             .collect::<Vec<_>>();
 
         let idx_rows = sqlx::query(AssertSqlSafe(format!(
-            "PRAGMA \"{schema}\".index_list(\"{table}\")"
+            "PRAGMA {}.index_list({})",
+            quote_double_ident(&schema),
+            quote_double_ident(table)
         )))
         .fetch_all(&self.pool)
         .await?;
@@ -1882,9 +1943,11 @@ impl DatabaseAdapter for SqliteAdapter {
         for r in &idx_rows {
             let name: String = r.get(1);
             let unique = r.get::<i64, _>(2) != 0;
-            safe_ident(&name)?;
+            require_ident("index", &name)?;
             let info = sqlx::query(AssertSqlSafe(format!(
-                "PRAGMA \"{schema}\".index_info(\"{name}\")"
+                "PRAGMA {}.index_info({})",
+                quote_double_ident(&schema),
+                quote_double_ident(&name)
             )))
             .fetch_all(&self.pool)
             .await?;
@@ -1901,7 +1964,9 @@ impl DatabaseAdapter for SqliteAdapter {
 
         // §15.2: SQLite names no constraints; group `foreign_key_list` rows by id.
         let fk_rows = sqlx::query(AssertSqlSafe(format!(
-            "PRAGMA \"{schema}\".foreign_key_list(\"{table}\")"
+            "PRAGMA {}.foreign_key_list({})",
+            quote_double_ident(&schema),
+            quote_double_ident(table)
         )))
         .fetch_all(&self.pool)
         .await?;
@@ -1992,10 +2057,13 @@ impl DatabaseAdapter for SqliteAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(&schema)?;
-        safe_ident(table)?;
+        require_ident("table", table)?;
         let limit = limit.clamp(1, HARD_FETCH_CAP);
-        let sql = format!("SELECT * FROM \"{schema}\".\"{table}\" LIMIT {limit}");
+        let sql = format!(
+            "SELECT * FROM {}.{} LIMIT {limit}",
+            quote_double_ident(&schema),
+            quote_double_ident(table)
+        );
         self.fetch(&sql, discovery_limits(limit)).await
     }
 
@@ -2025,18 +2093,19 @@ impl DatabaseAdapter for SqliteAdapter {
             if !schema_visible(&self.allowed_schemas, &schema) {
                 continue;
             }
-            safe_ident(&schema)?;
             let tables = sqlx::query(AssertSqlSafe(format!(
-                "SELECT name FROM \"{schema}\".sqlite_master \
-                 WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                "SELECT name FROM {}.sqlite_master \
+                 WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                quote_double_ident(&schema)
             )))
             .fetch_all(&self.pool)
             .await?;
             for table in &tables {
                 let table_name: String = table.get(0);
-                safe_ident(&table_name)?;
                 let columns = sqlx::query(AssertSqlSafe(format!(
-                    "PRAGMA \"{schema}\".table_info(\"{table_name}\")"
+                    "PRAGMA {}.table_info({})",
+                    quote_double_ident(&schema),
+                    quote_double_ident(&table_name)
                 )))
                 .fetch_all(&self.pool)
                 .await?;
@@ -2101,10 +2170,11 @@ impl DatabaseAdapter for SqliteAdapter {
                 "missing_schema: {schema}"
             )));
         }
-        safe_ident(table)?;
+        require_ident("table", table)?;
         let sql = format!(
-            "SELECT name FROM \"{schema}\".sqlite_master \
-             WHERE type IN ('table','view') AND name = ?"
+            "SELECT name FROM {}.sqlite_master \
+             WHERE type IN ('table','view') AND name = ?",
+            quote_double_ident(&schema)
         );
         let exists: Option<String> = sqlx::query_scalar(AssertSqlSafe(sql))
             .bind(table)
@@ -2623,10 +2693,28 @@ mod tests {
     }
 
     #[test]
-    fn identifier_guard_rejects_injection() {
-        assert!(safe_ident("users").is_ok());
-        assert!(safe_ident("users; DROP TABLE x").is_err());
-        assert!(safe_ident("a\"b").is_err());
+    fn identifiers_are_quoted_per_dialect() {
+        assert!(require_ident("table", "users").is_ok());
+        assert!(require_ident("table", "images-keyword").is_ok());
+        assert!(require_ident("table", "").is_err());
+
+        assert_eq!(quote_double_ident("a\"b"), "\"a\"\"b\"");
+        assert_eq!(quote_double_ident("函数说明"), "\"函数说明\"");
+        assert_eq!(quote_backtick_ident("a`b"), "`a``b`");
+        assert_eq!(quote_backtick_ident("images-keyword"), "`images-keyword`");
+    }
+
+    #[test]
+    fn mysql_readonly_txn_support_is_version_gated() {
+        assert!(!mysql_readonly_txn_supported("5.5.62-log"));
+        assert!(!mysql_readonly_txn_supported("5.6.4"));
+        assert!(mysql_readonly_txn_supported("5.6.5"));
+        assert!(mysql_readonly_txn_supported("8.0.36"));
+        assert!(mysql_readonly_txn_supported(
+            "10.11.6-MariaDB-1:10.11.6+maria~ubu2204"
+        ));
+        assert!(mysql_readonly_txn_supported("9.9-MariaDB"));
+        assert!(mysql_readonly_txn_supported("unknown"));
     }
 
     #[test]
@@ -2750,5 +2838,59 @@ mod tests {
             );
         }
         assert!(denied.search_schema("user").await.unwrap().is_empty());
+    }
+
+    /// §47.1: real MySQL schemas contain `-`, spaces and CJK names. SQLite is a
+    /// cheap dialect-level check that the metadata path quotes instead of
+    /// rejecting, and that quote-shaped input cannot inject SQL.
+    #[tokio::test]
+    async fn sqlite_accepts_identifiers_that_need_quoting() {
+        let pool = mem_pool().await;
+        for ddl in [
+            "CREATE TABLE \"images-keyword\" (id INTEGER PRIMARY KEY, \"odd-name\" TEXT)",
+            "CREATE TABLE \"函数说明\" (id INTEGER)",
+            "CREATE TABLE \"a\"\"b\" (id INTEGER)",
+            "INSERT INTO \"images-keyword\" (id, \"odd-name\") VALUES (1, 'x')",
+        ] {
+            sqlx::query(ddl).execute(&pool).await.unwrap();
+        }
+        let adapter = SqliteAdapter::new(pool, 5);
+
+        let schema = adapter
+            .describe_table(None, "images-keyword")
+            .await
+            .unwrap();
+        assert!(schema.columns.iter().any(|c| c.name == "odd-name"));
+        let rows = adapter
+            .sample_data(None, "images-keyword", 10)
+            .await
+            .unwrap();
+        assert_eq!(rows.row_count, 1);
+        let stats = adapter
+            .table_stats(None, "images-keyword", false)
+            .await
+            .unwrap();
+        assert_eq!(stats.table, "images-keyword");
+        assert!(adapter.describe_table(None, "函数说明").await.is_ok());
+        assert!(adapter.describe_table(None, "a\"b").await.is_ok());
+        // sample_data interpolates identifiers: the embedded quote must be doubled.
+        assert!(adapter.sample_data(None, "a\"b", 5).await.is_ok());
+
+        let (matches, _) = adapter.search_schema_page("images-k", 10, 0).await.unwrap();
+        assert!(matches.iter().any(|m| m.table == "images-keyword"));
+
+        // Quote-shaped input is treated as a name, never as SQL.
+        let empty = adapter
+            .describe_table(None, "users; DROP TABLE users")
+            .await
+            .unwrap();
+        assert!(empty.columns.is_empty());
+        assert!(adapter
+            .list_tables(None)
+            .await
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "users"));
+        assert!(adapter.describe_table(None, "").await.is_err());
     }
 }

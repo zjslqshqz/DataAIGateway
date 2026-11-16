@@ -23,7 +23,7 @@
         <a-input v-model:value="form.name" data-testid="ds-name" />
       </a-form-item>
       <a-form-item :label="$t('datasource.type')" name="db_type">
-        <a-select v-model:value="form.db_type">
+        <a-select v-model:value="form.db_type" data-testid="ds-type">
           <a-select-option v-for="tp in TYPES" :key="tp" :value="tp">{{ tp }}</a-select-option>
         </a-select>
       </a-form-item>
@@ -59,7 +59,7 @@
           </a-col>
         </a-row>
       </template>
-      <a-form-item :label="$t('datasource.database')" name="database">
+      <a-form-item :label="$t('datasource.database')" name="database" :rules="databaseRules">
         <a-input v-model:value="form.database" data-testid="ds-database" />
       </a-form-item>
       <a-form-item v-if="form.db_type !== 'sqlite'" :label="$t('datasource.username')" name="username">
@@ -334,6 +334,21 @@ const sshSecretHint = computed(() =>
 const isEditing = computed(() => !!props.editing)
 const hasStoredPassword = computed(() => Boolean(props.editing?.has_password))
 
+// §47.3: MySQL has no server-side default database, so a schemeless source would
+// only fail later with `missing_default_schema`. PostgreSQL / SQLite keep their
+// existing rules (SQLite is forced by the backend to name a file path).
+const databaseRules = computed(() => [
+  {
+    validator: (_rule: unknown, value: unknown) => {
+      const v = typeof value === 'string' ? value.trim() : ''
+      if (form.db_type === 'mysql' && !v) {
+        return Promise.reject(t('datasource.databaseRequiredMysql'))
+      }
+      return Promise.resolve()
+    },
+  },
+])
+
 // 环境变量名必须是合法标识符（字母/下划线开头，仅字母数字下划线），
 // 避免把密码等误填进「变量名」导致后端永远解析不到凭证。
 const ENV_VAR_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -588,10 +603,15 @@ async function onTest() {
     return
   }
 
+  if (form.db_type === 'mysql' && !form.database?.trim()) {
+    message.error(t('datasource.databaseRequiredMysql'))
+    return
+  }
+
   testing.value = true
   try {
     const payload = buildPayload()
-    // /datasources/test 无需 id，服务端临时生成
+    // /datasources/test 无需 id，服务端临时生成；MySQL 缺库在服务端也会 400。
     delete (payload as { id?: string }).id
     reportTest(await dsApi.testConnectionPayload(payload))
   } finally {

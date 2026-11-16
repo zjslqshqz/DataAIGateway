@@ -461,6 +461,8 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
    **三个方言一致**。**默认值解析（2026-11-06 修订）**：省略 `schema` 时按
    「`allowed_schemas[0]` → 方言默认」取值；方言默认 = PG `current_schema()`（跟随 `search_path`）、
    MySQL `DATABASE()`、SQLite `main`。显式值仍须在白名单内，否则 `Forbidden`。
+   MySQL 在 `allowed_schemas` 为空且 `DATABASE()` 为 NULL（连接未指定库）时，省略 `schema` 的目录类工具
+   返回 `BadRequest`，消息以 `missing_default_schema` 开头（见 §47.2）。
    兼容性：未配白名单的存量数据源行为不变（PG `public` / SQLite `main`）；仅修复配了非 `public`
    白名单或自定义 `search_path` 时「省略即 403 / 查空」的问题。无新增字段 / 错误码。
 6. **预检一致**：`POST /api/v1/mcp/sql/precheck`（§15.1）用同一份 `guard_sql` 与该数据源的
@@ -2872,7 +2874,7 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 ```
 
 - `schema`：可选；省略按 §8.3 #5 解析默认值。显式值先过 `guarded_schema`（不在白名单 → `Forbidden`）；不存在 → `BadRequest: missing_schema`。
-- `tables`：可选；元素为 plain identifier（同 `safe_ident` 字符集），最多 **50** 个；重复元素去重。未提供的表**静默跳过**，不报错；空数组 = 该 schema 全部表。
+- `tables`：可选；元素为**非空表名原文**（字符集不再受限，见 §47.1），最多 **50** 个；重复元素去重。未提供的表**静默跳过**，不报错；空数组 = 该 schema 全部表。
 - `limit`：每页表数，缺省 **50**，clamp 到 `[1, 200]`。
 - `cursor`：keyset 游标，编码 `(schema, table)`；TTL 600s，绝对过期；绑定数据源 + schema + `tables` 过滤集合。错误消息以 `invalid cursor` / `cursor expired` 开头。
 
@@ -2968,7 +2970,7 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 ```
 
 - `schema`：可选；解析、白名单与存在性同 §41.2（显式不在白名单 → `Forbidden`；不存在 → `missing_schema`）。
-- `tables`：必填，`1..=20` 个 plain identifier（同 `safe_ident` 字符集）；重复元素 ⇒ **400**；未知表**不是**请求级错误，按 §42.3 在对应项返回 `table_not_found`。
+- `tables`：必填，`1..=20` 个**非空表名原文**（字符集不再受限，见 §47.1；`images-keyword`、含空格/中文的合法名字均接受）；重复元素 ⇒ **400**；未知表**不是**请求级错误，按 §42.3 在对应项返回 `table_not_found`。
 - `limit`：**每表**行数，缺省 **100**，clamp 到 `[1, 1000]` 与策略 `max_rows` 的较小值。
 - `max_bytes`：所有样本 `rows` 的**总**序列化预算，缺省策略值 / 全局值；`[1024, 策略上限]`，超过策略上限 ⇒ `max_bytes_exceeds_limit`（同 §19.1.1，不静默 clamp）。
 
@@ -3007,9 +3009,9 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 
 ### 42.4 错误与限制
 
-- 请求级错误（不处理任何表）：空 `tables`、超过 20、重复表、非法标识符 ⇒ **400**；schema 不在白名单 ⇒ **Forbidden**；schema 不存在 ⇒ `missing_schema`；`max_bytes` 越界 ⇒ `max_bytes_exceeds_limit`。
+- 请求级错误（不处理任何表）：空 `tables`、超过 20、重复表、空表名 ⇒ **400**（非空名字不再因字符集被拒，见 §47.1）；schema 不在白名单 ⇒ **Forbidden**；schema 不存在 ⇒ `missing_schema`；`max_bytes` 越界 ⇒ `max_bytes_exceeds_limit`。
 - 表级错误不改变 HTTP/MCP 成功状态：调用成功返回 200/JSON-RPC result，由 `samples[].error` 表达。
-- 不新增 SQL 拼接入口：表名先过 plain identifier 校验，再交给现有 `sample_data` 路径。
+- 不新增 SQL 拼接入口：表名按方言安全引用（§47.1）后交给现有 `sample_data` 路径。
 
 ### 42.5 兼容性
 
@@ -3042,7 +3044,7 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 ```
 
 - `schema`：可选；解析、白名单与存在性同 §41.2。
-- `table`：必填 plain identifier（同 `safe_ident` 字符集）；不存在 ⇒ `BadRequest: table_not_found`。
+- `table`：必填**非空表名原文**（字符集不再受限，见 §47.1）；不存在 ⇒ `BadRequest: table_not_found`。
 - `checksum`：可选，缺省 `false`；仅 MySQL 在 `true` 时执行 `CHECKSUM TABLE`，其它方言返回 `checksum = null`（不报错）。
 
 ### 43.3 出参
@@ -3103,7 +3105,7 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 ```
 
 - `schema`：可选；解析、白名单与存在性同 §41.2。
-- `tables`：可选；最多 50 个 plain identifier，重复去重，未知表静默跳过；空/省略 = 该 schema 全部表（同 §41.2）。
+- `tables`：可选；最多 50 个**非空表名原文**（字符集不再受限，见 §47.1），重复去重，未知表静默跳过；空/省略 = 该 schema 全部表（同 §41.2）。
 - 无 `cursor` / `limit`：快照必须完整，内部按 200 表/页取完；工具自己负责有界退出。
 
 ### 44.3 出参
@@ -3142,7 +3144,7 @@ ALTER TABLE datasources ADD COLUMN mask_policy_id TEXT REFERENCES mask_policies(
 
 ### 44.4 安全与限制
 
-- 白名单先于取数；表名先过 plain identifier 校验；不拼接未校验 SQL。
+- 白名单先于取数；表名按方言安全引用（§47.1）；不拼接未转义 SQL。
 - 内部最多翻 50 页（10,000 张表）；超出 ⇒ `BadRequest: schema_too_large`。
 - 快照不持久化、不跨调用复用；客户端自行保存 hash 做比对。
 
@@ -3412,3 +3414,59 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 | TLS 证书主机名校验 | 隧道后目标为 `127.0.0.1`，v1 不改变现有 TLS 行为；预留 `tls_server_name`（需另开契约） |
 | 跨租户共享隧道 | 破坏 §18.1 租户边界，不做 |
 | 每跳板机全局连接上限 | v1 无，靠运维手册约束 `MaxSessions` |
+
+## 47. 0.0.12 缺陷修复：MySQL 合法标识符 / 默认库 / 5.5 只读事务（2026-11-16，additive）
+
+> 来源：`dataaigateway-0.0.11-bug-report.md`（0.0.11 线上反馈）。本节修订 §41 / §42 / §43 / §44 的
+> 「plain identifier」口径，并补充数据源入库校验与 MySQL 版本兼容；其余契约不变。
+
+### 47.1 标识符口径（修订 §41.2 / §42.2 / §42.4 / §43.2 / §44.2 / §44.4）
+
+- 目录类工具的 `table` / `tables` 元素按**表名原文**接受：非空即合法，不再限定 `[A-Za-z0-9_$]`；
+  `images-keyword`、`system-goto page path`、`函数说明` 等 MySQL 合法标识符必须可用。
+- 适配器**不得**把未转义的表名拼进 SQL：
+  - PG / SQLite 用双引号，内部 `"` 翻倍；
+  - MySQL 用反引号，内部 `` ` `` 翻倍；
+  - 以绑定参数查询 catalog 的路径（`describe_table` / `table_stats`）保持参数化。
+- 空字符串仍为请求级 400（`invalid table identifier`）；重复 / 数量上限不变。
+- 安全性不变：转义后的名字只能作为标识符，不能改变语句结构；`sample_data` 仍走只读池。
+- **兼容性**：此前被拒的合法名字现在可用；此前被接受的名字行为不变；空名字仍 400。
+
+### 47.2 MySQL 默认库缺失（补充 §8.3 #5）
+
+- MySQL 数据源在 `allowed_schemas` 为空且连接未指定库（`DATABASE()` 为 NULL）时，省略 `schema` 的
+  目录类工具返回 `BadRequest`，消息以 `missing_default_schema` 开头，提示传 `schema` 或为数据源设置 `database`。
+- 显式 `schema` 的行为不变（白名单 → 存在性）。
+
+### 47.3 数据源入库校验（补充 §9.3 / §20.7 的管理面）
+
+- `POST/PUT /api/v1/datasources` 与 `POST /api/v1/datasources/test`：MySQL 数据源必须提供非空
+  `database`，否则 **400**（消息 `database is required for mysql data sources`）。
+- 理由：MySQL 没有服务器默认库；空库连接会让省略 `schema` 的调用只能落到 `missing_default_schema`。
+  PostgreSQL / SQLite 校验不变（SQLite 文件路径仍必填）。
+- 存量行不受影响（启动注册不因缺 `database` 失败）；编辑该行时按新规则要求补 `database`。
+- **兼容性**：旧客户端创建 MySQL 源必须带 `database`（此前可省略但功能不完整）；纯加法校验，wire 形状不变。
+
+### 47.4 MySQL < 5.6.5 只读事务降级
+
+- `START TRANSACTION READ ONLY` 自 MySQL 5.6.5 起支持，5.5.x 会报 1064。适配器首次取数时读
+  `SELECT VERSION()` 并缓存能力：MySQL ≥ 5.6.5 / MariaDB ≥ 10.0 照旧开启只读事务；更老版本
+  **跳过事务语句**（只读约束仍由 §8.3 守卫的语句白名单承担），查询正常执行。
+- 不改 wire 形状、不改错误码、无配置项；未知版本按「支持」处理（保持现状）。
+- **已知限制**：跳过 `READ ONLY` 后，只读保证仅剩守卫层（与 0.0.11 之前的行为一致）。
+
+### 47.5 本版不做
+
+- 不为 `execute_query` 默认放行 `information_schema`：系统 schema 仍按 §8.3 #1 默认拒绝；
+  确有需要可由管理员显式加入 `allowed_schemas`。
+- 不自动回填存量数据源的 `database`；无迁移。
+
+### 47.6 验收与反向用例
+
+- 真 MySQL：`images-keyword`、含空格 / 中文的表名 → `describe_table` / `sample_data` / `table_stats` 200；
+  `sample_tables` 接受同名。
+- 真 PG16 / SQLite：同上（含名字里带 `"` 的表）。
+- **反向**：把转义改回裸拼 ⇒ 含引号 / 反引号的用例变红（语法错误或注入串被执行）；
+  去掉 MySQL `database` 校验 ⇒ 无 `database` 创建 / 测试用例变红。
+- MySQL 5.5 容器：`execute_readonly("SELECT 1")` 成功（无 1064）；MySQL 8 仍走只读事务
+  （现有「读池拒写」用例即为反向断言）。

@@ -251,6 +251,7 @@ export default {
     idRequired: '请输入数据源 ID',
     nameRequired: '请输入名称',
     hostRequired: '请输入主机',
+    databaseRequiredMysql: 'MySQL 数据源必须填写数据库（库名）',
     emptyHint: '还没有数据源，新建一个即可开始调用工具。',
     refreshHealth: '刷新健康',
     refreshHealthHint: '刷新列表并重新检测当前页数据源的健康度',
