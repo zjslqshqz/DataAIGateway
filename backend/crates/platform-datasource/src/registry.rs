@@ -6,7 +6,73 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use platform_core::{DatabaseType, HealthReport, PlatformError};
 use secrecy::ExposeSecret;
-use tokio::sync::OnceCell;
+use tokio::sync::Mutex;
+
+/// §50: how long a probed server version is reused before asking the database
+/// again. A short-lived cache keeps `gateway_status` cheap while still picking
+/// up an in-place database upgrade without restarting the process.
+pub const DEFAULT_SERVER_VERSION_TTL: Duration = Duration::from_secs(300);
+
+/// Cached server version with its TTL. Failed probes do not overwrite a
+/// previously cached value (stale-while-error), so a brief outage keeps the
+/// last known version visible and the next call retries.
+struct VersionCache {
+    ttl: Duration,
+    value: Option<String>,
+    fetched_at: Option<Instant>,
+}
+
+impl VersionCache {
+    fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            value: None,
+            fetched_at: None,
+        }
+    }
+
+    /// `Some(cached)` when the entry is still within its TTL.
+    fn fresh(&self) -> Option<Option<String>> {
+        let at = self.fetched_at?;
+        (at.elapsed() < self.ttl).then(|| self.value.clone())
+    }
+
+    /// Last known value regardless of age (used when a refresh fails).
+    fn stale(&self) -> Option<Option<String>> {
+        self.fetched_at.map(|_| self.value.clone())
+    }
+
+    fn store(&mut self, value: Option<String>) {
+        self.value = value;
+        self.fetched_at = Some(Instant::now());
+    }
+}
+
+async fn cached_server_version<F, Fut>(
+    cache: &Mutex<VersionCache>,
+    fetch: F,
+) -> Result<Option<String>, PlatformError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<String>, PlatformError>>,
+{
+    let mut cache = cache.lock().await;
+    if let Some(fresh) = cache.fresh() {
+        return Ok(fresh);
+    }
+    match fetch().await {
+        Ok(version) => {
+            cache.store(version.clone());
+            Ok(version)
+        }
+        Err(err) => match cache.stale() {
+            // Keep the last known version; the old timestamp makes the next
+            // call retry.
+            Some(stale) => Ok(stale),
+            None => Err(err),
+        },
+    }
+}
 
 use crate::adapter::{DatabaseAdapter, MySqlAdapter, PgAdapter, SqliteAdapter};
 use crate::credential::{CredentialRef, CredentialResolver};
@@ -37,9 +103,9 @@ pub struct DataSourceHandle {
     /// its lifetime matches the pools and health can report the tunnel layer.
     tunnel: Option<Arc<crate::tunnel::SshTunnel>>,
     /// §50: in-process server-version cache. `Arc` so every cloned handle
-    /// shares it; first successful probe wins, failures are not cached (the
-    /// next caller retries), and a rebuilt handle starts empty.
-    version_cache: Arc<OnceCell<Option<String>>>,
+    /// shares it; first successful probe wins, failures do not overwrite a
+    /// previous value and the next caller retries after the TTL.
+    version_cache: Arc<Mutex<VersionCache>>,
 }
 
 impl std::fmt::Debug for DataSourceHandle {
@@ -104,26 +170,41 @@ impl DataSourceHandle {
 
     /// §50: cached server version for `gateway_status` / health display.
     ///
-    /// The first successful probe is cached on the handle; a failed probe is
-    /// not cached (the next caller retries) and a rebuilt handle resets it.
+    /// Reused for [`DEFAULT_SERVER_VERSION_TTL`]; an expired entry is probed
+    /// again. A failed probe serves the last known value when present and
+    /// leaves the timestamp stale so the next call retries; a rebuilt handle
+    /// resets the cache.
     pub async fn server_version(&self) -> Result<Option<String>, PlatformError> {
-        let version = self
-            .version_cache
-            .get_or_try_init(|| async { self.adapter.server_version().await })
-            .await?;
-        Ok(version.clone())
+        cached_server_version(&self.version_cache, || self.adapter.server_version()).await
     }
 }
 
 /// Thread-safe registry of live data sources. Cloning shares the same map.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct DataSourceRegistry {
     handles: Arc<DashMap<String, DataSourceHandle>>,
+    version_ttl: Duration,
+}
+
+impl Default for DataSourceRegistry {
+    fn default() -> Self {
+        Self {
+            handles: Arc::new(DashMap::new()),
+            version_ttl: DEFAULT_SERVER_VERSION_TTL,
+        }
+    }
 }
 
 impl DataSourceRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// §50: override the server-version cache TTL (tests / embedding).
+    #[must_use]
+    pub fn with_version_ttl(mut self, ttl: Duration) -> Self {
+        self.version_ttl = ttl;
+        self
     }
 
     pub fn register(&self, handle: DataSourceHandle) {
@@ -299,7 +380,7 @@ impl DataSourceRegistry {
                 0
             },
             tunnel,
-            version_cache: Arc::new(OnceCell::new()),
+            version_cache: Arc::new(Mutex::new(VersionCache::new(self.version_ttl))),
         };
         self.register(handle.clone());
         Ok(handle)
@@ -725,5 +806,74 @@ mod tests {
         assert_eq!(replaced.fingerprint(), "fp-2");
         assert_eq!(replaced.key_version(), Some(3));
         assert_eq!(registry.len(), 1);
+    }
+
+    /// §50: reuse within the TTL, refresh after it, and keep the last known
+    /// value when a refresh fails (the next call retries).
+    #[tokio::test]
+    async fn version_cache_reuses_until_ttl_then_refreshes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = Mutex::new(VersionCache::new(Duration::from_millis(50)));
+        let calls = AtomicUsize::new(0);
+
+        let first = cached_server_version(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<Option<String>, PlatformError>(Some("v1".into())) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(first.as_deref(), Some("v1"));
+
+        let cached = cached_server_version(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<Option<String>, PlatformError>(Some("unexpected".into())) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(cached.as_deref(), Some("v1"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "TTL hit must not refetch");
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let refreshed = cached_server_version(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Ok::<Option<String>, PlatformError>(Some("v2".into())) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(refreshed.as_deref(), Some("v2"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "expired entry must refetch"
+        );
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let stale = cached_server_version(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            async { Err::<Option<String>, PlatformError>(PlatformError::Internal("down".into())) }
+        })
+        .await
+        .unwrap();
+        assert_eq!(stale.as_deref(), Some("v2"), "failure keeps the last value");
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    /// A failed first probe is not cached: every call retries.
+    #[tokio::test]
+    async fn version_cache_does_not_cache_failures() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = Mutex::new(VersionCache::new(Duration::from_secs(300)));
+        let calls = AtomicUsize::new(0);
+        for _ in 0..2 {
+            let result = cached_server_version(&cache, || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                async {
+                    Err::<Option<String>, PlatformError>(PlatformError::Internal("down".into()))
+                }
+            })
+            .await;
+            assert!(result.is_err());
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

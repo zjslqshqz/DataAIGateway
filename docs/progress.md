@@ -1251,6 +1251,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **56 suites / 592 passed / 0 failed / 20 ignored**；`platform-mcp-server --lib status_*` **4/4**；真容器 MySQL 8.1 / 5.5 tools 链路各 **1/1**（含 `gateway_status` 版本与停库后缓存）；真 PG16 `db-tests.sh` **128 passed / 0 failed**；前端 `pnpm verify` 全绿。
     - **未覆盖**：版本无 TTL——数据库原地升级后需重建连接池 / 重启才更新；未做多源并发填充压测。
 
+137. **版本缓存 TTL（2026-11-16）**：`DataSourceHandle` 的版本缓存由永久 `OnceCell` 改为 `Arc<Mutex<VersionCache>>`，默认 TTL **300s**（`DEFAULT_SERVER_VERSION_TTL`）；到期后下一次 `gateway_status` / 健康探测重新查询并刷新，数据库**原地升级**无需重启或重建连接池。探测失败时保留旧值（stale-while-error）且不更新时间戳，后续调用继续重试；首次失败不缓存。新增 `DataSourceRegistry::with_version_ttl` 供测试 / 嵌入方覆盖。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **56 suites / 594 passed / 0 failed / 20 ignored**；TTL 单测 **2/2**（TTL 内复用、过期刷新、失败保留旧值、首次失败重试）；真容器 MySQL 8.1 / 5.5 tools 链仍 **1/1**（停库后 TTL 内命中缓存）；真 PG16 `db-tests.sh` **128 passed / 0 failed**。
+    - **未覆盖**：TTL 未做成部署级配置项（当前为常量，需要时再加 config / env）；未做长期运行下的缓存刷新压测。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

@@ -530,8 +530,10 @@ pub fn guard_sql(db: DatabaseType, sql: &str, allowed_schemas: &[String]) -> Res
 - `datasources`（2026-11-16 增补，additive）：作用域内**通过 `datasource` 授权**的数据源数组，每项
   `{id, db_type, server_version}`。`server_version` 为 **best-effort**（PG `current_setting('server_version')` /
   MySQL `VERSION()` / SQLite `sqlite_version()`），取不到时为 `null`；不可见 / 作用域外的数据源不得出现
-  （与计数同口径，防止推断资源存在性）。版本按 `DataSourceHandle` **进程内缓存**：首次成功查询后复用，
-  失败 / 超时不缓存并在下次调用重试，连接池重载 / 重建（新 Handle）后重置；无 TTL。
+  （与计数同口径，防止推断资源存在性）。版本按 `DataSourceHandle` **进程内缓存**，TTL **300s**
+  （`DEFAULT_SERVER_VERSION_TTL`）：TTL 内复用；过期后下一次调用重新探测并刷新，取到新值（含 `null`）后
+  重新计时；探测失败时若有旧值则继续返回旧值（stale-while-error）且不更新时间戳，后续调用继续重试；
+  连接池重载 / 重建（新 Handle）重置缓存。无新增配置项。
 - `scope = key` 且绑定的 id 全部不存在 ⇒ `reason = datasource_not_found`（不退回 `no_datasource`，也不泄露租户其它资源）；`scope = tenant` 且本租户无数据源 ⇒ `no_datasource`。
 
 - `features` 的值逐项冻结、**只增不改名**：`max_bytes` / `next_cursor` / `default_schema` / `gateway_status` /
