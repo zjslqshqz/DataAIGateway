@@ -427,6 +427,11 @@ impl DataSourceUpsertRequest {
         Ok(())
     }
 
+    /// §47.3: MySQL has no server-side default database.
+    pub fn validate_database(&self) -> Result<(), ApiError> {
+        validate_datasource_database(self.db_type, self.database.as_deref())
+    }
+
     /// The inbound password to encrypt, or `None` when absent/empty (no-op).
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref().filter(|p| !p.is_empty())
@@ -508,6 +513,27 @@ pub struct DataSourceTestRequest {
     pub ssh_private_key: Option<String>,
     #[serde(default)]
     pub ssh_private_key_passphrase: Option<String>,
+}
+
+impl DataSourceTestRequest {
+    /// §47.3: the unsaved probe must enforce the same database rule as a save.
+    pub fn validate_database(&self) -> Result<(), ApiError> {
+        validate_datasource_database(self.db_type, self.database.as_deref())
+    }
+}
+
+/// §47.3: MySQL has no server-side default database; a schemeless source would
+/// only fail later with `missing_default_schema`. Reject it at the API edge.
+fn validate_datasource_database(
+    db_type: DatabaseType,
+    database: Option<&str>,
+) -> Result<(), ApiError> {
+    if db_type == DatabaseType::Mysql && database.unwrap_or("").trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "database is required for mysql data sources",
+        ));
+    }
+    Ok(())
 }
 
 /// Enable / disable body for `PATCH /api/v1/datasources/:id`.
@@ -1820,4 +1846,20 @@ pub struct BindMaskPolicyRequest {
 #[derive(Debug, Serialize)]
 pub struct MaskPolicyBindingDto {
     pub policy_id: Option<String>,
+}
+
+#[cfg(test)]
+mod database_validation_tests {
+    use super::*;
+
+    /// §47.3: only MySQL is forced to name a database; PG/SQLite keep their
+    /// existing rules (SQLite is validated in `DataSourceSpec::validate`).
+    #[test]
+    fn mysql_requires_a_database() {
+        assert!(validate_datasource_database(DatabaseType::Mysql, None).is_err());
+        assert!(validate_datasource_database(DatabaseType::Mysql, Some("  ")).is_err());
+        assert!(validate_datasource_database(DatabaseType::Mysql, Some("bgmw1.0")).is_ok());
+        assert!(validate_datasource_database(DatabaseType::Postgres, None).is_ok());
+        assert!(validate_datasource_database(DatabaseType::Sqlite, None).is_ok());
+    }
 }

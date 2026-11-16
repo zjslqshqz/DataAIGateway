@@ -53,6 +53,35 @@ test('新增数据源（账号 + 密码）→ 保存 → 列表出现', async ({
   await expect(page.getByText(id, { exact: false }).first()).toBeVisible({ timeout: 15_000 })
 })
 
+test('MySQL 未填数据库不能保存（§47.3）', async ({ page }) => {
+  const id = uniqueId('e2e-mysql')
+  await uiLogin(page)
+  await openCreateForm(page)
+
+  await page.getByTestId('ds-id').fill(id)
+  await page.getByTestId('ds-name').fill(`e2e ${id}`)
+  await page.getByTestId('ds-type').click()
+  await page
+    .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+    .filter({ hasText: 'mysql' })
+    .first()
+    .click()
+  await page.getByTestId('ds-host').fill('127.0.0.1')
+  await page.getByTestId('ds-port').fill('3306')
+  await page.getByTestId('ds-username').fill('root')
+  await page.getByTestId('ds-password').fill('secret')
+
+  // 不填 database：前端必须先拦下，抽屉保持打开
+  await page.getByTestId('ds-save').click()
+  await expect(page.getByText('MySQL 数据源必须填写数据库（库名）')).toBeVisible({ timeout: 5_000 })
+  await expect(page.getByTestId('ds-save')).toBeVisible()
+
+  // 补上数据库后表单校验放行（连接是否可达不影响保存）
+  await page.getByTestId('ds-database').fill('test')
+  await page.getByTestId('ds-save').click()
+  await expect(page.getByText(id, { exact: false }).first()).toBeVisible({ timeout: 15_000 })
+})
+
 test('编辑态：密码留空不报错（保留原密码语义）', async ({ page }) => {
   const id = uniqueId('e2e-edit')
   await uiLogin(page)

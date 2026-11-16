@@ -1669,11 +1669,8 @@ fn metadata_tables(args: &Value) -> Result<Vec<String>, PlatformError> {
         let name = item
             .as_str()
             .ok_or_else(|| PlatformError::BadRequest("table names must be strings".into()))?;
-        let valid = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-        if !valid {
+        // §47.1: any non-empty name is legal; adapters quote it per dialect.
+        if name.is_empty() {
             return Err(PlatformError::BadRequest(format!(
                 "invalid table identifier `{name}`"
             )));
@@ -1706,11 +1703,8 @@ fn sample_tables_arg(args: &Value) -> Result<Vec<String>, PlatformError> {
         let name = item
             .as_str()
             .ok_or_else(|| PlatformError::BadRequest("table names must be strings".into()))?;
-        let valid = !name.is_empty()
-            && name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-        if !valid {
+        // §47.1: any non-empty name is legal; adapters quote it per dialect.
+        if name.is_empty() {
             return Err(PlatformError::BadRequest(format!(
                 "invalid table identifier `{name}`"
             )));
@@ -2758,5 +2752,24 @@ mod tests {
             .call(&ctx, "prod-pg_list_tables", &json!({}))
             .await
             .is_ok());
+    }
+
+    /// §47.1: names that only needed quoting used to be rejected as "invalid".
+    #[test]
+    fn metadata_tables_accept_any_non_empty_name() {
+        let args = json!({
+            "tables": ["images-keyword", "system-goto page path", "函数说明", "a`b", "a\"b"]
+        });
+        let tables = metadata_tables(&args).unwrap();
+        assert_eq!(tables.len(), 5);
+        assert!(metadata_tables(&json!({ "tables": [""] })).is_err());
+    }
+
+    #[test]
+    fn sample_tables_arg_accepts_any_non_empty_name() {
+        let args = json!({ "tables": ["images-keyword", "函数说明"] });
+        assert_eq!(sample_tables_arg(&args).unwrap().len(), 2);
+        assert!(sample_tables_arg(&json!({ "tables": [""] })).is_err());
+        assert!(sample_tables_arg(&json!({ "tables": ["a", "a"] })).is_err());
     }
 }

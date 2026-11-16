@@ -257,6 +257,7 @@ export default {
     idRequired: 'Please enter data source ID',
     nameRequired: 'Please enter name',
     hostRequired: 'Please enter host',
+    databaseRequiredMysql: 'MySQL data sources must specify a database name',
     emptyHint: 'No data sources yet. Create one to start calling tools.',
     refreshHealth: 'Refresh health',
     refreshHealthHint: 'Reload the list and re-check the health of data sources on this page',

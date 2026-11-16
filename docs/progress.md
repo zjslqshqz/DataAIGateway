@@ -1194,6 +1194,15 @@ docker compose up -d          # 界面 http://<host>:8080
 
 ---
 
+129. **0.0.11 线上缺陷修复：MySQL 合法标识符 / 默认库 / 5.5 只读事务（2026-11-16）**：按 `dataaigateway-0.0.11-bug-report.md` 修复三个高优缺陷，契约先冻结于 `interfaces.md §47`（同步修订 §8.3 #5 与 §41 / §42 / §43 / §44 的 plain identifier 口径）。
+    - **标识符**：`safe_ident` 的 `[A-Za-z0-9_$]` 白名单被移除；目录类工具接受任意**非空**表名，`describe_table` / `table_stats` 继续走绑定参数，`sample_data` / `table_stats(checksum)` / SQLite PRAGMA 改为方言安全引用（PG / SQLite 双引号内部翻倍，MySQL 反引号内部翻倍）。`metadata_tables` / `sample_tables_arg` 同步改为只拒绝空名字。`images-keyword` / `system-goto page path` / `函数说明` / 含引号与反引号的名字均可读写。
+    - **默认库**：MySQL 的 `DATABASE()` 为 NULL 时错误消息改为 `missing_default_schema: …`；`POST/PUT /datasources` 与 `/datasources/test` 要求 MySQL 提供非空 `database`（400），前端表单对 MySQL 校验必填。PostgreSQL / SQLite 规则不变；存量行不受影响，编辑时补库。
+    - **MySQL 5.5**：`MySqlAdapter` 首次取数读 `SELECT VERSION()` 并缓存能力；MySQL < 5.6.5 / MariaDB < 10.0 跳过 `START TRANSACTION READ ONLY`，只读仍由守卫的语句白名单承担；MySQL 8 / MariaDB ≥ 10 行为不变。无迁移、无新配置项。
+    - **不做**：`information_schema` 仍按 §8.3 #1 默认拒（可显式加入 `allowed_schemas`）。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **55 suites / 587 passed / 0 failed / 16 ignored**；真 PG16 `deploy/ci/db-tests.sh` **22 suites / 127 passed / 0 failed / 无静默跳过**，`platform-admin --test datasource_http` **4/4**；真容器 `platform-datasource --test containers -- --ignored` PG16 + MySQL 8 **2/2**（含带 `-` / 空格 / 中文 / 引号 / 反引号表名），MySQL **5.5.62** 只读查询 **1/1**；前端 `corepack pnpm --dir frontend verify` 全绿（首跑 type-check 报 `form.database` 可能 undefined，改用可选链后复跑绿）；真栈 e2e `02-datasource.spec.ts` **4 passed**（新增「MySQL 未填数据库不能保存」用例，PG16 + platform-server + Vite + Chromium）。
+    - **反向用例**：① 去掉标识符转义 ⇒ `sqlite_accepts_identifiers_that_need_quoting` FAILED（`a"b` 语法错误）；② 强制 `mysql_readonly_txn_supported` 为 true ⇒ MySQL 5.5 用例 FAILED（1064 near `READ ONLY`，与线上反馈一致）；③ 去掉 create 的 `validate_database` ⇒ `mysql_without_database_is_rejected` FAILED（返回 200 而非 400）；恢复后均转绿。
+    - **未执行**：全量 e2e（只跑受影响的 02 号 spec）、镜像构建、真集群。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
