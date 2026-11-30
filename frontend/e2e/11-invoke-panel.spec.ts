@@ -120,3 +120,28 @@ test('调用面板：多标签草稿切换与持久化', async ({ page, request 
   await expect(page.getByTestId('sql-editor')).toBeVisible()
   await expect(page.locator('.cm-content')).toContainText('SELECT 2 AS two')
 })
+
+test('调用面板：多标签重命名与拖拽排序', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await page.getByTestId('sql-tab-add').click()
+  await expect(page.getByTestId('sql-tab')).toHaveCount(2)
+
+  await page.getByTestId('sql-tab').first().dblclick()
+  const input = page.getByTestId('sql-tab-rename-input')
+  await expect(input).toBeVisible()
+  await input.fill('Report')
+  await input.press('Enter')
+  await expect(page.getByTestId('sql-tab').first()).toHaveText('Report')
+
+  const items = page.getByTestId('sql-tab-item')
+  await items.nth(1).dragTo(items.first())
+  await expect
+    .poll(async () => (await page.getByTestId('sql-tab').allInnerTexts()).map((t) => t.trim()))
+    .toEqual(['SQL 2', 'Report'])
+
+  await page.reload()
+  await expect(page.getByTestId('sql-editor')).toBeVisible()
+  await expect
+    .poll(async () => (await page.getByTestId('sql-tab').allInnerTexts()).map((t) => t.trim()))
+    .toEqual(['SQL 2', 'Report'])
+})

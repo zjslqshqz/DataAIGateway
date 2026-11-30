@@ -315,6 +315,7 @@ export default {
     sqlHistory: 'SQL execution history',
     sqlTabAdd: 'New draft',
     sqlTabClose: 'Close draft',
+    sqlTabRename: 'Rename (double-click)',
     sqlTabCloseConfirm: 'Close "{name}"? Its SQL will be deleted.',
     sqlTabLimit: 'At most {n} SQL drafts',
     sqlHistoryEmpty: 'No executions yet',
