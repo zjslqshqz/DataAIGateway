@@ -1005,7 +1005,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 
 ### 15.3 前端约定（本批）
 
-- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。P1 提供关键字 + **表名**补全（复用 `db://<ds>/tables` 资源，按数据源缓存 5 分钟，最多 2,000 表），列级补全待 §52 元数据端点。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
+- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。补全数据：P1 表名复用 `db://<ds>/tables` 资源；P2 列级补全使用 `GET /api/v1/datasources/{id}/schema`（§52，300s 缓存、最多 200 表/页），失败自动退回表名/关键字补全。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
 - **调用模板存 `localStorage`**（决策）：2.6 的「保存调用模板」按**浏览器本地**保存，
   `key` 形如 `dai.toolTemplates.v1`。理由：避免为一个联调便利功能新增表 + 端点 + 迁移；
   若将来需要团队共享，再按新表方案升级（届时补 15.4）。
@@ -3581,3 +3581,62 @@ ALTER TABLE users ADD CONSTRAINT users_totp_secret_when_enabled
 - 单测：RFC 6238 SHA1 六组向量、Base32 往返、±1 窗口边界；challenge 不能当会话 token、会话 token 不能当 challenge。
 - 真 PG：setup/activate/status 往返、pending 过期、`consume_totp_step` 单调且并发恰一成功、管理员 reset 后免码登录、跨租户 404/403。
 - 反向：删除 login 的 `totp_enabled` 分支 ⇒ 两阶段用例变红；challenge 改用主签名域且不校验 purpose ⇒ 双向拒收用例变红；去掉 `consume_totp_step` 条件 ⇒ 重放用例变红；验证码错误改 401 ⇒ 400 用例变红；删除 setup 密码校验 ⇒ `setup_requires_password` 变红；删除 reset 的 `tenant_id` 条件 ⇒ 跨租户用例变红；轮换不覆盖 `totp_secret_enc` ⇒ 轮换用例变红。
+
+## 52. 数据源 schema 元数据（2026-11-30 冻结，additive）
+
+> 用途：SQL 编辑器列级补全。只返回「schema / 表 / 列」的只读元数据，**不返回行数据、不执行 SQL、不写审计**。
+
+### 52.1 端点
+
+`GET /api/v1/datasources/{id}/schema`
+
+Query：
+
+| 参数 | 语义 |
+|---|---|
+| `schema` | 可选；省略 = 数据源默认 schema（`allowed_schemas` 第一个，或适配器的默认 schema） |
+| `cursor` | 可选；上一页最后一张表名（keyset，按表名升序） |
+| `limit` | 可选；默认 **100**，范围 **1..=200** |
+
+权限：`datasource:read` **且** 该数据源在调用者授权范围内（显式 `datasource` grant 拒绝 ⇒ 403）。跨租户 / 未知 id ⇒ **404**（不泄露存在性）。数据源连接池未就绪 ⇒ **500**（前端补全降级，不影响编辑器输入）。
+
+成功 `data`：
+
+```json
+{
+  "schema": "public",
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        { "name": "id", "data_type": "int4" },
+        { "name": "email", "data_type": "text" }
+      ]
+    }
+  ],
+  "truncated": false,
+  "next_cursor": null
+}
+```
+
+- `tables` 按表名升序；`columns` 只含 `name` / `data_type`（不返回注释、默认值、索引、行数）。
+- `truncated=true` 时 `next_cursor` 为当前页最后一张表名；客户端用 `cursor=<next_cursor>` 取下一页。
+- `schema` 是**实际解析后**的 schema（省略参数时由服务端决定）。
+- `missing_schema` / 非法参数 ⇒ **400**；适配器错误 ⇒ **500**。
+
+### 52.2 缓存
+
+- 进程内缓存，键 `(tenant_id, datasource_id, schema, cursor, limit)`，TTL **300s**；命中不触库。
+- 仅缓存成功响应；错误不缓存。DDL 变更最多 300s 后生效（编辑器补全可接受；需要即时结果可用 `/datasources/{id}/test` 或重开面板）。
+- 缓存按进程隔离（多副本各自维护），key 含租户，不跨租户共享。
+
+### 52.3 兼容性
+
+- 纯新增端点；不改既有 DTO、错误码、MCP 工具与权限矩阵；无迁移、无配置项。
+- 前端仅在 SQL 编辑器打开时按需调用；失败时退回 `db://<ds>/tables` 表名补全（§15.3）。
+
+### 52.4 验收与反向
+
+- 真 PG/SQLite：默认 schema 解析、列名/类型、`limit=1` 的 `truncated` 与 `next_cursor` 翻页。
+- 跨租户 id ⇒ 404；显式 `datasource` grant 拒绝 ⇒ 403；无池 ⇒ 500；`missing_schema` ⇒ 400。
+- 反向：去掉 `tenant_id` 条件或数据源级授权 ⇒ 跨租户/403 用例变红；去掉 `truncated` 计算 ⇒ 翻页用例变红。

@@ -9,7 +9,8 @@ use axum::middleware::Next;
 use axum::response::Response;
 use platform_auth::{AuthService, IdentityGuard};
 use platform_core::{
-    GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, Role, TenantContext,
+    GrantKind, GrantStore, HotReloadConfig, Permission, PlatformError, PolicyStore, Role,
+    TenantContext,
 };
 use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegistry};
 use platform_gateway::{FederationBackend, McpRouter};
@@ -192,6 +193,23 @@ impl AdminState {
         permission: Permission,
     ) -> Result<(), PlatformError> {
         if self.grants.authorize_operation(ctx, permission) {
+            Ok(())
+        } else {
+            Err(PlatformError::Forbidden)
+        }
+    }
+
+    /// Enforce a datasource-level grant (explicit allow/deny) in addition to the
+    /// operation permission — used by endpoints that expose one source's data.
+    pub fn authorize_datasource(
+        &self,
+        ctx: &TenantContext,
+        datasource_id: &str,
+    ) -> Result<(), PlatformError> {
+        if self
+            .grants
+            .authorize(ctx, GrantKind::Datasource, datasource_id)
+        {
             Ok(())
         } else {
             Err(PlatformError::Forbidden)

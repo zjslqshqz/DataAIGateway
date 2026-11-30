@@ -661,6 +661,40 @@ pub struct DataSourceDto {
     pub health: Option<HealthReport>,
 }
 
+/// `GET /api/v1/datasources/{id}/schema` query (§52).
+#[derive(Debug, Deserialize)]
+pub struct DataSourceSchemaQuery {
+    #[serde(default)]
+    pub schema: Option<String>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// One page of editor completion metadata (§52); never carries rows.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataSourceSchemaDto {
+    /// Schema actually used (resolved by the server when the query omitted it).
+    pub schema: String,
+    pub tables: Vec<SchemaTableDto>,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SchemaTableDto {
+    pub name: String,
+    pub columns: Vec<SchemaColumnDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SchemaColumnDto {
+    pub name: String,
+    pub data_type: String,
+}
+
 impl DataSourceDto {
     pub fn from_record(record: DataSourceRecord, health: Option<HealthReport>) -> Self {
         let has_password = record.has_password();

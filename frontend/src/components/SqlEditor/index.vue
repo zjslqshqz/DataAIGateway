@@ -9,6 +9,7 @@ import { bbedit, oneDark } from '@tidbcloud/codemirror-extension-themes'
 import { sqlAutoCompletion } from '@tidbcloud/codemirror-extension-sql-autocomplete'
 import { MySQL, PostgreSQL, SQLite, type SQLConfig } from '@codemirror/lang-sql'
 import { Transaction } from '@codemirror/state'
+import { setDiagnostics } from '@codemirror/lint'
 import { EditorView, placeholder as placeholderExtension } from '@codemirror/view'
 import type { DataSourceType } from '@/types/datasource'
 import type { SqlSchemaMap } from '@/types/sql'
@@ -18,13 +19,18 @@ const props = withDefaults(
     modelValue: string
     dbType: DataSourceType
     schema?: SqlSchemaMap | null
+    defaultSchema?: string | null
     theme: 'light' | 'dark'
     placeholder?: string
+    diagnostic?: string | null
   }>(),
-  { schema: null, placeholder: '' },
+  { schema: null, defaultSchema: null, placeholder: '', diagnostic: null },
 )
 
-const emit = defineEmits<{ (e: 'update:modelValue', value: string): void }>()
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: string): void
+  (e: 'statement', value: string | null): void
+}>()
 
 const container = ref<HTMLDivElement | null>(null)
 let instance: SQLEditorInstance | null = null
@@ -39,7 +45,14 @@ function dialectFor(dbType: DataSourceType) {
 function buildConfig(): SQLConfig {
   const schema = props.schema ?? undefined
   const names = Object.keys(schema ?? {})
-  const defaultSchema = names.includes('public') ? 'public' : names.includes('main') ? 'main' : names[0]
+  const defaultSchema =
+    props.defaultSchema && names.includes(props.defaultSchema)
+      ? props.defaultSchema
+      : names.includes('public')
+        ? 'public'
+        : names.includes('main')
+          ? 'main'
+          : names[0]
   return {
     dialect: dialectFor(props.dbType),
     upperCaseKeywords: true,
@@ -72,6 +85,31 @@ function focus() {
   instance?.editorView.focus()
 }
 
+/** Whole-document diagnostic from the server-side read-only precheck. */
+function applyDiagnostic(message: string | null) {
+  const view = instance?.editorView
+  if (!view) return
+  const diagnostics = message
+    ? [{ from: 0, to: view.state.doc.length, severity: 'error' as const, message }]
+    : []
+  view.dispatch(setDiagnostics(view.state, diagnostics))
+}
+
+/** Selected statements, else the statement under the cursor. */
+function getCurrentStatement(): string | null {
+  if (!instance) return null
+  try {
+    const selected = instance.getCurStatements().filter((statement) => statement.content.trim())
+    if (selected.length > 0) {
+      return selected.map((statement) => statement.content.trim()).join(';\n')
+    }
+    const nearby = instance.getNearbyStatement()
+    return nearby?.content.trim() ? nearby.content : null
+  } catch {
+    return null
+  }
+}
+
 onMounted(() => {
   if (!container.value) return
   seq += 1
@@ -87,6 +125,7 @@ onMounted(() => {
       sqlAutoCompletion(),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
+        if (update.docChanged || update.selectionSet) emit('statement', getCurrentStatement())
       }),
     ],
   })
@@ -105,13 +144,18 @@ watch(
 )
 
 watch(
-  () => [props.dbType, props.schema] as const,
+  () => [props.dbType, props.schema, props.defaultSchema] as const,
   () => instance?.changeSQLConfig(buildConfig()),
 )
 
 watch(
   () => props.theme,
   (mode) => instance?.changeTheme(themeFor(mode)),
+)
+
+watch(
+  () => props.diagnostic,
+  (message) => applyDiagnostic(message),
 )
 
 defineExpose({ getValue, setValue, focus })

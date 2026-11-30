@@ -28,6 +28,8 @@ test('调用面板：SQL 只读守卫实时预检', async ({ page, request }) =>
   await expect(page.getByTestId('sql-precheck').getByText(/拒绝|Rejected/)).toBeVisible({
     timeout: 8_000,
   })
+  // 预检拒绝同时映射为编辑器行内诊断（§52/P2）。
+  await expect(page.locator('.cm-lintRange-error')).toBeVisible()
 
   // 读操作 → 预检通过
   await fillSqlEditor(page, 'SELECT 1')
@@ -64,4 +66,13 @@ test('调用面板：SQL 编辑器关键字补全可用', async ({ page, request
   const tooltip = page.locator('.cm-tooltip-autocomplete')
   await expect(tooltip).toBeVisible({ timeout: 5_000 })
   await expect(tooltip).toContainText('SELECT')
+})
+
+test('调用面板：执行当前语句', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await fillSqlEditor(page, 'SELECT 1 AS one')
+  await page.getByTestId('mcp-run-current').click()
+  await expect(
+    page.getByTestId('mcp-result-table').or(page.getByTestId('mcp-result')).or(page.getByTestId('mcp-error')),
+  ).toBeVisible({ timeout: 15_000 })
 })
