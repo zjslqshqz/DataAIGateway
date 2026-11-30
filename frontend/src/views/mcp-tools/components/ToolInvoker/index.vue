@@ -56,6 +56,10 @@
               <div v-if="sqlContext?.truncated" class="hint" data-testid="sql-autocomplete-truncated">
                 {{ $t('mcp.autocompleteTruncated') }}
               </div>
+              <div v-if="columnProgress.loading" class="hint" data-testid="sql-column-progress">
+                <a-spin size="small" />
+                {{ $t('mcp.columnLoading', { n: columnProgress.pending }) }}
+              </div>
               <div v-if="!isWrite" class="precheck" data-testid="sql-precheck">
                 <a-spin v-if="precheck.loading" size="small" />
                 <a-tag v-else-if="precheck.allowed === true" color="green">
@@ -204,7 +208,6 @@ import { datasourceOf, isWriteTool } from '@/utils/mcpTools'
 import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
 import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
 import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
-import type { SqlSchemaContext } from '@/types/sql'
 
 const SqlEditor = defineAsyncComponent(() => import('@/components/SqlEditor/index.vue'))
 
@@ -218,19 +221,22 @@ const emit = defineEmits<{ (e: 'called'): void }>()
 const { t } = useI18n()
 const store = useMcpStore()
 const appStore = useAppStore()
-const { load: loadSqlSchema } = useSqlSchema()
+const {
+  context: sqlContext,
+  progress: columnProgress,
+  open: openSqlSchema,
+  requestColumns,
+  clear: clearSqlSchema,
+} = useSqlSchema()
 const loading = ref(false)
 const result = ref<ToolCallResult | null>(null)
 const error = ref<ClassifiedMcpError | null>(null)
 const model = reactive<Record<string, any>>({})
-/** 当前 SQL 工具的方言 + 补全 schema（P1/P2）。 */
-const sqlContext = ref<SqlSchemaContext | null>(null)
 const currentStatement = ref<string | null>(null)
 const hasSql = computed(() => Boolean(props.tool?.input_schema?.properties?.sql))
 const diagnostic = computed(() =>
   precheck.allowed === false ? precheck.reason || t('mcp.precheck.rejected') : null,
 )
-let sqlContextSeq = 0
 
 const copied = ref(false)
 const saveOpen = ref(false)
@@ -243,6 +249,7 @@ const precheck = reactive<{ loading: boolean; allowed: boolean | null; reason: s
   reason: '',
 })
 let precheckTimer: ReturnType<typeof setTimeout> | undefined
+let columnTimer: ReturnType<typeof setTimeout> | undefined
 
 /** 特权写工具（§20.1）：跳过只读预检，并给出高危提示。 */
 const isWrite = computed(() => (props.tool ? isWriteTool(props.tool.name) : false))
@@ -323,6 +330,7 @@ watch(
     error.value = null
     currentStatement.value = null
     resetPrecheck()
+    if (columnTimer) clearTimeout(columnTimer)
     for (const k of Object.keys(model)) delete model[k]
     if (tool?.input_schema?.properties) {
       for (const [k, v] of Object.entries(tool.input_schema.properties)) {
@@ -339,21 +347,23 @@ watch(
   { immediate: true },
 )
 
-/** 解析当前工具的方言与表级补全 schema；失败只是退回关键字补全。 */
+/** 加载当前数据源的方言 + 表名；列信息在 SQL 变化时按需拉取。 */
 async function refreshSqlContext() {
-  const seq = ++sqlContextSeq
+  clearSqlSchema()
   const datasourceId = props.tool ? datasourceOf(props.tool.name) : undefined
-  const hasSql = Boolean(props.tool?.input_schema?.properties?.sql)
-  if (!datasourceId || !hasSql) {
-    sqlContext.value = null
-    return
-  }
-  sqlContext.value = null
-  const context = await loadSqlSchema(datasourceId, (next) => {
-    if (seq === sqlContextSeq) sqlContext.value = next
-  }).catch(() => null)
-  if (seq === sqlContextSeq && context) sqlContext.value = context
+  if (!datasourceId || !hasSql.value) return
+  await openSqlSchema(datasourceId).catch(() => null)
 }
+
+// 列补全按需：只在 FROM/JOIN 引用变化后拉取，去抖 500ms。
+watch(
+  () => model.sql,
+  (sql: unknown) => {
+    if (columnTimer) clearTimeout(columnTimer)
+    if (typeof sql !== 'string' || !sql.trim() || !hasSql.value) return
+    columnTimer = setTimeout(() => requestColumns(sql), 500)
+  },
+)
 
 // SQL 预检：输入去抖 400ms 后调用后端只读守卫（§15.1），仅判定不执行。
 watch(

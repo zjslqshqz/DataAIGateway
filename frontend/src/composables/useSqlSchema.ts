@@ -1,65 +1,109 @@
+import { reactive, ref } from 'vue'
 import * as dsApi from '@/api/datasource'
 import * as mcpApi from '@/api/mcp'
 import type { DataSourceType } from '@/types/datasource'
 import type { DataSourceSchema, SqlSchemaContext, SqlSchemaMap } from '@/types/sql'
+import { referencedTables, type TableRef } from '@/utils/sqlTables'
 
-/** Completion metadata lives for 5 minutes; failures retry sooner. */
+/** Column metadata cache lifetime (server also caches §52 for 300s). */
 const SUCCESS_TTL = 5 * 60_000
 const FAILURE_TTL = 60_000
-/** Global cap on tables injected into CodeMirror's completion source. */
+/** Global cap on table names injected into CodeMirror's completion source. */
 export const MAX_COMPLETION_TABLES = 2000
-/** §52 allows at most 200 tables per page. */
+/** §52 allows at most 200 tables per page and 100 `tables=` filters. */
 export const SCHEMA_PAGE_LIMIT = 200
-/** Safety cap on schemas / pages per editor session. */
-const MAX_COMPLETION_SCHEMAS = 50
-const MAX_PAGES_PER_SCHEMA = Math.ceil(MAX_COMPLETION_TABLES / SCHEMA_PAGE_LIMIT)
+const MAX_TABLES_PER_REQUEST = 100
+
+interface ResolvedRef {
+  schema: string
+  table: string
+}
 
 interface TableInfo {
   schema?: string | null
   name?: string
-  table_type?: string | null
+}
+
+interface LoadedState {
+  datasourceId: string
+  dbType: DataSourceType
+  map: SqlSchemaMap
+  count: number
+  defaultSchema?: string
+  truncated: boolean
+  /** Columns already requested successfully (or found in the initial page). */
+  attempted: Set<string>
+  pending: Set<string>
 }
 
 interface CacheEntry {
   at: number
   ttl: number
-  value: SqlSchemaContext | null
+  state: LoadedState | null
 }
 
-type Update = (context: SqlSchemaContext) => void
+interface ColumnProgress {
+  loading: boolean
+  pending: number
+}
 
 /**
- * Per-component cache (not module-level) so a logout / account switch in the
- * same tab cannot reuse another user's schema.
+ * Per-component cache, so a logout / account switch in the same tab cannot
+ * reuse another user's schema.
  *
- * - Table names come from `db://<ds>/tables` (all schemas, cheap) and are
- *   available immediately.
- * - Column metadata comes from §52, loaded **per schema and page** (default
- *   schema first) in the background; each page publishes an updated context so
- *   completion improves without blocking the editor.
- * - Either source may fail without blocking input.
+ * Table names are loaded once from `db://<ds>/tables` (all schemas, cheap).
+ * Columns are fetched **on demand** for the tables referenced by FROM / JOIN:
+ * `requestColumns(sql)` groups them by schema and calls §52 with `tables=`.
+ * Each response updates the context so completion improves without blocking the
+ * editor; `progress` exposes the number of tables still being loaded.
  */
 export function useSqlSchema() {
   const cache = new Map<string, CacheEntry>()
+  const context = ref<SqlSchemaContext | null>(null)
+  const progress = reactive<ColumnProgress>({ loading: false, pending: 0 })
+  let activeId: string | null = null
+  let activeState: LoadedState | null = null
 
-  async function load(datasourceId: string, onUpdate?: Update): Promise<SqlSchemaContext | null> {
+  function snapshot(state: LoadedState): SqlSchemaContext {
+    return {
+      dbType: state.dbType,
+      schema: Object.keys(state.map).length > 0 ? cloneMap(state.map) : null,
+      defaultSchema: state.defaultSchema,
+      truncated: state.truncated,
+    }
+  }
+
+  async function open(datasourceId: string): Promise<SqlSchemaContext | null> {
+    activeId = datasourceId
+    activeState = null
+    context.value = null
+    progress.loading = false
+    progress.pending = 0
+
     const cached = cache.get(datasourceId)
-    if (cached && Date.now() - cached.at < cached.ttl) return cached.value
+    if (cached && Date.now() - cached.at < cached.ttl) {
+      if (!cached.state) return null
+      cached.state.pending.clear()
+      activeState = cached.state
+      context.value = snapshot(cached.state)
+      return context.value
+    }
 
-    const [detail, tablesResult, schemasResult, firstPageResult] = await Promise.allSettled([
+    const [detail, tablesResult, schemasResult, defaultPageResult] = await Promise.allSettled([
       dsApi.getDetail(datasourceId),
       mcpApi.readResource(`db://${datasourceId}/tables`),
       mcpApi.readResource(`db://${datasourceId}/schemas`),
-      dsApi.getSchema(datasourceId, { limit: SCHEMA_PAGE_LIMIT }),
+      dsApi.getSchema(datasourceId, { limit: 1 }),
     ])
+    if (activeId !== datasourceId) return null
 
     if (
       detail.status === 'rejected' &&
       tablesResult.status === 'rejected' &&
       schemasResult.status === 'rejected' &&
-      firstPageResult.status === 'rejected'
+      defaultPageResult.status === 'rejected'
     ) {
-      cache.set(datasourceId, { at: Date.now(), ttl: FAILURE_TTL, value: null })
+      cache.set(datasourceId, { at: Date.now(), ttl: FAILURE_TTL, state: null })
       return null
     }
 
@@ -75,20 +119,17 @@ export function useSqlSchema() {
         return
       }
       const bucket = (map[schemaName] ??= {})
-      const existing = bucket[name]
-      if (!existing) count += 1
-      // The table resource carries no columns; never overwrite the §52 data.
-      if (!existing || columns.length > 0) bucket[name] = columns
+      if (!bucket[name]) count += 1
+      if (!bucket[name] || columns.length > 0) bucket[name] = columns
     }
 
-    let firstPage: DataSourceSchema | null = null
     let defaultSchema: string | undefined
-    if (firstPageResult.status === 'fulfilled') {
-      firstPage = firstPageResult.value
-      defaultSchema = firstPage.schema
-      for (const table of firstPage.tables) {
+    if (defaultPageResult.status === 'fulfilled') {
+      const page = defaultPageResult.value
+      defaultSchema = page.schema
+      for (const table of page.tables) {
         addTable(
-          firstPage.schema,
+          page.schema,
           table.name,
           table.columns.map((column) => column.name),
         )
@@ -105,111 +146,170 @@ export function useSqlSchema() {
       }
     }
 
-    const schemas = collectSchemas(schemasResult, map, defaultSchema)
-    if (schemas.length > MAX_COMPLETION_SCHEMAS) truncated = true
+    if (!defaultSchema) {
+      defaultSchema = pickDefaultSchema(parseSchemas(schemasResult), Object.keys(map))
+    }
 
-    const snapshot = (): SqlSchemaContext => ({
+    const state: LoadedState = {
+      datasourceId,
       dbType,
-      schema: Object.keys(map).length > 0 ? cloneMap(map) : null,
+      map,
+      count,
       defaultSchema,
       truncated,
-    })
+      attempted: new Set(),
+      pending: new Set(),
+    }
+    cache.set(datasourceId, { at: Date.now(), ttl: SUCCESS_TTL, state })
+    activeState = state
+    context.value = snapshot(state)
+    return context.value
+  }
 
-    const initial = snapshot()
-    onUpdate?.(initial)
+  /** Fetch columns only for tables referenced by FROM / JOIN in `sql`. */
+  function requestColumns(sql: string) {
+    const state = activeState
+    if (!state) return
+    const refs = referencedTables(sql)
+    if (refs.length === 0) return
 
-    void (async () => {
-      const targets = schemas.slice(0, MAX_COMPLETION_SCHEMAS)
-      for (const schemaName of targets) {
-        if (count >= MAX_COMPLETION_TABLES) {
-          truncated = true
-          break
-        }
-        let cursor: string | undefined
-        if (schemaName === defaultSchema && firstPage) {
-          if (!firstPage.truncated) continue
-          cursor = firstPage.next_cursor ?? undefined
-        }
-        let pages = 0
-        while (pages < MAX_PAGES_PER_SCHEMA && count < MAX_COMPLETION_TABLES) {
-          let page: DataSourceSchema
-          try {
-            page = await dsApi.getSchema(datasourceId, {
-              schema: schemaName,
-              limit: SCHEMA_PAGE_LIMIT,
-              cursor,
-            })
-          } catch {
-            break
-          }
+    const lookup = buildLookup(state.map)
+    const groups = new Map<string, string[]>()
+    for (const ref of refs) {
+      const resolved = resolveRef(ref, state, lookup)
+      if (!resolved) continue
+      const key = keyOf(resolved)
+      if (state.attempted.has(key) || state.pending.has(key)) continue
+      const existing = state.map[resolved.schema]?.[resolved.table]
+      if (existing && existing.length > 0) {
+        state.attempted.add(key)
+        continue
+      }
+      state.pending.add(key)
+      const tables = groups.get(resolved.schema) ?? []
+      tables.push(resolved.table)
+      groups.set(resolved.schema, tables)
+    }
+    if (groups.size === 0) return
+    syncProgress(state)
+    for (const [schemaName, tables] of groups) {
+      void loadSchemaColumns(state, schemaName, tables)
+    }
+  }
+
+  async function loadSchemaColumns(state: LoadedState, schemaName: string, tables: string[]) {
+    for (let offset = 0; offset < tables.length; offset += MAX_TABLES_PER_REQUEST) {
+      const chunk = tables.slice(offset, offset + MAX_TABLES_PER_REQUEST)
+      const keys = chunk.map((table) => `${schemaName}.${table}`.toLowerCase())
+      try {
+        const page: DataSourceSchema = await dsApi.getSchema(state.datasourceId, {
+          schema: schemaName,
+          tables: chunk.join(','),
+          limit: SCHEMA_PAGE_LIMIT,
+        })
+        if (activeState === state) {
           for (const table of page.tables) {
-            if (count >= MAX_COMPLETION_TABLES) {
-              truncated = true
-              break
+            const existing = state.map[page.schema]?.[table.name]
+            if (!existing && state.count >= MAX_COMPLETION_TABLES) {
+              state.truncated = true
+              continue
             }
-            const bucket = (map[page.schema] ??= {})
-            if (!bucket[table.name]) count += 1
+            const bucket = (state.map[page.schema] ??= {})
+            if (!bucket[table.name]) state.count += 1
             bucket[table.name] = table.columns.map((column) => column.name)
           }
-          pages += 1
-          onUpdate?.(snapshot())
-          if (count >= MAX_COMPLETION_TABLES) {
-            truncated = true
-            break
-          }
-          if (!page.truncated) break
-          if (!page.next_cursor || pages >= MAX_PAGES_PER_SCHEMA) {
-            truncated = true
-            break
-          }
-          cursor = page.next_cursor
+        }
+        keys.forEach((key) => state.attempted.add(key))
+      } catch {
+        // Retried on the next edit: keys stay unattempted.
+      } finally {
+        keys.forEach((key) => state.pending.delete(key))
+        if (activeState === state) {
+          syncProgress(state)
+          context.value = snapshot(state)
         }
       }
+    }
+  }
 
-      const final = snapshot()
-      cache.set(datasourceId, { at: Date.now(), ttl: SUCCESS_TTL, value: final })
-      onUpdate?.(final)
-    })()
-
-    return initial
+  function syncProgress(state: LoadedState) {
+    if (activeState !== state) return
+    progress.pending = state.pending.size
+    progress.loading = state.pending.size > 0
   }
 
   function clear() {
-    cache.clear()
+    activeId = null
+    activeState = null
+    context.value = null
+    progress.loading = false
+    progress.pending = 0
   }
 
-  return { load, clear }
+  return { context, progress, open, requestColumns, clear }
+}
+
+function keyOf(ref: ResolvedRef): string {
+  return `${(ref.schema ?? '').toLowerCase()}.${ref.table.toLowerCase()}`
+}
+
+function buildLookup(map: SqlSchemaMap): Map<string, Map<string, { schema: string; table: string }>> {
+  const lookup = new Map<string, Map<string, { schema: string; table: string }>>()
+  for (const [schema, tables] of Object.entries(map)) {
+    const byTable = new Map<string, { schema: string; table: string }>()
+    for (const table of Object.keys(tables)) {
+      byTable.set(table.toLowerCase(), { schema, table })
+    }
+    lookup.set(schema.toLowerCase(), byTable)
+  }
+  return lookup
+}
+
+function resolveRef(
+  ref: TableRef,
+  state: LoadedState,
+  lookup: Map<string, Map<string, { schema: string; table: string }>>,
+): ResolvedRef | null {
+  if (ref.schema) {
+    const byTable = lookup.get(ref.schema.toLowerCase())
+    return byTable?.get(ref.table.toLowerCase()) ?? { schema: ref.schema, table: ref.table }
+  }
+  const preferred = state.defaultSchema
+    ? lookup.get(state.defaultSchema.toLowerCase())?.get(ref.table.toLowerCase())
+    : undefined
+  if (preferred) return preferred
+  for (const byTable of lookup.values()) {
+    const hit = byTable.get(ref.table.toLowerCase())
+    if (hit) return hit
+  }
+  // No resource table list (or a brand-new table): ask the default schema.
+  if (Object.keys(state.map).length === 0 && state.defaultSchema) {
+    return { schema: state.defaultSchema, table: ref.table }
+  }
+  // Unknown unqualified name (likely a CTE): do not query it.
+  return null
+}
+
+function parseSchemas(result: PromiseSettledResult<{ text: string }>): string[] {
+  if (result.status !== 'fulfilled') return []
+  try {
+    const parsed = JSON.parse(result.value.text) as { schemas?: unknown }
+    if (!Array.isArray(parsed.schemas)) return []
+    return parsed.schemas.filter((value): value is string => typeof value === 'string' && !!value)
+  } catch {
+    return []
+  }
+}
+
+function pickDefaultSchema(schemas: string[], mapSchemas: string[]): string | undefined {
+  const all = [...new Set([...schemas, ...mapSchemas])]
+  if (all.includes('public')) return 'public'
+  if (all.includes('main')) return 'main'
+  return all[0]
 }
 
 function cloneMap(map: SqlSchemaMap): SqlSchemaMap {
   const copy: SqlSchemaMap = {}
   for (const [schema, tables] of Object.entries(map)) copy[schema] = { ...tables }
   return copy
-}
-
-function collectSchemas(
-  result: PromiseSettledResult<{ text: string }>,
-  map: SqlSchemaMap,
-  defaultSchema?: string,
-): string[] {
-  const found: string[] = []
-  if (result.status === 'fulfilled') {
-    try {
-      const parsed = JSON.parse(result.value.text) as { schemas?: unknown }
-      if (Array.isArray(parsed.schemas)) {
-        for (const value of parsed.schemas) {
-          if (typeof value === 'string' && value && !found.includes(value)) found.push(value)
-        }
-      }
-    } catch {
-      /* fall back to map keys */
-    }
-  }
-  for (const schema of Object.keys(map)) {
-    if (!found.includes(schema)) found.push(schema)
-  }
-  const ordered = defaultSchema
-    ? [defaultSchema, ...found.filter((schema) => schema !== defaultSchema)]
-    : found
-  return [...new Set(ordered)]
 }

@@ -62,6 +62,9 @@ export function setStatus(id: string, status: DataSourceStatus) {
  * 数据源 schema 元数据（`docs/interfaces.md §52`）：只用于编辑器补全，
  * 返回表名与列名/类型，不含行数据。服务端缓存 300s。
  */
-export function getSchema(id: string, params: { schema?: string; cursor?: string; limit?: number } = {}) {
+export function getSchema(
+  id: string,
+  params: { schema?: string; cursor?: string; limit?: number; tables?: string } = {},
+) {
   return request<DataSourceSchema>({ url: `/datasources/${id}/schema`, method: 'get', params })
 }

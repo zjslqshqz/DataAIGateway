@@ -156,6 +156,18 @@ async fn default_schema_returns_tables_and_columns_with_cursor_pages() {
     assert_eq!(tables[0]["name"], "users");
     assert_eq!(envelope["data"]["truncated"], false);
 
+    // §52 `tables=` restricts the page to the referenced tables only.
+    let (status, envelope) = call(
+        &harness.app,
+        &format!("/api/v1/datasources/{id}/schema?tables=users,missing"),
+        &admin,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{envelope}");
+    let tables = envelope["data"]["tables"].as_array().expect("tables");
+    assert_eq!(tables.len(), 1, "{envelope}");
+    assert_eq!(tables[0]["name"], "users");
+
     let _ = std::fs::remove_file(path);
 }
 
