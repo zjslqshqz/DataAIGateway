@@ -194,6 +194,45 @@
       <a-input v-model:value="templateName" :placeholder="$t('mcp.template.name')" />
     </a-modal>
   </a-card>
+
+  <a-card
+    v-if="hasSql"
+    :title="$t('mcp.sqlHistory')"
+    size="small"
+    class="sql-history-card"
+    data-testid="sql-history-card"
+  >
+    <template #extra>
+      <a-button v-if="sqlHistory.length" size="small" data-testid="sql-history-clear" @click="onClearHistory">
+        {{ $t('mcp.sqlHistoryClear') }}
+      </a-button>
+    </template>
+    <a-empty v-if="!sqlHistory.length" :description="$t('mcp.sqlHistoryEmpty')" />
+    <a-list v-else size="small" :data-source="sqlHistory" data-testid="sql-history">
+      <template #renderItem="{ item }">
+        <a-list-item data-testid="sql-history-item">
+          <div class="sql-history-row">
+            <div class="sql-history-meta">
+              <a-tag :color="item.ok ? 'green' : 'red'">
+                {{ item.ok ? $t('mcp.sqlHistoryOk') : $t('mcp.sqlHistoryError') }}
+              </a-tag>
+              <span class="hint">{{ item.tool }}</span>
+              <span class="hint">{{ formatHistoryTime(item.at) }}</span>
+              <a-button
+                type="link"
+                size="small"
+                data-testid="sql-history-reuse"
+                @click="onReuseHistory(item)"
+              >
+                {{ $t('mcp.sqlHistoryReuse') }}
+              </a-button>
+            </div>
+            <pre class="sql-history-sql">{{ item.sql }}</pre>
+          </div>
+        </a-list-item>
+      </template>
+    </a-list>
+  </a-card>
 </template>
 
 <script setup lang="ts">
@@ -202,11 +241,14 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as mcpApi from '@/api/mcp'
 import { useAppStore } from '@/stores/app'
+import { useUserStore } from '@/stores/user'
 import { useMcpStore } from '@/stores/mcp'
 import { useSqlSchema } from '@/composables/useSqlSchema'
 import { datasourceOf, isWriteTool } from '@/utils/mcpTools'
 import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
 import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
+import { clearSqlHistory, listSqlHistory, recordSqlHistory, type SqlHistoryEntry } from '@/utils/sqlHistory'
+import { formatDateTime } from '@/utils/date'
 import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
 
 const SqlEditor = defineAsyncComponent(() => import('@/components/SqlEditor/index.vue'))
@@ -221,6 +263,7 @@ const emit = defineEmits<{ (e: 'called'): void }>()
 const { t } = useI18n()
 const store = useMcpStore()
 const appStore = useAppStore()
+const userStore = useUserStore()
 const {
   context: sqlContext,
   progress: columnProgress,
@@ -233,7 +276,13 @@ const result = ref<ToolCallResult | null>(null)
 const error = ref<ClassifiedMcpError | null>(null)
 const model = reactive<Record<string, any>>({})
 const currentStatement = ref<string | null>(null)
+const sqlHistory = ref<SqlHistoryEntry[]>([])
 const hasSql = computed(() => Boolean(props.tool?.input_schema?.properties?.sql))
+const historyDatasourceId = computed(() => (props.tool ? datasourceOf(props.tool.name) : undefined))
+const historyScope = computed(() => ({
+  tenantId: userStore.userInfo?.tenant_id,
+  username: userStore.userInfo?.username,
+}))
 const diagnostic = computed(() =>
   precheck.allowed === false ? precheck.reason || t('mcp.precheck.rejected') : null,
 )
@@ -342,10 +391,35 @@ watch(
     if (tool?.input_schema?.properties?.sql && typeof model.sql !== 'string') model.sql = ''
     if (tool && props.prefill) Object.assign(model, props.prefill)
     templates.value = listTemplates().filter((tpl) => tpl.tool === tool?.name)
+    refreshSqlHistory()
     void refreshSqlContext()
   },
   { immediate: true },
 )
+
+/** 当前数据源的 SQL 执行历史（本地、按用户隔离）。 */
+function refreshSqlHistory() {
+  const datasourceId = historyDatasourceId.value
+  sqlHistory.value = datasourceId && hasSql.value ? listSqlHistory(historyScope.value, datasourceId) : []
+}
+
+function formatHistoryTime(at: number): string {
+  return formatDateTime(new Date(at).toISOString())
+}
+
+function onReuseHistory(entry: SqlHistoryEntry) {
+  result.value = null
+  error.value = null
+  resetPrecheck()
+  model.sql = entry.sql
+}
+
+function onClearHistory() {
+  const datasourceId = historyDatasourceId.value
+  if (!datasourceId) return
+  clearSqlHistory(historyScope.value, datasourceId)
+  sqlHistory.value = []
+}
 
 /** 加载当前数据源的方言 + 表名；列信息在 SQL 变化时按需拉取。 */
 async function refreshSqlContext() {
@@ -414,15 +488,33 @@ async function onSubmit() {
   if (!props.tool) return
   loading.value = true
   error.value = null
+  const sqlForHistory = hasSql.value && typeof model.sql === 'string' ? model.sql : ''
+  const datasourceId = historyDatasourceId.value
   try {
     const args: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(model)) {
       if (v !== undefined && v !== null && v !== '') args[k] = v
     }
     result.value = await store.callTool(props.tool.name, args)
+    if (datasourceId && sqlForHistory.trim()) {
+      recordSqlHistory(historyScope.value, datasourceId, {
+        sql: sqlForHistory,
+        tool: props.tool.name,
+        ok: true,
+      })
+      refreshSqlHistory()
+    }
     emit('called')
   } catch (e) {
     error.value = classifyMcpError(e)
+    if (datasourceId && sqlForHistory.trim()) {
+      recordSqlHistory(historyScope.value, datasourceId, {
+        sql: sqlForHistory,
+        tool: props.tool.name,
+        ok: false,
+      })
+      refreshSqlHistory()
+    }
   } finally {
     loading.value = false
   }
@@ -499,6 +591,36 @@ function csvCell(value: unknown): string {
 .hint {
   font-size: 12px;
   color: var(--app-text-tertiary);
+}
+
+.sql-history-card {
+  margin-top: 16px;
+}
+
+.sql-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.sql-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sql-history-sql {
+  margin: 0;
+  max-height: 120px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 4px;
+  background: var(--app-fill);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .template-bar {

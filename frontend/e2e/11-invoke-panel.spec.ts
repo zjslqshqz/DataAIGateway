@@ -84,3 +84,20 @@ test('调用面板：SQL 格式化', async ({ page, request }) => {
   await expect(page.locator('.cm-content')).toContainText('SELECT')
   await expect(page.locator('.cm-content')).toContainText('AS')
 })
+
+test('调用面板：SQL 执行历史可复用', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await fillSqlEditor(page, 'SELECT 7 AS seven')
+  await page.getByTestId('mcp-invoke').click()
+  await expect(page.getByTestId('mcp-result-table').or(page.getByTestId('mcp-result'))).toBeVisible({
+    timeout: 15_000,
+  })
+
+  const item = page.getByTestId('sql-history-item').first()
+  await expect(item).toBeVisible()
+  await expect(item).toContainText('SELECT 7 AS seven')
+
+  await fillSqlEditor(page, 'SELECT 1')
+  await item.getByTestId('sql-history-reuse').click()
+  await expect(page.locator('.cm-content')).toContainText('SELECT 7 AS seven')
+})
