@@ -348,8 +348,11 @@ async function refreshSqlContext() {
     sqlContext.value = null
     return
   }
-  const context = await loadSqlSchema(datasourceId).catch(() => null)
-  if (seq === sqlContextSeq) sqlContext.value = context
+  sqlContext.value = null
+  const context = await loadSqlSchema(datasourceId, (next) => {
+    if (seq === sqlContextSeq) sqlContext.value = next
+  }).catch(() => null)
+  if (seq === sqlContextSeq && context) sqlContext.value = context
 }
 
 // SQL 预检：输入去抖 400ms 后调用后端只读守卫（§15.1），仅判定不执行。

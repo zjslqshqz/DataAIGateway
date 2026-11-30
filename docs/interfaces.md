@@ -1005,7 +1005,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 
 ### 15.3 前端约定（本批）
 
-- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。补全数据：P1 表名复用 `db://<ds>/tables` 资源；P2 列级补全使用 `GET /api/v1/datasources/{id}/schema`（§52，300s 缓存、最多 200 表/页），失败自动退回表名/关键字补全。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
+- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。补全数据：P1 表名复用 `db://<ds>/tables` 资源；P2 列级补全使用 `GET /api/v1/datasources/{id}/schema`（§52，300s 缓存、200 表/页），前端按 **schema + cursor 逐页后台加载**（默认 schema 优先），全量最多 2,000 表，失败自动退回表名/关键字补全。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
 - **调用模板存 `localStorage`**（决策）：2.6 的「保存调用模板」按**浏览器本地**保存，
   `key` 形如 `dai.toolTemplates.v1`。理由：避免为一个联调便利功能新增表 + 端点 + 迁移；
   若将来需要团队共享，再按新表方案升级（届时补 15.4）。
