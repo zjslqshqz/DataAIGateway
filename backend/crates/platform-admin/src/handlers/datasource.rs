@@ -35,8 +35,9 @@ use uuid::Uuid;
 
 use crate::dto::{
     normalize_paging, normalize_tags, parse_sort, parse_tag_filter, DataSourceDto,
-    DataSourceListQuery, DataSourceSchemaDto, DataSourceSchemaQuery, DataSourceTestRequest,
-    DataSourceUpsertRequest, SchemaColumnDto, SchemaTableDto, SshTunnelUpsert, StatusPatchRequest,
+    DataSourceListQuery, DataSourceSchemaDto, DataSourceSchemaQuery, DataSourceTablesDto,
+    DataSourceTestRequest, DataSourceUpsertRequest, SchemaColumnDto, SchemaTableDto,
+    SchemaTableNameDto, SshTunnelUpsert, StatusPatchRequest,
 };
 use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
@@ -56,6 +57,19 @@ struct CachedSchemaPage {
 }
 
 static SCHEMA_CACHE: LazyLock<DashMap<String, CachedSchemaPage>> = LazyLock::new(DashMap::new);
+
+/// §53: table-name catalog (no columns) for editor completion.
+const TABLES_CACHE_TTL: Duration = Duration::from_secs(300);
+const TABLES_CACHE_MAX: usize = 512;
+const TABLES_LIMIT_MAX: usize = 2000;
+const TABLES_SCHEMA_MAX: usize = 100;
+
+struct CachedTableCatalog {
+    at: Instant,
+    value: DataSourceTablesDto,
+}
+
+static TABLES_CACHE: LazyLock<DashMap<String, CachedTableCatalog>> = LazyLock::new(DashMap::new);
 
 /// `GET /api/v1/datasources` — filter by type / status / keyword, paginated,
 /// with live health for every registered source.
@@ -327,6 +341,74 @@ pub async fn schema(
     SCHEMA_CACHE.insert(
         key,
         CachedSchemaPage {
+            at: Instant::now(),
+            value: dto.clone(),
+        },
+    );
+    Ok(Json(ApiResponse::ok(dto)))
+}
+
+/// `GET /api/v1/datasources/:id/tables` — all schema/table names without
+/// columns, for the SQL editor's table-name completion (§53). Cached 5 minutes.
+pub async fn table_catalog(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(id): Path<String>,
+) -> ApiResult<DataSourceTablesDto> {
+    state.authorize(&ctx, Permission::DatasourceRead)?;
+    tenant_record(&state, &ctx, &id).await?;
+    state.authorize_datasource(&ctx, &id)?;
+
+    let handle = state
+        .registry
+        .get_for_tenant(&ctx.tenant_id, &id)
+        .ok_or_else(|| PlatformError::Internal("data source pool is not ready".into()))?;
+    let key = format!("{}\u{1f}{id}", ctx.tenant_id);
+    if let Some(hit) = TABLES_CACHE.get(&key) {
+        if hit.at.elapsed() < TABLES_CACHE_TTL {
+            return Ok(Json(ApiResponse::ok(hit.value.clone())));
+        }
+    }
+
+    let mut schemas = handle.adapter().list_schemas().await?;
+    schemas.sort();
+    schemas.dedup();
+    let mut truncated = schemas.len() > TABLES_SCHEMA_MAX;
+    schemas.truncate(TABLES_SCHEMA_MAX);
+
+    let mut tables = Vec::new();
+    'outer: for schema_name in &schemas {
+        match handle.adapter().list_tables(Some(schema_name)).await {
+            Ok(found) => {
+                for table in found {
+                    if tables.len() >= TABLES_LIMIT_MAX {
+                        truncated = true;
+                        break 'outer;
+                    }
+                    tables.push(SchemaTableNameDto {
+                        schema: table.schema.unwrap_or_else(|| schema_name.clone()),
+                        name: table.name,
+                    });
+                }
+            }
+            Err(error) => {
+                warn!(datasource = %id, schema = %schema_name, error = %error, "table catalog skipped a schema");
+            }
+        }
+    }
+    tables.sort_by(|a, b| a.schema.cmp(&b.schema).then(a.name.cmp(&b.name)));
+
+    let dto = DataSourceTablesDto {
+        schemas,
+        tables,
+        truncated,
+    };
+    if TABLES_CACHE.len() >= TABLES_CACHE_MAX {
+        TABLES_CACHE.retain(|_, entry| entry.at.elapsed() < TABLES_CACHE_TTL);
+    }
+    TABLES_CACHE.insert(
+        key,
+        CachedTableCatalog {
             at: Instant::now(),
             value: dto.clone(),
         },

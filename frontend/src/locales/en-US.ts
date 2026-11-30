@@ -309,7 +309,7 @@ export default {
     sample: 'Sample',
     sqlPlaceholder: 'SELECT … (read-only; prechecked as you type)',
     autocompleteTruncated:
-      'Table names are capped at 2000; columns load on demand for tables referenced by FROM/JOIN.',
+      'Table names cover every schema (capped at 2000); columns load on demand for tables referenced by FROM/JOIN.',
     columnLoading: 'Loading column completion for {n} table(s)…',
     runCurrent: 'Run current statement',
     runCurrentEmpty: 'Put the cursor inside a SQL statement, or select the statements to run.',

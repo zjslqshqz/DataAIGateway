@@ -698,6 +698,20 @@ pub struct SchemaColumnDto {
     pub data_type: String,
 }
 
+/// `GET /api/v1/datasources/{id}/tables` (§53): all schema/table names, no columns.
+#[derive(Debug, Clone, Serialize)]
+pub struct DataSourceTablesDto {
+    pub schemas: Vec<String>,
+    pub tables: Vec<SchemaTableNameDto>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SchemaTableNameDto {
+    pub schema: String,
+    pub name: String,
+}
+
 impl DataSourceDto {
     pub fn from_record(record: DataSourceRecord, health: Option<HealthReport>) -> Self {
         let has_password = record.has_password();

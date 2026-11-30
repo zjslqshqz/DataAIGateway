@@ -7,7 +7,7 @@ import type {
   DataSourceType,
   TestConnectionResult,
 } from '@/types/datasource'
-import type { DataSourceSchema } from '@/types/sql'
+import type { DataSourceSchema, DataSourceTableCatalog } from '@/types/sql'
 
 /** 见 docs/interfaces.md §2 / §2.1：datasources 为分页列表，支持白名单排序 */
 export interface DataSourceQuery {
@@ -67,4 +67,9 @@ export function getSchema(
   params: { schema?: string; cursor?: string; limit?: number; tables?: string } = {},
 ) {
   return request<DataSourceSchema>({ url: `/datasources/${id}/schema`, method: 'get', params })
+}
+
+/** 所有 schema 的表名（§53），不含列；用于编辑器表名补全。 */
+export function getTables(id: string) {
+  return request<DataSourceTableCatalog>({ url: `/datasources/${id}/tables`, method: 'get' })
 }

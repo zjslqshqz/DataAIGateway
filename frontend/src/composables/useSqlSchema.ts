@@ -1,6 +1,5 @@
 import { reactive, ref } from 'vue'
 import * as dsApi from '@/api/datasource'
-import * as mcpApi from '@/api/mcp'
 import type { DataSourceType } from '@/types/datasource'
 import type { DataSourceSchema, SqlSchemaContext, SqlSchemaMap } from '@/types/sql'
 import { referencedTables, type TableRef } from '@/utils/sqlTables'
@@ -17,11 +16,6 @@ const MAX_TABLES_PER_REQUEST = 100
 interface ResolvedRef {
   schema: string
   table: string
-}
-
-interface TableInfo {
-  schema?: string | null
-  name?: string
 }
 
 interface LoadedState {
@@ -89,18 +83,16 @@ export function useSqlSchema() {
       return context.value
     }
 
-    const [detail, tablesResult, schemasResult, defaultPageResult] = await Promise.allSettled([
+    const [detail, catalogResult, defaultPageResult] = await Promise.allSettled([
       dsApi.getDetail(datasourceId),
-      mcpApi.readResource(`db://${datasourceId}/tables`),
-      mcpApi.readResource(`db://${datasourceId}/schemas`),
+      dsApi.getTables(datasourceId),
       dsApi.getSchema(datasourceId, { limit: 1 }),
     ])
     if (activeId !== datasourceId) return null
 
     if (
       detail.status === 'rejected' &&
-      tablesResult.status === 'rejected' &&
-      schemasResult.status === 'rejected' &&
+      catalogResult.status === 'rejected' &&
       defaultPageResult.status === 'rejected'
     ) {
       cache.set(datasourceId, { at: Date.now(), ttl: FAILURE_TTL, state: null })
@@ -123,6 +115,16 @@ export function useSqlSchema() {
       if (!bucket[name] || columns.length > 0) bucket[name] = columns
     }
 
+    let schemas: string[] = []
+    if (catalogResult.status === 'fulfilled') {
+      const catalog = catalogResult.value
+      schemas = catalog.schemas
+      if (catalog.truncated) truncated = true
+      for (const table of catalog.tables) {
+        addTable(table.schema, table.name, [])
+      }
+    }
+
     let defaultSchema: string | undefined
     if (defaultPageResult.status === 'fulfilled') {
       const page = defaultPageResult.value
@@ -136,18 +138,8 @@ export function useSqlSchema() {
       }
     }
 
-    if (tablesResult.status === 'fulfilled') {
-      const parsed = JSON.parse(tablesResult.value.text) as unknown
-      if (Array.isArray(parsed)) {
-        for (const item of parsed as TableInfo[]) {
-          if (!item || typeof item.name !== 'string') continue
-          addTable(item.schema || 'main', item.name, [])
-        }
-      }
-    }
-
     if (!defaultSchema) {
-      defaultSchema = pickDefaultSchema(parseSchemas(schemasResult), Object.keys(map))
+      defaultSchema = pickDefaultSchema(schemas, Object.keys(map))
     }
 
     const state: LoadedState = {
@@ -288,17 +280,6 @@ function resolveRef(
   }
   // Unknown unqualified name (likely a CTE): do not query it.
   return null
-}
-
-function parseSchemas(result: PromiseSettledResult<{ text: string }>): string[] {
-  if (result.status !== 'fulfilled') return []
-  try {
-    const parsed = JSON.parse(result.value.text) as { schemas?: unknown }
-    if (!Array.isArray(parsed.schemas)) return []
-    return parsed.schemas.filter((value): value is string => typeof value === 'string' && !!value)
-  } catch {
-    return []
-  }
 }
 
 function pickDefaultSchema(schemas: string[], mapSchemas: string[]): string | undefined {
