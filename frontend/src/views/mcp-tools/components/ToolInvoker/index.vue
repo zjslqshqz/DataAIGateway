@@ -48,13 +48,39 @@
                   v-for="tab in sqlTabs"
                   :key="tab.id"
                   class="sql-tab"
-                  :class="{ active: tab.id === activeTabId }"
+                  data-testid="sql-tab-item"
+                  :draggable="renamingTabId !== tab.id"
+                  :class="{
+                    active: tab.id === activeTabId,
+                    dragging: tab.id === draggingTabId,
+                    'drag-over': tab.id === dragOverTabId,
+                  }"
+                  @dragstart="onTabDragStart(tab.id, $event)"
+                  @dragover="onTabDragOver(tab.id, $event)"
+                  @dragenter.prevent
+                  @drop="onTabDrop(tab.id, $event)"
+                  @dragend="onTabDragEnd"
                 >
+                  <span class="sql-tab-grip" aria-hidden="true">⋮⋮</span>
+                  <a-input
+                    v-if="renamingTabId === tab.id"
+                    :ref="setRenameInput"
+                    v-model:value="renameDraft"
+                    size="small"
+                    class="sql-tab-rename"
+                    data-testid="sql-tab-rename-input"
+                    @press-enter="commitSqlTabRename(tab)"
+                    @blur="commitSqlTabRename(tab)"
+                    @keydown.esc.stop.prevent="cancelSqlTabRename"
+                  />
                   <button
+                    v-else
                     type="button"
                     class="sql-tab-title"
                     data-testid="sql-tab"
+                    :title="$t('mcp.sqlTabRename')"
                     @click="switchSqlTab(tab.id)"
+                    @dblclick.stop="startSqlTabRename(tab)"
                   >
                     {{ tab.title }}
                   </button>
@@ -287,7 +313,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as mcpApi from '@/api/mcp'
@@ -300,7 +326,15 @@ import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
 import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
 import { clearSqlHistory, listSqlHistory, recordSqlHistory, type SqlHistoryEntry } from '@/utils/sqlHistory'
 import { formatDateTime } from '@/utils/date'
-import { SQL_TABS_LIMIT, loadSqlTabs, newSqlTab, saveSqlTabs, type SqlTab } from '@/utils/sqlTabs'
+import {
+  SQL_TABS_LIMIT,
+  loadSqlTabs,
+  moveSqlTab,
+  newSqlTab,
+  normalizeSqlTabTitle,
+  saveSqlTabs,
+  type SqlTab,
+} from '@/utils/sqlTabs'
 import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
 
 const SqlEditor = defineAsyncComponent(() => import('@/components/SqlEditor/index.vue'))
@@ -335,6 +369,14 @@ const activeTab = computed(() => sqlTabs.value.find((tab) => tab.id === activeTa
 let loadedTabsScope = ''
 let loadedTabsUser: { tenantId?: string; username?: string } = {}
 let tabsSaveTimer: ReturnType<typeof setTimeout> | undefined
+const renamingTabId = ref('')
+const renameDraft = ref('')
+const renameInput = ref<{ focus?: () => void; select?: () => void } | null>(null)
+function setRenameInput(el: unknown) {
+  renameInput.value = (el as { focus?: () => void; select?: () => void } | null) ?? null
+}
+const draggingTabId = ref('')
+const dragOverTabId = ref('')
 const hasSql = computed(() => Boolean(props.tool?.input_schema?.properties?.sql))
 const historyDatasourceId = computed(() => (props.tool ? datasourceOf(props.tool.name) : undefined))
 const historyScope = computed(() => ({
@@ -484,6 +526,70 @@ function loadTabsForTool(tool: McpTool | null) {
   sqlTabs.value = snapshot.tabs
   activeTabId.value = snapshot.activeId
   saveSqlTabs(loadedTabsUser, scopeId, snapshot.tabs, snapshot.activeId)
+}
+
+function startSqlTabRename(tab: SqlTab) {
+  renamingTabId.value = tab.id
+  renameDraft.value = tab.title
+  void nextTick(() => {
+    renameInput.value?.focus?.()
+    renameInput.value?.select?.()
+  })
+}
+
+function commitSqlTabRename(tab: SqlTab) {
+  if (renamingTabId.value !== tab.id) return
+  const title = normalizeSqlTabTitle(renameDraft.value, tab.title)
+  if (title !== tab.title) {
+    tab.title = title
+    tab.updatedAt = Date.now()
+    saveSqlTabs(loadedTabsUser, loadedTabsScope, sqlTabs.value, activeTabId.value)
+  }
+  renamingTabId.value = ''
+  renameDraft.value = ''
+}
+
+function cancelSqlTabRename() {
+  renamingTabId.value = ''
+  renameDraft.value = ''
+}
+
+function onTabDragStart(id: string, event: DragEvent) {
+  if (renamingTabId.value === id) {
+    event.preventDefault()
+    return
+  }
+  draggingTabId.value = id
+  dragOverTabId.value = ''
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', id)
+  }
+}
+
+function onTabDragOver(id: string, event: DragEvent) {
+  if (!draggingTabId.value || draggingTabId.value === id) return
+  event.preventDefault()
+  dragOverTabId.value = id
+}
+
+function onTabDrop(id: string, event: DragEvent) {
+  event.preventDefault()
+  const source = draggingTabId.value || event.dataTransfer?.getData('text/plain') || ''
+  if (source && source !== id) {
+    const next = moveSqlTab(sqlTabs.value, source, id)
+    if (next !== sqlTabs.value) {
+      sqlTabs.value = next
+      saveSqlTabs(loadedTabsUser, loadedTabsScope, sqlTabs.value, activeTabId.value)
+    }
+  }
+  draggingTabId.value = ''
+  dragOverTabId.value = ''
+}
+
+function onTabDragEnd() {
+  draggingTabId.value = ''
+  dragOverTabId.value = ''
 }
 
 function switchSqlTab(id: string) {
@@ -755,6 +861,26 @@ onBeforeUnmount(flushSqlTabs)
   border: 1px solid var(--app-border);
   border-radius: 6px;
   background: var(--app-fill);
+}
+
+.sql-tab.dragging {
+  opacity: 0.45;
+}
+
+.sql-tab.drag-over {
+  outline: 2px dashed var(--app-focus-ring);
+}
+
+.sql-tab-grip {
+  padding-left: 4px;
+  color: var(--app-text-quaternary);
+  font-size: 10px;
+  cursor: grab;
+  user-select: none;
+}
+
+.sql-tab-rename {
+  width: 120px;
 }
 
 .sql-tab.active {

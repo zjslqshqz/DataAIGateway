@@ -307,6 +307,7 @@ export default {
     sqlHistory: 'SQL 执行历史',
     sqlTabAdd: '新建草稿',
     sqlTabClose: '关闭草稿',
+    sqlTabRename: '重命名（双击）',
     sqlTabCloseConfirm: '关闭「{name}」？该草稿内容将删除。',
     sqlTabLimit: '最多 {n} 个 SQL 草稿',
     sqlHistoryEmpty: '尚无执行记录',

@@ -92,3 +92,20 @@ export function saveSqlTabs(
     /* quota / private mode: drafts stay in memory */
   }
 }
+
+/** Trim/collapse/limit a user-entered tab title; blank falls back. */
+export function normalizeSqlTabTitle(value: string, fallback: string): string {
+  const title = value.trim().replace(/\s+/g, ' ').slice(0, 40)
+  return title || fallback
+}
+
+/** Move `sourceId` to the position of `targetId` (no-op on invalid ids). */
+export function moveSqlTab(tabs: SqlTab[], sourceId: string, targetId: string): SqlTab[] {
+  const from = tabs.findIndex((tab) => tab.id === sourceId)
+  const to = tabs.findIndex((tab) => tab.id === targetId)
+  if (from < 0 || to < 0 || from === to) return tabs
+  const next = [...tabs]
+  const [moved] = next.splice(from, 1)
+  next.splice(to, 0, moved)
+  return next
+}
