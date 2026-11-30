@@ -5,8 +5,10 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CODEBUDDY_PROJECT_DIR:-.}/.codebuddy/hooks/session-conventions.sh\"",
-            "timeout": 10
+            "command": "bash \"${CODEBUDDY_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.codebuddy/hooks/session-conventions.sh\"",
+            "name": "platform-session-start",
+            "statusMessage": "加载开工门禁与项目技能",
+            "timeout": 15
           }
         ]
       }

@@ -72,5 +72,55 @@ check "cd 到特性目录仍拦 push main"    2 "$TMP/main-repo" "cd $TMP/feat-r
 
 check "逃生开关放行"                  0 "$TMP/main-repo" "git push origin main" skip
 
-printf '\n%s passed, %s failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
+# --- SessionStart hook：开工门禁 + 项目技能注入（§13） ---
+HOOK="$ROOT/.codebuddy/hooks/session-conventions.sh"
+hpass=0
+hfail=0
+expect_contains() { # name text needle
+  local name="$1" text="$2" needle="$3"
+  if printf '%s' "$text" | grep -qF -- "$needle"; then
+    hpass=$((hpass + 1)); printf 'PASS  %-46s contains=%s\n' "$name" "$needle"
+  else
+    hfail=$((hfail + 1)); printf 'FAIL  %-46s missing=%s\n' "$name" "$needle"
+  fi
+}
+
+hook_out="$(bash "$HOOK" --plain 2>&1)"
+if [ $? -eq 0 ]; then
+  hpass=$((hpass + 1)); printf 'PASS  %-46s exit=0\n' "hook --plain 退出码"
+else
+  hfail=$((hfail + 1)); printf 'FAIL  %-46s exit!=0\n' "hook --plain 退出码"
+fi
+expect_contains "注入开工门禁" "$hook_out" "[开工门禁]"
+expect_contains "注入机械门禁说明" "$hook_out" "PreToolUse(Bash)"
+
+mkdir -p "$TMP/hook-skills/demo-skill" "$TMP/hook-skills/plain-skill"
+printf -- '---\nname: demo-skill\ndescription: 演示技能描述\n---\n# Demo\n' \
+  >"$TMP/hook-skills/demo-skill/SKILL.md"
+printf '# 标题兜底\n正文\n' >"$TMP/hook-skills/plain-skill/SKILL.md"
+sk_out="$(QODER_SKILLS_DIR="$TMP/hook-skills" bash "$HOOK" --plain 2>&1)"
+expect_contains "技能 frontmatter 描述" "$sk_out" "demo-skill：演示技能描述"
+expect_contains "技能标题兜底" "$sk_out" "plain-skill：标题兜底"
+expect_contains "技能计数" "$sk_out" "项目技能（共 2 个"
+
+miss_out="$(QODER_SKILLS_DIR="$TMP/no-such-skills" bash "$HOOK" --plain 2>&1)"
+expect_contains "无技能目录提示" "$miss_out" "未发现项目技能"
+
+if command -v jq >/dev/null 2>&1 || command -v python3 >/dev/null 2>&1; then
+  json_out="$(QODER_PROJECT_DIR="$ROOT" CODEBUDDY_PROJECT_DIR= bash "$HOOK" 2>&1)"
+  expect_contains "Qoder JSON hookEventName" "$json_out" '"hookEventName"'
+  expect_contains "Qoder JSON additionalContext" "$json_out" '"additionalContext"'
+  if command -v python3 >/dev/null 2>&1 \
+    && printf '%s' "$json_out" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+    hpass=$((hpass + 1)); printf 'PASS  %-46s\n' "Qoder JSON 可解析"
+  elif command -v jq >/dev/null 2>&1 && printf '%s' "$json_out" | jq -e . >/dev/null 2>&1; then
+    hpass=$((hpass + 1)); printf 'PASS  %-46s\n' "Qoder JSON 可解析"
+  else
+    hfail=$((hfail + 1)); printf 'FAIL  %-46s\n' "Qoder JSON 可解析"
+  fi
+else
+  printf 'SKIP  %-46s jq/python3 均不可用\n' "Qoder JSON 可解析"
+fi
+
+printf '\n%s passed, %s failed\n' "$((pass + hpass))" "$((fail + hfail))"
+[ "$((fail + hfail))" -eq 0 ]

@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${QODER_PROJECT_DIR:-$(git rev-parse --show-toplevel)}/.codebuddy/hooks/session-conventions.sh\"",
+            "name": "platform-session-start",
+            "statusMessage": "加载开工门禁与项目技能",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
