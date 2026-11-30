@@ -1006,6 +1006,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 ### 15.3 前端约定（本批）
 
 - **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7`、`sql-formatter@15.10.0` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。SQL 格式化按数据源方言（PG/MySQL/SQLite）处理**选中内容或整段 SQL**，普通编辑事务（可撤销），不改变补全/按需列加载/预检/执行契约。补全数据：P1 表名复用 `db://<ds>/tables` 资源；P2 列级补全使用 `GET /api/v1/datasources/{id}/schema`（§52，300s 缓存）：前端解析 FROM/JOIN 引用的表，按 schema 分组并以 `tables=` **按需**请求列信息（最多 100 表/请求），失败自动退回表名/关键字补全；表名来自 §53 `GET /api/v1/datasources/{id}/tables`（**所有 schema**，不含列）。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
+- **SQL 执行历史（P3，2026-11-30）**：本地 `localStorage`，key `dai.sqlHistory.v1:<tenant>:<username>:<datasource>`；仅记录**实际工具调用**（含成功/失败），最多 50 条、单条 SQL ≤32KB；可查看并一键载入编辑器（不自动执行），清空只影响当前用户/数据源。无后端、审计或 wire 契约变化。
 - **调用模板存 `localStorage`**（决策）：2.6 的「保存调用模板」按**浏览器本地**保存，
   `key` 形如 `dai.toolTemplates.v1`。理由：避免为一个联调便利功能新增表 + 端点 + 迁移；
   若将来需要团队共享，再按新表方案升级（届时补 15.4）。
