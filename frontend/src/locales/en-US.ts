@@ -309,7 +309,7 @@ export default {
     sample: 'Sample',
     sqlPlaceholder: 'SELECT … (read-only; prechecked as you type)',
     autocompleteTruncated:
-      'Completion covers up to 2000 tables; columns cover the first 100 tables of the default schema. Type a schema/table prefix for large databases.',
+      'Completion loads all schemas page by page, capped at 2000 tables; results are truncated past that.',
     runCurrent: 'Run current statement',
     runCurrentEmpty: 'Put the cursor inside a SQL statement, or select the statements to run.',
     writeToolBadge: 'Dangerous',

@@ -301,8 +301,7 @@ export default {
     loadSchema: '加载 Schema',
     sample: '采样',
     sqlPlaceholder: 'SELECT …（只读；输入时自动预检）',
-    autocompleteTruncated:
-      '补全表名最多 2000 张；列补全覆盖默认 schema 的前 100 张表，库较大时建议先输入库名/表名前缀。',
+    autocompleteTruncated: '补全按 schema 分页加载，最多 2000 张表；超过上限时截断。',
     runCurrent: '执行当前语句',
     runCurrentEmpty: '请把光标放在一条 SQL 上，或先选中要执行的语句。',
     writeToolBadge: '危险',
