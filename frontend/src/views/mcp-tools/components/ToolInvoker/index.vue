@@ -43,6 +43,57 @@
             />
             <!-- sql → SQL 编辑器（CodeMirror 6）+ 只读守卫预检 -->
             <template v-else-if="isSqlField(String(key))">
+              <div v-if="sqlTabs.length" class="sql-tabs" data-testid="sql-tabs">
+                <div
+                  v-for="tab in sqlTabs"
+                  :key="tab.id"
+                  class="sql-tab"
+                  :class="{ active: tab.id === activeTabId }"
+                >
+                  <button
+                    type="button"
+                    class="sql-tab-title"
+                    data-testid="sql-tab"
+                    @click="switchSqlTab(tab.id)"
+                  >
+                    {{ tab.title }}
+                  </button>
+                  <a-popconfirm
+                    v-if="tab.sql.trim()"
+                    :title="$t('mcp.sqlTabCloseConfirm', { name: tab.title })"
+                    @confirm="closeSqlTab(tab.id)"
+                  >
+                    <button
+                      type="button"
+                      class="sql-tab-close"
+                      data-testid="sql-tab-close"
+                      :aria-label="$t('mcp.sqlTabClose')"
+                    >
+                      ×
+                    </button>
+                  </a-popconfirm>
+                  <button
+                    v-else
+                    type="button"
+                    class="sql-tab-close"
+                    data-testid="sql-tab-close"
+                    :aria-label="$t('mcp.sqlTabClose')"
+                    @click="closeSqlTab(tab.id)"
+                  >
+                    ×
+                  </button>
+                </div>
+                <a-button
+                  size="small"
+                  type="text"
+                  data-testid="sql-tab-add"
+                  :disabled="sqlTabs.length >= SQL_TABS_LIMIT"
+                  :aria-label="$t('mcp.sqlTabAdd')"
+                  @click="addSqlTab"
+                >
+                  +
+                </a-button>
+              </div>
               <SqlEditor
                 v-model="model[String(key)]"
                 :db-type="sqlContext?.dbType ?? 'mysql'"
@@ -236,7 +287,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as mcpApi from '@/api/mcp'
@@ -249,6 +300,7 @@ import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
 import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
 import { clearSqlHistory, listSqlHistory, recordSqlHistory, type SqlHistoryEntry } from '@/utils/sqlHistory'
 import { formatDateTime } from '@/utils/date'
+import { SQL_TABS_LIMIT, loadSqlTabs, newSqlTab, saveSqlTabs, type SqlTab } from '@/utils/sqlTabs'
 import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
 
 const SqlEditor = defineAsyncComponent(() => import('@/components/SqlEditor/index.vue'))
@@ -277,6 +329,12 @@ const error = ref<ClassifiedMcpError | null>(null)
 const model = reactive<Record<string, any>>({})
 const currentStatement = ref<string | null>(null)
 const sqlHistory = ref<SqlHistoryEntry[]>([])
+const sqlTabs = ref<SqlTab[]>([])
+const activeTabId = ref('')
+const activeTab = computed(() => sqlTabs.value.find((tab) => tab.id === activeTabId.value) ?? null)
+let loadedTabsScope = ''
+let loadedTabsUser: { tenantId?: string; username?: string } = {}
+let tabsSaveTimer: ReturnType<typeof setTimeout> | undefined
 const hasSql = computed(() => Boolean(props.tool?.input_schema?.properties?.sql))
 const historyDatasourceId = computed(() => (props.tool ? datasourceOf(props.tool.name) : undefined))
 const historyScope = computed(() => ({
@@ -375,6 +433,7 @@ function isRequired(key: string): boolean {
 watch(
   () => props.tool,
   (tool) => {
+    flushSqlTabs()
     result.value = null
     error.value = null
     currentStatement.value = null
@@ -387,8 +446,8 @@ watch(
         else if (v.type === 'object') model[k] = {}
       }
     }
-    // CodeMirror v-model needs a string even before the user types.
-    if (tool?.input_schema?.properties?.sql && typeof model.sql !== 'string') model.sql = ''
+    loadTabsForTool(tool)
+    if (tool?.input_schema?.properties?.sql) model.sql = activeTab.value?.sql ?? ''
     if (tool && props.prefill) Object.assign(model, props.prefill)
     templates.value = listTemplates().filter((tpl) => tpl.tool === tool?.name)
     refreshSqlHistory()
@@ -396,6 +455,80 @@ watch(
   },
   { immediate: true },
 )
+
+function flushSqlTabs() {
+  if (tabsSaveTimer) {
+    clearTimeout(tabsSaveTimer)
+    tabsSaveTimer = undefined
+  }
+  if (!loadedTabsScope) return
+  saveSqlTabs(loadedTabsUser, loadedTabsScope, sqlTabs.value, activeTabId.value)
+}
+
+function scheduleSaveTabs() {
+  if (tabsSaveTimer) clearTimeout(tabsSaveTimer)
+  tabsSaveTimer = setTimeout(flushSqlTabs, 300)
+}
+
+function loadTabsForTool(tool: McpTool | null) {
+  flushSqlTabs()
+  const scopeId = tool && tool.input_schema?.properties?.sql ? (datasourceOf(tool.name) ?? tool.name) : ''
+  loadedTabsScope = scopeId
+  loadedTabsUser = { ...historyScope.value }
+  if (!scopeId) {
+    sqlTabs.value = []
+    activeTabId.value = ''
+    return
+  }
+  const snapshot = loadSqlTabs(loadedTabsUser, scopeId)
+  sqlTabs.value = snapshot.tabs
+  activeTabId.value = snapshot.activeId
+  saveSqlTabs(loadedTabsUser, scopeId, snapshot.tabs, snapshot.activeId)
+}
+
+function switchSqlTab(id: string) {
+  if (id === activeTabId.value) return
+  const tab = sqlTabs.value.find((item) => item.id === id)
+  if (!tab) return
+  flushSqlTabs()
+  activeTabId.value = id
+  model.sql = tab.sql
+  saveSqlTabs(loadedTabsUser, loadedTabsScope, sqlTabs.value, activeTabId.value)
+}
+
+function addSqlTab() {
+  if (sqlTabs.value.length >= SQL_TABS_LIMIT) {
+    message.warning(t('mcp.sqlTabLimit', { n: SQL_TABS_LIMIT }))
+    return
+  }
+  flushSqlTabs()
+  const tab = newSqlTab(sqlTabs.value)
+  sqlTabs.value = [...sqlTabs.value, tab]
+  activeTabId.value = tab.id
+  model.sql = ''
+  saveSqlTabs(loadedTabsUser, loadedTabsScope, sqlTabs.value, activeTabId.value)
+}
+
+function closeSqlTab(id: string) {
+  const index = sqlTabs.value.findIndex((tab) => tab.id === id)
+  if (index < 0) return
+  flushSqlTabs()
+  const remaining = sqlTabs.value.filter((tab) => tab.id !== id)
+  if (remaining.length === 0) {
+    const tab = newSqlTab([])
+    sqlTabs.value = [tab]
+    activeTabId.value = tab.id
+    model.sql = ''
+  } else {
+    sqlTabs.value = remaining
+    if (activeTabId.value === id) {
+      const next = remaining[Math.min(index, remaining.length - 1)]
+      activeTabId.value = next.id
+      model.sql = next.sql
+    }
+  }
+  saveSqlTabs(loadedTabsUser, loadedTabsScope, sqlTabs.value, activeTabId.value)
+}
 
 /** 当前数据源的 SQL 执行历史（本地、按用户隔离）。 */
 function refreshSqlHistory() {
@@ -436,6 +569,19 @@ watch(
     if (columnTimer) clearTimeout(columnTimer)
     if (typeof sql !== 'string' || !sql.trim() || !hasSql.value) return
     columnTimer = setTimeout(() => requestColumns(sql), 500)
+  },
+)
+
+// 编辑内容同步到当前草稿（本地持久化去抖 300ms）。
+watch(
+  () => model.sql,
+  (value: unknown) => {
+    if (typeof value !== 'string') return
+    const tab = activeTab.value
+    if (!tab || tab.sql === value) return
+    tab.sql = value
+    tab.updatedAt = Date.now()
+    scheduleSaveTabs()
   },
 )
 
@@ -577,6 +723,7 @@ function csvCell(value: unknown): string {
   const s = String(value)
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
+onBeforeUnmount(flushSqlTabs)
 </script>
 
 <style scoped>
@@ -591,6 +738,55 @@ function csvCell(value: unknown): string {
 .hint {
   font-size: 12px;
   color: var(--app-text-tertiary);
+}
+
+.sql-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 6px;
+  overflow-x: auto;
+}
+
+.sql-tab {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-fill);
+}
+
+.sql-tab.active {
+  border-color: var(--app-focus-ring);
+  background: var(--app-bg-container);
+}
+
+.sql-tab-title {
+  padding: 2px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sql-tab.active .sql-tab-title {
+  color: var(--app-text-strong);
+  font-weight: 600;
+}
+
+.sql-tab-close {
+  padding: 2px 5px;
+  border: 0;
+  background: transparent;
+  color: var(--app-text-tertiary);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sql-tab-close:hover {
+  color: var(--app-error);
 }
 
 .sql-history-card {
