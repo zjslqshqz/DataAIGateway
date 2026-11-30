@@ -1267,6 +1267,8 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：`consume_totp_step` 的 `<` 临时改 `<=` ⇒ `setup_requires_password_and_then_two_step_login_works` 的同码重放断言 FAILED（实测 200 ≠ 400），恢复后通过；RFC 向量、challenge/会话双向拒收、setup 密码、跨租户 reset 均有正向用例。
     - **未覆盖**：TOTP 轮换只有单测（v1→v2 可解、scope/AAD 不漂移），未做真库 CLI 轮换集成；无恢复码 / WebAuthn / SMS / 按租户强制策略；challenge 与失败计数为进程内（多副本各自独立）；同一 30s 步长只能成功登录一次。
 
+140. **SQL 编辑器（TiSQLEditor）调研与计划（2026-11-30）**：新增计划书 `docs/sql-editor-plan.md`（S0 spike）。结论：技术可行，推荐「TiSQL 核心实例 + 自研 Vue 3 适配层 + 懒加载」，替换 `ToolInvoker` 的 SQL textarea；P1 做关键字/表名补全（复用 `db://<ds>/tables` 资源），P2 列级补全/当前语句需新增数据源 schema 端点与缓存。spike：Vite 8 + Vue 3.5 构建通过，产物 **517.57 kB min / 173.50 kB gzip**（含 Vue）；61 个传递依赖运行时均 MIT；TiSQL npm 包停在 2024 的 0.0.x，需精确锁版本并保留纯 CodeMirror 6 回退。**未实现**，待决策；实施 PR 需同批修订 `interfaces.md §13/§15.3` 的依赖评审结论。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
