@@ -311,6 +311,8 @@ export default {
     autocompleteTruncated:
       'Table names cover every schema (capped at 2000); columns load on demand for tables referenced by FROM/JOIN.',
     columnLoading: 'Loading column completion for {n} table(s)…',
+    format: 'Format',
+    formatFailed: 'Could not format this SQL (syntax not supported yet)',
     runCurrent: 'Run current statement',
     runCurrentEmpty: 'Put the cursor inside a SQL statement, or select the statements to run.',
     writeToolBadge: 'Dangerous',

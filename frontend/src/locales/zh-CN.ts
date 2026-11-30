@@ -303,6 +303,8 @@ export default {
     sqlPlaceholder: 'SELECT …（只读；输入时自动预检）',
     autocompleteTruncated: '表名补全覆盖所有 schema（最多 2000 张）；列信息按 FROM/JOIN 引用按需加载。',
     columnLoading: '正在按需加载列补全（{n} 张表）…',
+    format: '格式化',
+    formatFailed: 'SQL 格式化失败（暂不支持该语法）',
     runCurrent: '执行当前语句',
     runCurrentEmpty: '请把光标放在一条 SQL 上，或先选中要执行的语句。',
     writeToolBadge: '危险',

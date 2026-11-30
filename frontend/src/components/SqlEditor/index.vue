@@ -1,9 +1,18 @@
 <template>
-  <div ref="container" class="sql-editor" data-testid="sql-editor"></div>
+  <div class="sql-editor-shell">
+    <div class="sql-editor-toolbar">
+      <a-button size="small" data-testid="sql-format" :disabled="!modelValue.trim()" @click="formatSql">
+        {{ $t('mcp.format') }}
+      </a-button>
+    </div>
+    <div ref="container" class="sql-editor" data-testid="sql-editor"></div>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
 import { createSQLEditorInstance, type SQLEditorInstance } from '@tidbcloud/tisqleditor'
 import { bbedit, oneDark } from '@tidbcloud/codemirror-extension-themes'
 import { sqlAutoCompletion } from '@tidbcloud/codemirror-extension-sql-autocomplete'
@@ -11,8 +20,16 @@ import { MySQL, PostgreSQL, SQLite, type SQLConfig } from '@codemirror/lang-sql'
 import { Transaction } from '@codemirror/state'
 import { setDiagnostics } from '@codemirror/lint'
 import { EditorView, placeholder as placeholderExtension } from '@codemirror/view'
+import {
+  formatDialect,
+  mysql as mysqlFormatter,
+  postgresql as postgresqlFormatter,
+  sqlite as sqliteFormatter,
+} from 'sql-formatter'
 import type { DataSourceType } from '@/types/datasource'
 import type { SqlSchemaMap } from '@/types/sql'
+
+const { t } = useI18n()
 
 const props = withDefaults(
   defineProps<{
@@ -63,6 +80,41 @@ function buildConfig(): SQLConfig {
 
 function themeFor(mode: 'light' | 'dark') {
   return mode === 'dark' ? oneDark : bbedit
+}
+
+function formatterFor(dbType: DataSourceType) {
+  if (dbType === 'postgres') return postgresqlFormatter
+  if (dbType === 'sqlite') return sqliteFormatter
+  return mysqlFormatter
+}
+
+/** Format the selection, or the whole query when nothing is selected. */
+function formatSql() {
+  const view = instance?.editorView
+  if (!view) return
+  const { from, to } = view.state.selection.main
+  const selected = from !== to
+  const targetFrom = selected ? from : 0
+  const targetTo = selected ? to : view.state.doc.length
+  const source = view.state.sliceDoc(targetFrom, targetTo)
+  if (!source.trim()) return
+  try {
+    const formatted = formatDialect(source, {
+      dialect: formatterFor(props.dbType),
+      keywordCase: 'upper',
+      tabWidth: 2,
+      linesBetweenQueries: 1,
+    }).trimEnd()
+    if (formatted === source) return
+    // Ordinary transaction: Ctrl+Z can undo the formatting.
+    view.dispatch({
+      changes: { from: targetFrom, to: targetTo, insert: formatted },
+      selection: { anchor: targetFrom + formatted.length },
+      scrollIntoView: true,
+    })
+  } catch {
+    message.error(t('mcp.formatFailed'))
+  }
 }
 
 function setValue(next: string) {
@@ -162,16 +214,29 @@ defineExpose({ getValue, setValue, focus })
 </script>
 
 <style scoped>
-.sql-editor {
-  height: 200px;
+.sql-editor-shell {
   overflow: hidden;
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-lg);
   background: var(--app-bg-container);
 }
 
-.sql-editor:focus-within {
+.sql-editor-shell:focus-within {
   border-color: var(--app-focus-ring);
   box-shadow: 0 0 0 2px rgb(12 166 242 / 15%);
+}
+
+.sql-editor-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--app-border);
+  background: var(--app-fill);
+}
+
+.sql-editor {
+  height: 200px;
+  overflow: hidden;
+  background: var(--app-bg-container);
 }
 </style>

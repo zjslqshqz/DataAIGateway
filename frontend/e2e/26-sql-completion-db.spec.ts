@@ -65,6 +65,11 @@ test('SQLite：main schema 的表名与列补全', async ({ page, request }) => 
 
     await page.keyboard.press('Escape')
     await fillSqlEditor(page, 'SELECT * FROM main.t_one')
+    // 格式化不得破坏按需列加载：格式化后再取列。
+    await page.getByTestId('sql-format').click()
+    await expect(page.locator('.cm-content')).toContainText('SELECT')
+    await page.locator('.cm-content').click()
+    await page.keyboard.press('Control+End')
     await page.waitForTimeout(1200)
     await page.keyboard.type('.')
     await expect(tooltip).toBeVisible({ timeout: 5_000 })
