@@ -48,6 +48,7 @@ const SCHEMA_CACHE_TTL: Duration = Duration::from_secs(300);
 const SCHEMA_LIMIT_DEFAULT: u32 = 100;
 const SCHEMA_LIMIT_MAX: u32 = 200;
 const SCHEMA_CACHE_MAX: usize = 512;
+const SCHEMA_TABLES_MAX: usize = 100;
 
 struct CachedSchemaPage {
     at: Instant,
@@ -264,9 +265,25 @@ pub async fn schema(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
+    let mut tables: Vec<String> = q
+        .tables
+        .as_deref()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .take(SCHEMA_TABLES_MAX)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    tables.sort();
+    tables.dedup();
     let key = format!(
-        "{}\u{1f}{}\u{1f}{schema:?}\u{1f}{cursor:?}\u{1f}{limit}",
-        ctx.tenant_id, id
+        "{}\u{1f}{}\u{1f}{schema:?}\u{1f}{cursor:?}\u{1f}{limit}\u{1f}{}",
+        ctx.tenant_id,
+        id,
+        tables.join(",")
     );
     if let Some(hit) = SCHEMA_CACHE.get(&key) {
         if hit.at.elapsed() < SCHEMA_CACHE_TTL {
@@ -276,7 +293,7 @@ pub async fn schema(
 
     let page = handle
         .adapter()
-        .inspect_metadata(schema.as_deref(), &[], cursor.as_deref(), limit)
+        .inspect_metadata(schema.as_deref(), &tables, cursor.as_deref(), limit)
         .await?;
     let next_cursor = if page.truncated {
         page.tables.last().map(|table| table.table.clone())

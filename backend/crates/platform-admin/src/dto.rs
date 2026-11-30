@@ -670,6 +670,9 @@ pub struct DataSourceSchemaQuery {
     pub cursor: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Comma-separated table names to restrict the page (§52, ≤100).
+    #[serde(default)]
+    pub tables: Option<String>,
 }
 
 /// One page of editor completion metadata (§52); never carries rows.
