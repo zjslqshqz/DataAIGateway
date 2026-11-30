@@ -4,6 +4,7 @@
 //! Changes here ripple across the whole workspace, so keep the public API stable.
 
 pub mod config;
+pub mod documents;
 pub mod error;
 pub mod grants;
 pub mod hot_reload;
@@ -17,6 +18,7 @@ pub use config::{
     AppConfig, AuditConfig, AuthConfig, DatabaseConfig, LoggingConfig, McpConfig, OAuth2Config,
     PlatformConfig, RateLimitConfig, RuntimeConfig, RuntimeRole, ServerConfig, StatsConfig,
 };
+pub use documents::{DocsCatalog, PublishedDocTable, PublishedDocs, PublishedTableDoc};
 /// Version reported by `gateway_status.build_version` and the startup log.
 ///
 /// Release builds may inject the git tag as `PLATFORM_BUILD_VERSION`; otherwise

@@ -6,7 +6,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use platform_core::{DatabaseType, GrantStore, Role, TenantContext};
+use platform_core::{
+    DatabaseType, DocsCatalog, GrantStore, PlatformError, PublishedDocTable, PublishedDocs,
+    PublishedTableDoc, Role, TenantContext,
+};
 use platform_datasource::{CredentialRef, DataSourceRegistry, DataSourceSpec, EnvResolver};
 use platform_gateway::rmcp_http::{build_router, PartsIdentity, TenantResolver};
 use platform_gateway::rmcp_server::RmcpServer;
@@ -36,6 +39,50 @@ async fn temp_db() -> String {
     path_str
 }
 
+struct FakeDocs;
+
+#[async_trait::async_trait]
+impl DocsCatalog for FakeDocs {
+    async fn published_docs(
+        &self,
+        tenant_id: &str,
+        datasource_id: &str,
+    ) -> Result<Option<PublishedDocs>, PlatformError> {
+        if tenant_id != "t1" || datasource_id != "local" {
+            return Ok(None);
+        }
+        Ok(Some(PublishedDocs {
+            revision_id: "rev-test".into(),
+            generated_at: chrono::Utc::now(),
+            stale: false,
+            overview_md: "# Data source `local`".into(),
+            tables: vec![PublishedDocTable {
+                schema: "main".into(),
+                table: "users".into(),
+                table_type: Some("BASE TABLE".into()),
+                summary: "main.users: 2 columns".into(),
+            }],
+        }))
+    }
+
+    async fn published_table_doc(
+        &self,
+        tenant_id: &str,
+        datasource_id: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<PublishedTableDoc>, PlatformError> {
+        if tenant_id != "t1" || datasource_id != "local" || schema != "main" || table != "users" {
+            return Ok(None);
+        }
+        Ok(Some(PublishedTableDoc {
+            schema: "main".into(),
+            table: "users".into(),
+            content_md: "# main.users\n\nPublished.".into(),
+        }))
+    }
+}
+
 async fn start() -> (String, tokio::task::JoinHandle<()>) {
     let path = temp_db().await;
     let mut spec = DataSourceSpec::new(
@@ -55,7 +102,8 @@ async fn start() -> (String, tokio::task::JoinHandle<()>) {
         .await
         .unwrap();
 
-    let catalog = McpCatalog::new(registry.clone(), GrantStore::new());
+    let catalog =
+        McpCatalog::new(registry.clone(), GrantStore::new()).with_docs(Arc::new(FakeDocs));
     let backend = DatasourceToolBackend::from_registry(registry.clone(), Limits::default());
     let router = Arc::new(McpRouter::with_backend(registry.ids(), Arc::new(backend)));
     let server = RmcpServer::new(router, Arc::new(PartsIdentity)).with_catalog(catalog);
@@ -225,5 +273,53 @@ async fn rmcp_serves_resources_and_prompts_2025() {
     assert!(body.contains("schemas"), "body={body}");
 
     tokio::time::sleep(Duration::from_millis(50)).await;
+    h.abort();
+}
+
+#[tokio::test]
+async fn rmcp_serves_only_published_docs() {
+    let (url, h) = start().await;
+    let client = reqwest::Client::new();
+
+    let (status, body, _) = post(
+        &client,
+        &url,
+        None,
+        json!({
+            "jsonrpc":"2.0","id":10,"method":"resources/list","params":meta_2026()
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "body={body}");
+    assert!(body.contains("db://local/docs"), "body={body}");
+
+    let (status, body, _) = post(
+        &client,
+        &url,
+        None,
+        json!({
+            "jsonrpc":"2.0","id":11,"method":"resources/read","params":{
+                "uri":"db://local/docs","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "body={body}");
+    assert!(body.contains("rev-test"), "body={body}");
+    assert!(body.contains("main.users"), "body={body}");
+
+    let (status, body, _) = post(
+        &client,
+        &url,
+        None,
+        json!({
+            "jsonrpc":"2.0","id":12,"method":"resources/read","params":{
+                "uri":"db://local/table/main/users/doc","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "body={body}");
+    assert!(body.contains("Published."), "body={body}");
     h.abort();
 }

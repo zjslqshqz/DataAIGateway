@@ -375,7 +375,8 @@ async fn main() -> anyhow::Result<()> {
     // One catalog serves both the MCP protocol side (the gateway's
     // `resources/*` / `prompts/*` handlers) and the REST mirror below. It reads
     // the same `grants` rule the tools do, so visibility never disagrees.
-    let catalog = McpCatalog::new(registry.clone(), grants.clone());
+    let catalog = McpCatalog::new(registry.clone(), grants.clone())
+        .with_docs(Arc::new(storage.datasource_docs()));
 
     // --- admin API ------------------------------------------------------
     // §23: one DB-backed identity resolver shared by the REST API and the MCP

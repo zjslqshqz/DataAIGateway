@@ -147,13 +147,15 @@
         <span v-else>-</span>
       </template>
     </a-table-column>
-    <a-table-column key="actions" :title="$t('common.actions')" :width="260">
+    <a-table-column key="actions" :title="$t('common.actions')" :width="330">
       <template #default="{ record }">
         <a @click="openDetail(record)">{{ $t('common.detail') }}</a>
         <a-divider type="vertical" />
         <a @click="openEdit(record)">{{ $t('common.edit') }}</a>
         <a-divider type="vertical" />
         <a @click="onTest(record)">{{ $t('datasource.testConnection') }}</a>
+        <a-divider type="vertical" />
+        <a data-testid="ds-docs" @click="openDocs(record)">{{ $t('docs.entry') }}</a>
         <a-divider type="vertical" />
         <a data-testid="ds-mask" @click="openMasks(record)">{{ $t('masks.entry') }}</a>
         <a-divider type="vertical" />
@@ -172,6 +174,11 @@
     :source-id="maskRecord?.id ?? ''"
     :source-name="maskRecord?.name ?? ''"
   />
+  <DatasourceDocDrawer
+    v-model:open="docOpen"
+    :source-id="docRecord?.id ?? ''"
+    :source-name="docRecord?.name ?? ''"
+  />
 </template>
 
 <script setup lang="ts">
@@ -184,6 +191,7 @@ import AppListPage from '@/components/AppListPage.vue'
 import { useServerSort } from '@/composables/useTableQuery'
 import DataSourceForm from './components/DataSourceForm/index.vue'
 import ColumnMaskDrawer from './components/ColumnMaskDrawer.vue'
+import DatasourceDocDrawer from './components/DatasourceDocDrawer.vue'
 import { useDataSourceStore } from '@/stores/datasource'
 import * as dsApi from '@/api/datasource'
 import { listTags } from '@/api/tags'
@@ -200,6 +208,8 @@ const drawerOpen = ref(false)
 const editing = ref<DataSource | null>(null)
 const maskOpen = ref(false)
 const maskRecord = ref<DataSource | null>(null)
+const docOpen = ref(false)
+const docRecord = ref<DataSource | null>(null)
 const healthMap = reactive<Record<string, DataSourceHealth>>({})
 const page = ref(1)
 const pageSize = ref(20)
@@ -365,6 +375,11 @@ async function refreshHealth() {
 function openMasks(record: DataSource) {
   maskRecord.value = record
   maskOpen.value = true
+}
+
+function openDocs(record: DataSource) {
+  docRecord.value = record
+  docOpen.value = true
 }
 
 async function loadTagOptions() {

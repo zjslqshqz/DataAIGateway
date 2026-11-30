@@ -471,3 +471,153 @@ async fn check_detects_schema_drift_after_publish() {
     assert_eq!(status.as_u16(), 200, "drift check: {envelope}");
     assert_eq!(envelope["data"]["stale"], true, "{envelope}");
 }
+
+#[tokio::test]
+async fn mcp_resources_expose_only_published_docs() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = token(&harness.auth, Role::Admin);
+
+    let id = format!(
+        "docs-mcp-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    sqlite_source(&harness, &id).await;
+    let base = format!("/api/v1/datasources/{id}/docs");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("{base}/generate"),
+        &admin,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 202, "{envelope}");
+    let revision_id = envelope["data"]["revision_id"]
+        .as_str()
+        .expect("revision id")
+        .to_string();
+    let revision_path = format!("{base}/revisions/{revision_id}");
+    wait_for_revision(&harness.app, &admin, &revision_path).await;
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("{revision_path}/publish"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "publish: {envelope}");
+
+    let (status, envelope) = call(&harness.app, "GET", "/api/v1/mcp/resources", &admin, None).await;
+    assert_eq!(status.as_u16(), 200, "resources: {envelope}");
+    let items = envelope["data"]["items"].as_array().expect("items");
+    assert!(
+        items
+            .iter()
+            .any(|item| item["uri"] == format!("db://{id}/docs")),
+        "docs resource must be listed: {envelope}"
+    );
+    let templates = envelope["data"]["templates"].as_array().expect("templates");
+    assert!(
+        templates
+            .iter()
+            .any(|item| item["uri"] == format!("db://{id}/table/{{schema}}/{{table}}/doc")),
+        "table doc template must be listed: {envelope}"
+    );
+
+    let docs_uri = format!("db://{id}/docs");
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/mcp/resources/read",
+        &admin,
+        Some(json!({ "uri": docs_uri })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "read docs: {envelope}");
+    let index: Value =
+        serde_json::from_str(envelope["data"]["text"].as_str().expect("text")).expect("index json");
+    assert_eq!(index["revision_id"], revision_id, "{index}");
+    assert_eq!(index["stale"], false, "{index}");
+    let table_uri = index["tables"]
+        .as_array()
+        .and_then(|tables| tables.iter().find(|table| table["table"] == "users"))
+        .and_then(|table| table["uri"].as_str())
+        .expect("users doc uri")
+        .to_string();
+    assert_eq!(table_uri, format!("db://{id}/table/main/users/doc"));
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/mcp/resources/read",
+        &admin,
+        Some(json!({ "uri": table_uri })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "read table doc: {envelope}");
+    assert_eq!(envelope["data"]["mime_type"], "text/markdown", "{envelope}");
+    assert!(
+        envelope["data"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("email")),
+        "{envelope}"
+    );
+
+    // A newer draft must not change what MCP sees.
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("{base}/generate"),
+        &admin,
+        Some(json!({ "tables": ["orders"] })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 202, "draft generate: {envelope}");
+    let draft_id = envelope["data"]["revision_id"]
+        .as_str()
+        .expect("draft revision id")
+        .to_string();
+    wait_for_revision(
+        &harness.app,
+        &admin,
+        &format!("{base}/revisions/{draft_id}"),
+    )
+    .await;
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/mcp/resources/read",
+        &admin,
+        Some(json!({ "uri": docs_uri })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "read docs after draft: {envelope}");
+    let index: Value =
+        serde_json::from_str(envelope["data"]["text"].as_str().expect("text")).expect("index json");
+    assert_eq!(
+        index["revision_id"], revision_id,
+        "draft must stay hidden: {index}"
+    );
+
+    // A source without a published revision is a 404, not an empty document.
+    let no_docs_id = format!(
+        "docs-empty-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    sqlite_source(&harness, &no_docs_id).await;
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/mcp/resources/read",
+        &admin,
+        Some(json!({ "uri": format!("db://{no_docs_id}/docs") })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404, "no published docs: {envelope}");
+}

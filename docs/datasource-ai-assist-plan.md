@@ -1,6 +1,6 @@
 # 数据源 AI 辅助计划书：文档生成与敏感字段建议
 
-> 日期 2026-11-30 · 状态：**P1 后端确定性内核已落地**（P2 前端/MCP、P3 掩码建议、P4 AI 未开始）
+> 日期 2026-12-01 · 状态：**P1/P2 已落地**（后端确定性内核、MCP 文档资源、前端文档抽屉；P3 掩码建议、P4 AI 未开始）
 > 关联：`docs/interfaces.md §12/§12.1`（MCP resources/prompts）、`§25`（列级脱敏）、`§37`（脱敏策略集）、`§52/§53`（schema 元数据）；`docs/sql-editor-plan.md`
 > 结论：**不做编辑器内 AI widget**。AI 辅助放在数据源侧：生成可发布、可复用的数据源文档，并通过 MCP 暴露；同时基于表结构给出敏感字段掩码建议。两者都以「只读元数据、人工确认、默认不自动改配置」为前提。
 
@@ -366,6 +366,8 @@ CREATE TABLE datasource_doc_tables (
 - 验收：真 PG16 生成/发布/归档/跨租户/并发生成 409；指纹变化标记过期。
 
 ### P2：MCP 文档资源 + 前端
+
+> 状态：2026-12-01 已落地。证据见 `docs/progress.md §7 #142`。
 
 - `platform-core` 文档查询 trait；`platform-storage` 实现；`McpCatalog` 注入。
 - 新增 `db://<ds>/docs`、表级文档模板；真实 gateway/admin 用例：草稿不可见、发布可见、跨租户 404、无文档 404。

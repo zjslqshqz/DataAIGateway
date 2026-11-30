@@ -509,3 +509,61 @@ impl DatasourceDocRepo {
         Ok(result.rows_affected())
     }
 }
+
+#[async_trait::async_trait]
+impl platform_core::DocsCatalog for DatasourceDocRepo {
+    async fn published_docs(
+        &self,
+        tenant_id: &str,
+        datasource_id: &str,
+    ) -> Result<Option<platform_core::PublishedDocs>, PlatformError> {
+        let Some(published) = self.published(tenant_id, datasource_id).await? else {
+            return Ok(None);
+        };
+        let latest = self.latest(tenant_id, datasource_id).await?;
+        let stale = latest.is_some_and(|latest| {
+            latest.id != published.id && latest.source_fingerprint != published.source_fingerprint
+        });
+        let tables = self
+            .list_tables(&published.id)
+            .await?
+            .into_iter()
+            .map(|table| platform_core::PublishedDocTable {
+                schema: table.schema_name,
+                table: table.table_name,
+                table_type: table.table_type,
+                summary: table.summary,
+            })
+            .collect();
+        Ok(Some(platform_core::PublishedDocs {
+            revision_id: published.id,
+            generated_at: published.created_at,
+            stale,
+            overview_md: published.overview_md,
+            tables,
+        }))
+    }
+
+    async fn published_table_doc(
+        &self,
+        tenant_id: &str,
+        datasource_id: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<platform_core::PublishedTableDoc>, PlatformError> {
+        let Some(published) = self.published(tenant_id, datasource_id).await? else {
+            return Ok(None);
+        };
+        let Some(doc) = self
+            .get_table(tenant_id, datasource_id, &published.id, schema, table)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(platform_core::PublishedTableDoc {
+            schema: doc.schema_name,
+            table: doc.table_name,
+            content_md: doc.content_md,
+        }))
+    }
+}

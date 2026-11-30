@@ -3884,3 +3884,42 @@ CREATE TABLE datasource_doc_tables (
   - 去掉 `status='draft'` 条件 ⇒ 编辑/发布已归档版本用例变红。
   - 去掉 `one_generating` 唯一约束或 409 映射 ⇒ 并发生成用例变红。
   - 生成时写入半成品 draft ⇒ 采集失败用例变红。
+
+### 54.7 MCP 文档资源（2026-11-30 冻结，P2 additive）
+
+在 §12 / §12.1 的资源集上追加两条只读资源；既有 `schemas` / `tables` / DDL 资源不变。
+
+| URI | mimeType | 内容 |
+|---|---|---|
+| `db://<ds>/docs` | `application/json` | **已发布**文档索引 |
+| `db://<ds>/table/<schema>/<table>/doc` | `text/markdown` | 该表的**已发布**正文；作为 resource template 暴露 |
+
+`resources/read` 成功 `db://<ds>/docs` 的 `text`：
+
+```json
+{
+  "revision_id": "rev-1",
+  "generated_at": "2026-11-30T08:00:00Z",
+  "stale": false,
+  "overview_md": "# Data source ...",
+  "tables": [
+    {
+      "schema": "public",
+      "table": "users",
+      "table_type": "BASE TABLE",
+      "summary": "public.users: 6 columns",
+      "uri": "db://<ds>/table/public/users/doc"
+    }
+  ]
+}
+```
+
+- `stale` 的持久化语义同 §54.2：存在更晚的修订且指纹与 published 不同时为 `true`；不实时探测 schema。
+- 表级 URI 的 `schema` 段为空时用 `_`（同 §54.2 的管理 API）。
+- 只返回 `status='published'` 的修订；`generating` / `draft` / `failed` / `archived` **永不暴露**。
+- 无已发布文档：`db://<ds>/docs` ⇒ **404**；表不在该已发布修订中 ⇒ **404**。
+- 授权：先判租户归属（跨租户 404），再判数据源 grant（拒绝 403），再判 `datasource:read`（拒绝 403）；与 §12.1 资源规则一致。
+- 列表语义：配置了文档查询能力的进程对每个可见数据源列出 `db://<ds>/docs` 与表级 doc 模板；没有文档时读取返回 404。未配置文档查询能力（例如单测中的裸 catalog）不列出这两条资源，读取按未知 URI 404。
+- 不新增 MCP tool；生成/编辑/发布仍只在管理 API。
+- 兼容性：纯加法；不影响既有资源、prompt、工具、授权词表。MCP 与 REST 镜像（`GET /api/v1/mcp/resources`、`POST /api/v1/mcp/resources/read`）同源。
+- 反向：去掉 `status='published'` 过滤 ⇒ 草稿可见用例变红；去掉 tenant 条件 ⇒ 跨租户 404 用例变红；去掉数据源 grant ⇒ 403 用例变红。

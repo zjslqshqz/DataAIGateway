@@ -144,7 +144,9 @@ pub fn build_state_with_identity(
             .with_encrypted(EncryptedResolver::new((*cipher).clone())),
     );
     let mcp = Arc::new(McpRouter::with_backend(Vec::new(), Arc::new(NoopBackend)));
-    let catalog = McpCatalog::new(registry.clone(), grants.clone());
+    let catalog = McpCatalog::new(registry.clone(), grants.clone()).with_docs(Arc::new(
+        platform_storage::DatasourceDocRepo::new(pool.clone()),
+    ));
 
     let state = AdminState::new(
         DataSourceRepo::new(pool.clone()),

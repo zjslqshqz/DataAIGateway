@@ -1278,6 +1278,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：移除 `ensure_read` 的 `authorize_datasource` ⇒ 显式数据源拒绝用例返回 200（原 403 断言变红），恢复后通过；数据库 `one_generating` / `one_published` 约束由存储用例覆盖。
     - **未覆盖**：P1 只有后端，无前端页面、无 MCP `db://<ds>/docs` 资源、无 AI；`/docs/check` 会重新扫描全部可见元数据；未做文档版本自动清理/保留策略；已发布版本不可直接复制为新草稿；`source_fingerprint` 不包含估算行数等易变统计。
 
+142. **数据源文档 P2：MCP 资源 + 前端（2026-12-01）**：契约 `interfaces.md §54.7`。`platform-core` 新增只读 `DocsCatalog` trait（已发布索引/表级正文），`platform-storage::DatasourceDocRepo` 实现；`McpCatalog` 通过 `with_docs(...)` 注入，新增 `db://<ds>/docs`（JSON 索引）与 `db://<ds>/table/<schema>/<table>/doc`（`text/markdown`）模板。只暴露 `published`，`generating/draft/failed/archived` 永不出现；无发布/表不存在 ⇒ 404，跨租户 404，数据源 grant 拒绝 403。`platform-server` 装配文档查询；REST 镜像（`/api/v1/mcp/resources*`）同源。前端新增 `api/datasourceDocs.ts` 与 `DatasourceDocDrawer.vue`：列表行「数据文档」入口、生成并轮询、表清单/正文编辑、保存、发布、`/docs/check` 过期检查；中英 i18n 成对新增；不引入新依赖。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **61 suites / 633 passed / 0 failed**（较 P1 631 +2）；真 PG16 `db-tests.sh` **28 suites / 157 passed / 0 failed**（`datasource_docs_http` 6/6，新增 MCP 镜像：已发布可见、草稿不可见、无文档 404）；`platform-gateway --test rmcp_resources` **3/3**（协议侧 docs/read）；前端 `pnpm verify` 五项全绿；完整 `local-all` e2e **64 passed / 4 skipped（3.1m）**，新增 `27-datasource-docs`：UI 生成→编辑→发布，REST 镜像立即读到编辑内容；首跑两次分别因 popconfirm 选择器与“索引不含正文”的测试断言失败，修正后转绿。
+    - **反向**：临时把 `DocsCatalog::published_docs` 改为读取 `latest` ⇒ `mcp_resources_expose_only_published_docs` FAILED（返回草稿 revision）；恢复后通过。
+    - **未覆盖 / 已知限制**：`db://<ds>/docs` 索引只含概览与表摘要，正文走表级资源；生成入口暂不支持前端选择 schema/表范围；文档按纯文本编辑展示，未接 Markdown 渲染；AI 增强与掩码建议仍属 P3/P4。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

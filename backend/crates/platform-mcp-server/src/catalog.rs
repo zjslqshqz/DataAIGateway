@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use platform_core::{
-    DatabaseType, GrantKind, GrantStore, Permission, PlatformError, TableSchema, TenantContext,
+    DatabaseType, DocsCatalog, GrantKind, GrantStore, Permission, PlatformError, TableSchema,
+    TenantContext,
 };
 use platform_datasource::DataSourceRegistry;
 use serde::{Deserialize, Serialize};
@@ -22,6 +23,8 @@ use serde_json::{json, Value};
 pub const MIME_JSON: &str = "application/json";
 /// MIME type of the rendered DDL resource.
 pub const MIME_SQL: &str = "application/sql";
+/// MIME type of a published table document (§54.7).
+pub const MIME_MARKDOWN: &str = "text/markdown";
 
 /// Prompt name for the table-analysis template.
 pub const ANALYZE_TABLE: &str = "analyze_table";
@@ -86,11 +89,23 @@ pub struct PromptBody {
 pub struct McpCatalog {
     registry: Arc<DataSourceRegistry>,
     grants: GrantStore,
+    docs: Option<Arc<dyn DocsCatalog>>,
 }
 
 impl McpCatalog {
     pub fn new(registry: Arc<DataSourceRegistry>, grants: GrantStore) -> Self {
-        Self { registry, grants }
+        Self {
+            registry,
+            grants,
+            docs: None,
+        }
+    }
+
+    /// §54.7: attach the published-document store. Without it, docs resources are
+    /// neither listed nor readable.
+    pub fn with_docs(mut self, docs: Arc<dyn DocsCatalog>) -> Self {
+        self.docs = Some(docs);
+        self
     }
 
     /// Whether `ctx` may see resources of `datasource_id`: the `datasource` layer
@@ -116,8 +131,9 @@ impl McpCatalog {
         ids
     }
 
-    /// The materialised resources visible to `ctx`: two per visible data source
-    /// (`schemas`, `tables`).
+    /// The materialised resources visible to `ctx`: `schemas` and `tables` for
+    /// every visible data source, plus `docs` when a document store is attached
+    /// (§54.7).
     pub fn list_resources(&self, ctx: &TenantContext) -> Vec<ResourceSpec> {
         let mut out = Vec::new();
         for id in self.visible_ids(ctx) {
@@ -133,22 +149,41 @@ impl McpCatalog {
                 description: format!("Tables and views in data source `{id}`."),
                 mime_type: MIME_JSON.into(),
             });
+            if self.docs.is_some() {
+                out.push(ResourceSpec {
+                    uri: format!("db://{id}/docs"),
+                    name: format!("{id}/docs"),
+                    description: format!("Published documentation for data source `{id}`."),
+                    mime_type: MIME_JSON.into(),
+                });
+            }
         }
         out
     }
 
-    /// The resource templates visible to `ctx`: one per visible data source, for
-    /// per-table DDL.
+    /// The resource templates visible to `ctx`: per-table DDL, plus per-table
+    /// documentation when a document store is attached (§54.7).
     pub fn list_templates(&self, ctx: &TenantContext) -> Vec<ResourceSpec> {
-        self.visible_ids(ctx)
-            .into_iter()
-            .map(|id| ResourceSpec {
+        let mut out = Vec::new();
+        for id in self.visible_ids(ctx) {
+            out.push(ResourceSpec {
                 uri: format!("db://{id}/table/{{schema}}/{{table}}/ddl"),
                 name: format!("{id}/table/ddl"),
                 description: format!("`CREATE TABLE` sketch for a table in data source `{id}`."),
                 mime_type: MIME_SQL.into(),
-            })
-            .collect()
+            });
+            if self.docs.is_some() {
+                out.push(ResourceSpec {
+                    uri: format!("db://{id}/table/{{schema}}/{{table}}/doc"),
+                    name: format!("{id}/table/doc"),
+                    description: format!(
+                        "Published documentation for a table in data source `{id}`."
+                    ),
+                    mime_type: MIME_MARKDOWN.into(),
+                });
+            }
+        }
+        out
     }
 
     /// Read one resource by URI.
@@ -197,6 +232,55 @@ impl McpCatalog {
                     uri: uri.to_string(),
                     mime_type: MIME_SQL.into(),
                     text: render_ddl(handle.db_type(), &described),
+                })
+            }
+            ResourceUri::Docs(_) => {
+                let docs = self
+                    .docs
+                    .as_ref()
+                    .ok_or_else(|| not_found(uri))?
+                    .published_docs(&ctx.tenant_id, datasource_id)
+                    .await?
+                    .ok_or_else(|| not_found(uri))?;
+                let tables: Vec<Value> = docs
+                    .tables
+                    .iter()
+                    .map(|table| {
+                        json!({
+                            "schema": table.schema,
+                            "table": table.table,
+                            "table_type": table.table_type,
+                            "summary": table.summary,
+                            "uri": table_doc_uri(datasource_id, &table.schema, &table.table),
+                        })
+                    })
+                    .collect();
+                Ok(ResourceBody {
+                    uri: uri.to_string(),
+                    mime_type: MIME_JSON.into(),
+                    text: json!({
+                        "revision_id": docs.revision_id,
+                        "generated_at": docs.generated_at,
+                        "stale": docs.stale,
+                        "overview_md": docs.overview_md,
+                        "tables": tables,
+                    })
+                    .to_string(),
+                })
+            }
+            ResourceUri::TableDoc { schema, table, .. } => {
+                let schema = normalize_schema(schema);
+                let doc = self
+                    .docs
+                    .as_ref()
+                    .ok_or_else(|| not_found(uri))?
+                    .published_table_doc(&ctx.tenant_id, datasource_id, &schema, table)
+                    .await?
+                    .ok_or_else(|| not_found(uri))?;
+                Ok(ResourceBody {
+                    uri: uri.to_string(),
+                    mime_type: MIME_MARKDOWN.into(),
+                    text: doc.content_md,
                 })
             }
         }
@@ -383,25 +467,35 @@ enum ResourceUri<'a> {
         schema: &'a str,
         table: &'a str,
     },
+    Docs(&'a str),
+    TableDoc {
+        datasource: &'a str,
+        schema: &'a str,
+        table: &'a str,
+    },
 }
 
 impl<'a> ResourceUri<'a> {
     fn datasource_id(&self) -> &'a str {
         match self {
-            ResourceUri::Schemas(id) | ResourceUri::Tables(id) => id,
-            ResourceUri::Ddl { datasource, .. } => datasource,
+            ResourceUri::Schemas(id) | ResourceUri::Tables(id) | ResourceUri::Docs(id) => id,
+            ResourceUri::Ddl { datasource, .. } | ResourceUri::TableDoc { datasource, .. } => {
+                datasource
+            }
         }
     }
 }
 
-/// Parse `db://<ds>/schemas`, `db://<ds>/tables` or
-/// `db://<ds>/table/<schema>/<table>/ddl`. A malformed URI is a `404` (§12.1).
+/// Parse `db://<ds>/schemas`, `db://<ds>/tables`, `db://<ds>/docs`,
+/// `db://<ds>/table/<schema>/<table>/ddl` or
+/// `db://<ds>/table/<schema>/<table>/doc`. A malformed URI is a `404` (§12.1).
 fn parse_uri(uri: &str) -> Result<ResourceUri<'_>, PlatformError> {
     let rest = uri.strip_prefix("db://").ok_or_else(|| not_found(uri))?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         [ds, "schemas"] if !ds.is_empty() => Ok(ResourceUri::Schemas(ds)),
         [ds, "tables"] if !ds.is_empty() => Ok(ResourceUri::Tables(ds)),
+        [ds, "docs"] if !ds.is_empty() => Ok(ResourceUri::Docs(ds)),
         [ds, "table", schema, table, "ddl"]
             if !ds.is_empty() && !schema.is_empty() && !table.is_empty() =>
         {
@@ -411,8 +505,31 @@ fn parse_uri(uri: &str) -> Result<ResourceUri<'_>, PlatformError> {
                 table,
             })
         }
+        [ds, "table", schema, table, "doc"]
+            if !ds.is_empty() && !schema.is_empty() && !table.is_empty() =>
+        {
+            Ok(ResourceUri::TableDoc {
+                datasource: ds,
+                schema,
+                table,
+            })
+        }
         _ => Err(not_found(uri)),
     }
+}
+
+/// `_` is the URI spelling of an empty schema (§54.7).
+fn normalize_schema(schema: &str) -> String {
+    if schema == "_" {
+        String::new()
+    } else {
+        schema.to_string()
+    }
+}
+
+fn table_doc_uri(datasource_id: &str, schema: &str, table: &str) -> String {
+    let schema = if schema.is_empty() { "_" } else { schema };
+    format!("db://{datasource_id}/table/{schema}/{table}/doc")
 }
 
 /// An unknown resource URI / prompt is reported as not-found (`404`).
