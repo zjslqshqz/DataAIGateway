@@ -16,6 +16,7 @@ pub mod audit_sink;
 pub mod csv;
 pub mod dto;
 pub mod handlers;
+pub mod mask_suggestions;
 pub mod response;
 pub mod router;
 pub mod spec;

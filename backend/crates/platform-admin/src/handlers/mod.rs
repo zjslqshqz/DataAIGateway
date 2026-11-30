@@ -14,6 +14,7 @@ pub mod dashboard;
 pub mod datasource;
 pub mod datasource_docs;
 pub mod mask_policies;
+pub mod mask_suggestions;
 pub mod mcp;
 pub mod permissions;
 pub mod platform;

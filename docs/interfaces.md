@@ -3923,3 +3923,98 @@ CREATE TABLE datasource_doc_tables (
 - 不新增 MCP tool；生成/编辑/发布仍只在管理 API。
 - 兼容性：纯加法；不影响既有资源、prompt、工具、授权词表。MCP 与 REST 镜像（`GET /api/v1/mcp/resources`、`POST /api/v1/mcp/resources/read`）同源。
 - 反向：去掉 `status='published'` 过滤 ⇒ 草稿可见用例变红；去掉 tenant 条件 ⇒ 跨租户 404 用例变红；去掉数据源 grant ⇒ 403 用例变红。
+
+## 55. 敏感字段掩码建议（2026-12-01 冻结，additive）
+
+> P3 只做**确定性规则**，不调用模型。目标是减少手工逐列配置，但**默认只建议、不自动应用**；只有显式 `apply` 才写 `column_masks`。计划书：`docs/datasource-ai-assist-plan.md`。
+
+### 55.1 端点
+
+基路径：`/api/v1/datasources/{id}/mask-suggestions`。
+
+| 方法 | 路径 | 权限 | 语义 |
+|---|---|---|---|
+| POST | `/mask-suggestions` | `datasource:read` + 数据源 grant | 扫描元数据并返回建议；**只读**，不写库、不写审计 |
+| POST | `/mask-suggestions/apply` | `datasource:write` + 数据源 grant | 把选中建议**合并**进该数据源本地 `column_masks`；写审计 |
+
+`POST /mask-suggestions` body（均可选）：
+
+```json
+{ "schemas": ["public"], "tables": ["users"] }
+```
+
+- `schemas` / `tables` 语义与 §54.3 相同：trim、去重、最多 100 / 2,000；在所选 schema 内按表名过滤。
+- 只读元数据（`list_schemas` / `inspect_metadata`），不执行 SQL、不读行、不采样。
+- 匹配到 0 张表 ⇒ **400 `no tables matched`**。
+
+成功 `data`：
+
+```json
+{
+  "items": [
+    {
+      "column": "email",
+      "occurrences": [
+        { "schema": "public", "table": "users", "data_type": "text", "comment": "用户邮箱" }
+      ],
+      "suggested_strategy": "partial",
+      "current_strategy": null,
+      "confidence": "high",
+      "source": "rule",
+      "reason": "column name matches email",
+      "conflict": false
+    }
+  ],
+  "truncated": false
+}
+```
+
+- `column` 统一小写；**按列名聚合**（掩码本身按列名生效，§25.1）。
+- `occurrences` 列出同名列出现的位置；最多保留 100 条/列。
+- `suggested_strategy`：`full` / `partial` / `null`；同一列多条命中取最强：`null > full > partial`。
+- `current_strategy`：该列的**生效策略**（策略集 + 本地覆盖，§37.3），无则 `null`。
+- `confidence`：`high` / `medium`；`source`：P3 固定 `rule`。
+- `conflict=true`：同一列名在不同位置命中了**不同**建议策略（例如一处像身份证、一处像普通编码）。
+- 上限：最多返回 **500** 条建议；扫描列数最多 **20,000**；超出 `truncated=true` 并停止。
+
+### 55.2 规则与聚合语义（P3）
+
+- 输入：列名、列注释、数据类型、是否主键；**不读取行值**。
+- 名称匹配按 token/词边界，不做任意子串匹配：`token_count` 不因含 `token` 被判为秘密；`username` 不因含 `name` 被判为姓名。
+- 规则至少覆盖：
+  - 秘密类：`password` / `passwd` / `pwd` / `secret` / `credential`、`api_key` / `access_key` / `private_key`、独立 `token` → `null`，高置信。
+  - 证件/账户类：`id_card` / `id_no` / `ssn` / `passport` / `bank_card` / `card_no` / `cvv` → `null`，高置信。
+  - 联系方式：`email` / `mail` / `phone` / `mobile` / `tel` → `partial`，高置信。
+  - 姓名/地址：`full_name` / `real_name` / `address` / `street` → `partial`，中置信。
+  - 出生日期：`birthday` / `birth_date` / `date_of_birth` → `partial`，中置信。
+  - 列注释命中「密码/身份证/银行卡/手机号/邮箱/姓名/地址/生日」等中英文关键词时按对应类别建议。
+- 主键默认不产生建议；若主键列注释明确命中上述关键词，仍可建议。
+- 同一列同一类别重复命中只保留一条理由；`reason` 只含规则说明，不包含行数据。
+- 聚合后按列名升序返回。
+
+### 55.3 应用语义
+
+`POST /mask-suggestions/apply` body：
+
+```json
+{ "items": [ { "column": "email", "strategy": "partial" } ] }
+```
+
+- `column` trim + 小写后非空；`strategy` 必须是 `full/partial/null`；大小写重复 / 非法策略 / 空 items ⇒ **400**。
+- 只写数据源本地 `column_masks`：先读现有本地集合，选中的列覆盖，未选中的保持；**不修改任何 `mask_policies`**。
+- 写入成功后立即生效（下一次工具调用按新掩码返回），并记录 `admin_changes` 动作 `datasource.mask_suggestions.apply`；审计只含列名、策略、数量，不含数据值。
+- 返回最新本地掩码列表（同 §25.3 形状 `{items:[{column,strategy}]}`）。
+- **默认不自动应用**：`POST /mask-suggestions` 本身绝不写 `column_masks`。
+
+### 55.4 授权与错误
+
+- 先判租户归属（跨租户 / 未知数据源 ⇒ 404），再判数据源 grant（拒绝 ⇒ 403），再判 `datasource:read` / `datasource:write`。
+- 无连接池 / 适配器错误 ⇒ 500；非法参数 / 空匹配 ⇒ 400；非法策略 / 重复列 ⇒ 400。
+- 范围超限按 §54.3 的上限截断；建议条数/扫描列数超限置 `truncated=true`。
+- 兼容性：纯新增端点与 DTO；不改 §25/§37 的存储、生效链路与既有 API；无迁移、无配置、无新授权词。
+- 反向：
+  - 建议接口写入 `column_masks` ⇒ “建议不写库”用例变红。
+  - 应用时整体替换而非合并 ⇒ “未选中现有掩码保留”用例变红。
+  - 去掉列名聚合 ⇒ 同名列影响范围用例变红。
+  - 去掉 tenant / 数据源 grant 条件 ⇒ 跨租户 404 / 403 用例变红。
+  - 接受未知策略 ⇒ 非法策略 400 用例变红。

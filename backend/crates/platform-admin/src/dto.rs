@@ -1499,6 +1499,48 @@ impl From<ColumnMask> for ColumnMaskDto {
 pub struct ColumnMaskListDto {
     pub items: Vec<ColumnMaskDto>,
 }
+
+/// `POST /api/v1/datasources/{id}/mask-suggestions` body (§55.1).
+#[derive(Debug, Default, Deserialize)]
+pub struct MaskSuggestionQuery {
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    #[serde(default)]
+    pub tables: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MaskSuggestionsDto {
+    pub items: Vec<MaskSuggestionDto>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MaskSuggestionDto {
+    pub column: String,
+    pub occurrences: Vec<MaskSuggestionOccurrenceDto>,
+    pub suggested_strategy: String,
+    pub current_strategy: Option<String>,
+    pub confidence: String,
+    pub source: String,
+    pub reason: String,
+    pub conflict: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MaskSuggestionOccurrenceDto {
+    pub schema: String,
+    pub table: String,
+    pub data_type: String,
+    pub comment: Option<String>,
+}
+
+/// `POST /api/v1/datasources/{id}/mask-suggestions/apply` body (§55.3).
+#[derive(Debug, Deserialize)]
+pub struct MaskSuggestionApplyRequest {
+    #[serde(default)]
+    pub items: Vec<ColumnMaskEntry>,
+}
 /// Response of `GET /api/v1/users/{id}/permissions` (§27.1).
 #[derive(Debug, Serialize)]
 pub struct PermissionPreviewDto {

@@ -7,6 +7,9 @@
   >
     <a-space direction="vertical" style="width: 100%" :size="12">
       <a-alert type="info" show-icon :message="$t('masks.hint')" />
+      <a-button data-testid="mask-suggest" :loading="suggestLoading" @click="openSuggestions">
+        {{ $t('masks.suggest') }}
+      </a-button>
 
       <div class="binding-row">
         <span class="binding-label">{{ $t('masks.policy') }}</span>
@@ -108,6 +111,87 @@
       </p>
     </a-space>
   </a-modal>
+
+  <a-modal
+    v-model:open="suggestOpen"
+    :title="$t('masks.suggestTitle', { name: sourceName })"
+    :footer="null"
+    width="880"
+  >
+    <a-space direction="vertical" style="width: 100%" :size="12">
+      <a-alert type="info" show-icon :message="$t('masks.suggestHint')" />
+      <a-table
+        :data-source="suggestions"
+        row-key="column"
+        size="small"
+        :pagination="false"
+        data-testid="mask-suggestion-table"
+        :locale="{ emptyText: $t('masks.suggestEmpty') }"
+      >
+        <a-table-column key="select" :width="44">
+          <template #default="{ record }">
+            <a-checkbox
+              :checked="selectedSuggestionKeys.includes(record.column)"
+              :data-testid="`mask-suggest-check-${record.column}`"
+              @change="toggleSuggestion(record.column)"
+            />
+          </template>
+        </a-table-column>
+        <a-table-column key="column" :title="$t('masks.column')" data-index="column" />
+        <a-table-column key="occurrences" :title="$t('masks.suggestOccurrences')">
+          <template #default="{ record }">
+            <a-tag v-for="item in record.occurrences.slice(0, 3)" :key="`${item.schema}.${item.table}`">
+              {{ item.schema }}.{{ item.table }}
+            </a-tag>
+            <span v-if="record.occurrences.length > 3" class="more">
+              +{{ record.occurrences.length - 3 }}
+            </span>
+          </template>
+        </a-table-column>
+        <a-table-column key="suggested" :title="$t('masks.strategy')" :width="110">
+          <template #default="{ record }">
+            {{ $t(`masks.strategies.${record.suggested_strategy}`) }}
+          </template>
+        </a-table-column>
+        <a-table-column key="current" :title="$t('masks.suggestCurrent')" :width="110">
+          <template #default="{ record }">
+            {{
+              record.current_strategy
+                ? $t(`masks.strategies.${record.current_strategy}`)
+                : $t('masks.suggestNone')
+            }}
+          </template>
+        </a-table-column>
+        <a-table-column key="confidence" :title="$t('masks.suggestConfidence')" :width="100">
+          <template #default="{ record }">
+            <a-tag :color="record.confidence === 'high' ? 'red' : 'orange'">
+              {{ $t(`masks.suggestConfidenceLevels.${record.confidence}`) }}
+            </a-tag>
+          </template>
+        </a-table-column>
+        <a-table-column key="reason" :title="$t('masks.suggestReason')">
+          <template #default="{ record }">
+            <span>{{ record.reason }}</span>
+            <a-tag v-if="record.conflict" color="red" class="conflict">
+              {{ $t('masks.suggestConflict') }}
+            </a-tag>
+          </template>
+        </a-table-column>
+      </a-table>
+      <a-space>
+        <a-button
+          type="primary"
+          data-testid="mask-suggest-apply"
+          :loading="applying"
+          :disabled="!selectedSuggestionKeys.length"
+          @click="applySuggestions"
+        >
+          {{ $t('masks.suggestApply', { n: selectedSuggestionKeys.length }) }}
+        </a-button>
+        <span class="more">{{ $t('masks.suggestSelectHint') }}</span>
+      </a-space>
+    </a-space>
+  </a-modal>
 </template>
 
 <script setup lang="ts">
@@ -115,7 +199,9 @@ import { computed, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as maskApi from '@/api/columnMasks'
+import * as suggestionApi from '@/api/maskSuggestions'
 import type { ColumnMask, MaskStrategy } from '@/api/columnMasks'
+import type { MaskSuggestion } from '@/api/maskSuggestions'
 import { getBinding, getPolicy, listPolicies, setBinding, type MaskRule } from '@/api/maskPolicies'
 import { errorMessage } from '@/utils/errorMessage'
 
@@ -145,6 +231,12 @@ const previewValue = ref('')
 const previewResult = ref<string | null>(null)
 const previewDone = ref(false)
 const previewing = ref(false)
+
+const suggestOpen = ref(false)
+const suggestLoading = ref(false)
+const applying = ref(false)
+const suggestions = ref<MaskSuggestion[]>([])
+const selectedSuggestionKeys = ref<string[]>([])
 
 async function load() {
   if (!props.sourceId) return
@@ -242,6 +334,51 @@ async function runPreview() {
   }
 }
 
+function toggleSuggestion(column: string) {
+  const index = selectedSuggestionKeys.value.indexOf(column)
+  if (index >= 0) selectedSuggestionKeys.value.splice(index, 1)
+  else selectedSuggestionKeys.value.push(column)
+}
+
+async function openSuggestions() {
+  suggestLoading.value = true
+  try {
+    const result = await suggestionApi.suggest(props.sourceId)
+    suggestions.value = result.items
+    selectedSuggestionKeys.value = []
+    if (!result.items.length) {
+      message.info(t('masks.suggestEmpty'))
+      return
+    }
+    if (result.truncated) message.warning(t('masks.suggestTruncated'))
+    suggestOpen.value = true
+  } catch (e) {
+    message.error(errorMessage(e))
+  } finally {
+    suggestLoading.value = false
+  }
+}
+
+async function applySuggestions() {
+  if (!selectedSuggestionKeys.value.length) return
+  const selected = suggestions.value
+    .filter((item) => selectedSuggestionKeys.value.includes(item.column))
+    .map((item) => ({ column: item.column, strategy: item.suggested_strategy }))
+  applying.value = true
+  try {
+    const result = await suggestionApi.apply(props.sourceId, selected)
+    rows.value = result.items.map((item) => ({ ...item }))
+    suggestions.value = []
+    selectedSuggestionKeys.value = []
+    suggestOpen.value = false
+    message.success(t('masks.suggestApplied', { n: selected.length }))
+  } catch (e) {
+    message.error(errorMessage(e))
+  } finally {
+    applying.value = false
+  }
+}
+
 async function save() {
   saving.value = true
   try {
@@ -286,5 +423,13 @@ async function save() {
   border-radius: 4px;
   padding: 2px 6px;
   word-break: break-all;
+}
+
+.more {
+  color: var(--app-text-tertiary);
+}
+
+.conflict {
+  margin-left: 6px;
 }
 </style>

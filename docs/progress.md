@@ -1283,6 +1283,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：临时把 `DocsCatalog::published_docs` 改为读取 `latest` ⇒ `mcp_resources_expose_only_published_docs` FAILED（返回草稿 revision）；恢复后通过。
     - **未覆盖 / 已知限制**：`db://<ds>/docs` 索引只含概览与表摘要，正文走表级资源；生成入口暂不支持前端选择 schema/表范围；文档按纯文本编辑展示，未接 Markdown 渲染；AI 增强与掩码建议仍属 P3/P4。
 
+143. **敏感字段掩码建议 P3（规则版，2026-12-01）**：契约 `interfaces.md §55`。新增 `POST /datasources/{id}/mask-suggestions`（`datasource:read`，只读）与 `/mask-suggestions/apply`（`datasource:write`，合并写入本地 `column_masks` + 审计）。规则引擎在 `platform-admin/src/mask_suggestions.rs`：按 token/词边界匹配列名与注释，覆盖密码/密钥/token、证件/银行卡、邮箱/电话、姓名/地址、生日；`token_count`、`username` 不误判；主键默认不建议、注释明确命中才建议。结果按**完全相同列名**聚合，策略取 `null > full > partial`，不同策略命中标记 `conflict`，并返回生效中的 `current_strategy`。上限 500 条建议/20,000 扫描列，扫描范围沿用 100 schema/2,000 表。前端 `ColumnMaskDrawer` 新增「智能建议」：列表展示影响位置/策略/置信度/理由/冲突，用户勾选后显式应用；默认不自动改配置；中英 i18n 成对新增。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **62 suites / 641 passed / 0 failed**（规则单测 4 + HTTP 3 + 路由 1）；真 PG16 `db-tests.sh` **28 suites / 160 passed / 0 failed**（`mask_suggestions` 3/3：只读不写库、同名列聚合、current_strategy、合并应用保留未选中、非法策略/重复列 400、跨租户 404、授权 403）；前端 `pnpm verify` 五项全绿；完整 `local-all` e2e **64 passed / 4 skipped**（新增 `28-mask-suggestions` 通过；`25-totp` 单次 flaky，重试通过，与本批无关）。
+    - **反向**：临时把 `apply` 的整体替换替代合并 ⇒ `apply_merges_selected_columns_and_keeps_the_rest` FAILED（email 被覆盖丢失）；恢复后通过。
+    - **未覆盖 / 已知限制**：仅确定性规则，无 AI 判断；SQLite 无列注释，注释规则需 PG/MySQL；掩码仍按列名全局生效，无法只作用于单表；建议可能误报/漏报，默认只建议不自动应用；`apply` 只写本地 `column_masks`，不改共享 `mask_policies`。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

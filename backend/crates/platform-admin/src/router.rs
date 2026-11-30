@@ -46,6 +46,14 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::mask_policies::get_binding).put(handlers::mask_policies::bind),
         )
         .route(
+            "/api/v1/datasources/{id}/mask-suggestions",
+            post(handlers::mask_suggestions::suggest),
+        )
+        .route(
+            "/api/v1/datasources/{id}/mask-suggestions/apply",
+            post(handlers::mask_suggestions::apply),
+        )
+        .route(
             "/api/v1/mask-policies",
             get(handlers::mask_policies::list).post(handlers::mask_policies::create),
         )
@@ -283,6 +291,8 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/datasources/{id}/column-masks/preview"),
     ("GET", "/api/v1/datasources/{id}/mask-policy"),
     ("PUT", "/api/v1/datasources/{id}/mask-policy"),
+    ("POST", "/api/v1/datasources/{id}/mask-suggestions"),
+    ("POST", "/api/v1/datasources/{id}/mask-suggestions/apply"),
     ("GET", "/api/v1/mask-policies"),
     ("POST", "/api/v1/mask-policies"),
     ("GET", "/api/v1/mask-policies/{id}"),
@@ -362,6 +372,17 @@ mod tests {
                 "POST",
                 "/api/v1/datasources/{id}/docs/revisions/{revision_id}/archive",
             ),
+        ] {
+            assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
+        }
+    }
+
+    /// §55: read-only suggestions and the explicit merge-apply endpoint.
+    #[test]
+    fn mask_suggestion_routes_are_registered() {
+        for route in [
+            ("POST", "/api/v1/datasources/{id}/mask-suggestions"),
+            ("POST", "/api/v1/datasources/{id}/mask-suggestions/apply"),
         ] {
             assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
         }

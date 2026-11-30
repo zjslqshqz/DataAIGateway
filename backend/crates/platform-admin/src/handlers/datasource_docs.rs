@@ -31,8 +31,8 @@ use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult};
 use crate::state::AdminState;
 
-const MAX_SCHEMAS: usize = 100;
-const MAX_TABLES: usize = 2_000;
+pub(crate) const MAX_SCHEMAS: usize = 100;
+pub(crate) const MAX_TABLES: usize = 2_000;
 const METADATA_PAGE_LIMIT: usize = 200;
 const MAX_TABLE_CONTENT_BYTES: usize = 16 * 1024;
 const MAX_OVERVIEW_BYTES: usize = 256 * 1024;
@@ -413,7 +413,11 @@ fn normalize_path_schema(schema: &str) -> String {
     }
 }
 
-fn normalize_filter(values: Vec<String>, max: usize, label: &str) -> Result<Vec<String>, ApiError> {
+pub(crate) fn normalize_filter(
+    values: Vec<String>,
+    max: usize,
+    label: &str,
+) -> Result<Vec<String>, ApiError> {
     let mut set = BTreeSet::new();
     for value in values {
         let value = value.trim();
@@ -472,7 +476,7 @@ async fn preflight_scope(
 
 /// Scan metadata within the §54.3 caps. `inspect_metadata` already pages 200
 /// tables at a time and reuses `describe_table` per table.
-async fn collect_metadata(
+pub(crate) async fn collect_metadata(
     adapter: &dyn DatabaseAdapter,
     schemas: &[String],
     tables: &[String],
