@@ -46,9 +46,9 @@ grep -rnE '^(<<<<<<<|=======$|>>>>>>>)' docs README.md
 ./deploy/ci/local-all.sh --skip-e2e --skip-image
 ```
 
-- **要求**：宿主 `cargo` / `rustup` / `pnpm` / `docker`（含 buildx）；e2e 需 5432 / 3000 / 5173 空闲。
+- **要求**：宿主 `cargo` / `rustup` / `pnpm` / `docker`（含 buildx）；e2e 需 **5432 / 3306 / 3000 / 5173** 空闲（`local-all` 会起 PG16 + MySQL 8.0，并 seed `mdb_a`/`mdb_b` 供 `26-sql-completion-db.spec.ts` 使用；镜像可用 `E2E_MYSQL_IMAGE` 覆盖）。
 - **跳过项**：`--skip-db` / `--skip-e2e` / `--skip-security` / `--skip-coverage` / `--skip-image`。
-- **口径**：coverage 与云 CI 一样**非阻断**；security 覆盖 `cargo audit` + `trivy fs`，K8s helm / kubeconform / promtool 仍按 `.cnb.yml` 手工执行；e2e 结束自动清理 PG 容器与后端进程。
+- **口径**：coverage 与云 CI 一样**非阻断**；security 覆盖 `cargo audit` + `trivy fs`，K8s helm / kubeconform / promtool 仍按 `.cnb.yml` 手工执行；e2e 结束自动清理 PG / MySQL 容器与后端进程。
 - **未覆盖**：真集群运行时（§7 #64）、tag 发布链路、平台 check 状态。
 
 ## 3. 本次记录（2026-11-09，PR：CI 降载 + 开发流程更新）

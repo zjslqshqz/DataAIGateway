@@ -83,6 +83,34 @@ export async function findToolName(request: APIRequestContext, suffix: string): 
   return (body.data ?? []).find((tool) => tool.name.endsWith(`_${suffix}`))?.name
 }
 
+/** 用 admin token 创建数据源；返回 HTTP 状态。 */
+export async function createDatasource(
+  request: APIRequestContext,
+  token: string,
+  datasource: Record<string, unknown>,
+): Promise<number> {
+  const res = await request.post('/api/v1/datasources', {
+    headers: { authorization: `Bearer ${token}` },
+    data: datasource,
+    failOnStatusCode: false,
+  })
+  return res.status()
+}
+
+/** 删除数据源（e2e 清理用）；不存在时忽略。 */
+export async function deleteDatasource(request: APIRequestContext, token: string, id: string) {
+  await request.delete(`/api/v1/datasources/${encodeURIComponent(id)}`, {
+    headers: { authorization: `Bearer ${token}` },
+    failOnStatusCode: false,
+  })
+}
+
+/** 打开指定限定工具的调用面板。 */
+export async function openTool(page: Page, toolName: string) {
+  await page.goto(`/mcp-tools?tool=${encodeURIComponent(toolName)}`)
+  await expect(page.getByTestId('sql-editor')).toBeVisible()
+}
+
 let seq = 0
 /** e2e 专用唯一 id，避免与既有数据源冲突。 */
 export function uniqueId(prefix = 'e2e'): string {

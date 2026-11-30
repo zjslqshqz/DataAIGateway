@@ -138,6 +138,7 @@ step_frontend() {
 
 step_e2e() {
   local pg=local-ci-e2e-pg
+  local mysql=local-ci-e2e-mysql
   local server_pid=0
   cleanup_e2e() {
     # The EXIT trap can fire after this function returned, so the locals above
@@ -148,6 +149,7 @@ step_e2e() {
       wait "$pid" >/dev/null 2>&1 || true
     fi
     docker rm -f "${pg:-local-ci-e2e-pg}" >/dev/null 2>&1 || true
+    docker rm -f "${mysql:-local-ci-e2e-mysql}" >/dev/null 2>&1 || true
   }
   trap cleanup_e2e EXIT
 
@@ -169,6 +171,30 @@ step_e2e() {
     docker logs --tail 50 "$pg" >&2 || true
     return 1
   }
+
+  # §52/§53 跨库补全 e2e：MySQL 多库（mdb_a 默认 + mdb_b），由 26-sql-completion-db 使用。
+  docker rm -f "$mysql" >/dev/null 2>&1 || true
+  docker run -d --name "$mysql" \
+    -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=mdb_a \
+    -p 3306:3306 "${E2E_MYSQL_IMAGE:-mysql:8.0}" >/dev/null
+  local mysql_ready=0
+  for _ in $(seq 1 60); do
+    if docker exec "$mysql" mysqladmin ping -h127.0.0.1 -uroot -proot >/dev/null 2>&1; then
+      mysql_ready=1
+      break
+    fi
+    sleep 1
+  done
+  [ "$mysql_ready" -eq 1 ] || {
+    echo "MySQL not ready on 127.0.0.1:3306" >&2
+    docker logs --tail 50 "$mysql" >&2 || true
+    return 1
+  }
+  docker exec "$mysql" mysql -h127.0.0.1 -uroot -proot -e "
+    CREATE DATABASE IF NOT EXISTS mdb_b;
+    CREATE TABLE IF NOT EXISTS mdb_a.ta (id INT PRIMARY KEY, name VARCHAR(64));
+    CREATE TABLE IF NOT EXISTS mdb_b.tb (code INT PRIMARY KEY, label VARCHAR(64), note TEXT);
+  " >/dev/null
 
   cd "$ROOT/backend"
   cargo build -p platform-server -p platform-cli
@@ -205,6 +231,9 @@ step_e2e() {
   pnpm exec playwright install --with-deps chromium
   E2E_USER=admin E2E_PASSWORD=admin123 \
   E2E_VIEWER_USER=viewer E2E_VIEWER_PASSWORD=viewer123 \
+  E2E_MYSQL_HOST=127.0.0.1 E2E_MYSQL_PORT=3306 E2E_MYSQL_USER=root \
+  E2E_MYSQL_PASSWORD=root E2E_MYSQL_DATABASE=mdb_a E2E_MYSQL_SCHEMA=mdb_b \
+  E2E_MYSQL_TABLE=tb E2E_MYSQL_COLUMN=code \
   E2E_METRICS=1 CI=1 pnpm e2e
 
   cleanup_e2e
