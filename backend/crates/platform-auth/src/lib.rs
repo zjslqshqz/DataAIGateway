@@ -7,8 +7,9 @@ pub mod identity;
 pub mod jwt;
 pub mod password;
 pub mod rbac;
+pub mod totp;
 
 pub use identity::{IdentityGuard, NoopIdentity};
-pub use jwt::{AuthService, Claims};
+pub use jwt::{AuthService, ChallengeClaims, Claims, CHALLENGE_PURPOSE};
 pub use password::{hash_password, verify_password};
 pub use rbac::{authorize, Permission, Role};

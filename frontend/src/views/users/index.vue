@@ -39,7 +39,15 @@
     <a-table-column key="created_at" :title="$t('users.createdAt')" :sorter="true">
       <template #default="{ record }">{{ formatDateTime(record.created_at) }}</template>
     </a-table-column>
-    <a-table-column key="actions" :title="$t('common.actions')" :width="230">
+    <a-table-column key="totp" :title="$t('users.totp')" :width="130">
+      <template #default="{ record }">
+        <a-badge
+          :status="record.totp_enabled ? 'success' : 'default'"
+          :text="record.totp_enabled ? $t('users.totpOn') : $t('users.totpOff')"
+        />
+      </template>
+    </a-table-column>
+    <a-table-column key="actions" :title="$t('common.actions')" :width="340">
       <template #default="{ record }">
         <a data-testid="user-permissions" @click="openPermissions(record)">
           {{ $t('users.permissions') }}
@@ -51,6 +59,15 @@
         >
           <a data-testid="user-revoke" :class="{ danger: true }">{{ $t('users.revoke') }}</a>
         </a-popconfirm>
+        <template v-if="record.totp_enabled">
+          <a-divider type="vertical" />
+          <a-popconfirm
+            :title="$t('users.resetTotpConfirm', { name: record.username })"
+            @confirm="onResetTotp(record)"
+          >
+            <a data-testid="user-reset-totp" class="danger">{{ $t('users.resetTotp') }}</a>
+          </a-popconfirm>
+        </template>
         <a-divider type="vertical" />
         <a-tooltip :title="deleteBlockReason(record)">
           <a-popconfirm
@@ -290,6 +307,13 @@ async function openPermissions(record: User) {
 async function onRevoke(record: User) {
   await usersApi.revokeTokens(record.id)
   message.success(t('users.revoked', { name: record.username }))
+}
+
+/** §5.3 / §51：管理员重置丢失设备的用户（同时吊销其现有会话）。 */
+async function onResetTotp(record: User) {
+  await usersApi.resetTotp(record.id)
+  message.success(t('users.resetTotpDone', { name: record.username }))
+  await load()
 }
 
 async function onDelete(record: User) {

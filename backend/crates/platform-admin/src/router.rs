@@ -12,10 +12,16 @@ use crate::state::{require_auth, AdminState};
 
 /// Build the `/api/v1/*` router with `AdminState` already injected.
 pub fn build_router(state: AdminState) -> Router {
-    let public = Router::new().route("/api/v1/auth/login", post(handlers::auth::login));
+    let public = Router::new()
+        .route("/api/v1/auth/login", post(handlers::auth::login))
+        .route("/api/v1/auth/login/totp", post(handlers::auth::login_totp));
 
     let protected = Router::new()
         .route("/api/v1/auth/userinfo", get(handlers::auth::userinfo))
+        .route("/api/v1/auth/totp/status", get(handlers::totp::status))
+        .route("/api/v1/auth/totp/setup", post(handlers::totp::setup))
+        .route("/api/v1/auth/totp/activate", post(handlers::totp::activate))
+        .route("/api/v1/auth/totp/disable", post(handlers::totp::disable))
         .route(
             "/api/v1/datasources",
             get(handlers::datasource::list).post(handlers::datasource::create),
@@ -135,6 +141,10 @@ pub fn build_router(state: AdminState) -> Router {
         )
         .route("/api/v1/users/{id}", delete(handlers::users::delete))
         .route(
+            "/api/v1/users/{id}/totp/reset",
+            post(handlers::users::reset_totp),
+        )
+        .route(
             "/api/v1/users/{id}/tokens/revoke",
             post(handlers::users::revoke_tokens),
         )
@@ -173,7 +183,12 @@ pub fn build_router(state: AdminState) -> Router {
 /// source of truth.
 pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/auth/login/totp"),
     ("GET", "/api/v1/auth/userinfo"),
+    ("GET", "/api/v1/auth/totp/status"),
+    ("POST", "/api/v1/auth/totp/setup"),
+    ("POST", "/api/v1/auth/totp/activate"),
+    ("POST", "/api/v1/auth/totp/disable"),
     ("GET", "/api/v1/api-keys"),
     ("POST", "/api/v1/api-keys"),
     ("PATCH", "/api/v1/api-keys/{id}"),
@@ -222,6 +237,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/users"),
     ("PATCH", "/api/v1/users/{id}/role"),
     ("DELETE", "/api/v1/users/{id}"),
+    ("POST", "/api/v1/users/{id}/totp/reset"),
     ("GET", "/api/v1/dashboard/summary"),
     ("GET", "/api/v1/platform/tenants/overview"),
     ("GET", "/api/v1/platform/support-sessions"),

@@ -46,3 +46,11 @@ export function revokeTokens(id: string) {
     method: 'post',
   })
 }
+
+/** §5.3 / §51：清空该用户 TOTP 绑定并吊销现有会话（管理员重置）。 */
+export function resetTotp(id: string) {
+  return request<void>({
+    url: `/users/${encodeURIComponent(id)}/totp/reset`,
+    method: 'post',
+  })
+}

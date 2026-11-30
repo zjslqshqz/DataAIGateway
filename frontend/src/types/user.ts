@@ -21,6 +21,8 @@ export interface User {
   id: string
   username: string
   role: Role
+  /** §5.3 / §51：是否已启用 TOTP 两步验证（secret 永不下发）。 */
+  totp_enabled: boolean
   created_at: string
 }
 

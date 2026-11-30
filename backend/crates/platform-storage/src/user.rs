@@ -21,6 +21,9 @@ pub struct User {
     pub role: Role,
     /// Token generation (§23): a JWT is only accepted while its `ver` matches.
     pub token_version: u32,
+    /// §51: whether TOTP two-step login is active for this user. The secret
+    /// itself never leaves storage/`platform-admin`.
+    pub totp_enabled: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -32,6 +35,7 @@ struct UserRow {
     password_hash: String,
     role: String,
     token_version: i32,
+    totp_enabled: bool,
     created_at: DateTime<Utc>,
 }
 
@@ -44,6 +48,7 @@ impl UserRow {
             password_hash: self.password_hash,
             role: self.role.parse()?,
             token_version: self.token_version.max(0) as u32,
+            totp_enabled: self.totp_enabled,
             created_at: self.created_at,
         })
     }
@@ -131,6 +136,27 @@ enum TargetState {
     NonAdmin,
 }
 
+/// §51: whether TOTP is enabled and whether a fresh pending secret exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TotpStatus {
+    pub enabled: bool,
+    pub pending: bool,
+}
+
+/// §51: the stored (encrypted) secret envelope plus its enabled flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpSecret {
+    pub secret_enc: String,
+    pub enabled: bool,
+}
+
+/// §51: one user whose TOTP secret needs re-wrapping during key rotation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TotpRotationRow {
+    pub id: String,
+    pub secret_enc: String,
+}
+
 impl UserRepo {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -140,7 +166,7 @@ impl UserRepo {
         let row = sqlx::query_as::<_, UserRow>(
             "INSERT INTO users (id, tenant_id, username, password_hash, role) \
              VALUES ($1, $2, $3, $4, $5) \
-             RETURNING id, tenant_id, username, password_hash, role, token_version, created_at",
+             RETURNING id, tenant_id, username, password_hash, role, token_version, totp_enabled, created_at",
         )
         .bind(new.id)
         .bind(new.tenant_id)
@@ -154,7 +180,7 @@ impl UserRepo {
 
     pub async fn get(&self, id: &str) -> Result<Option<User>, PlatformError> {
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, totp_enabled, created_at \
              FROM users WHERE id = $1",
         )
         .bind(id)
@@ -188,7 +214,7 @@ impl UserRepo {
         username: &str,
     ) -> Result<Option<User>, PlatformError> {
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, totp_enabled, created_at \
              FROM users WHERE tenant_id = $1 AND username = $2",
         )
         .bind(tenant_id)
@@ -200,7 +226,7 @@ impl UserRepo {
 
     pub async fn list_by_tenant(&self, tenant_id: &str) -> Result<Vec<User>, PlatformError> {
         let rows = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, totp_enabled, created_at \
              FROM users WHERE tenant_id = $1 ORDER BY created_at ASC",
         )
         .bind(tenant_id)
@@ -225,7 +251,7 @@ impl UserRepo {
             None => order_clause("created_at", SortDirection::Asc),
         };
         let mut qb = QueryBuilder::<Postgres>::new(
-            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, totp_enabled, created_at \
              FROM users WHERE tenant_id = ",
         );
         qb.push_bind(tenant_id);
@@ -254,7 +280,7 @@ impl UserRepo {
         id: &str,
     ) -> Result<Option<User>, PlatformError> {
         let row = sqlx::query_as::<_, UserRow>(
-            "SELECT id, tenant_id, username, password_hash, role, token_version, created_at \
+            "SELECT id, tenant_id, username, password_hash, role, token_version, totp_enabled, created_at \
              FROM users WHERE tenant_id = $1 AND id = $2",
         )
         .bind(tenant_id)
@@ -320,6 +346,170 @@ impl UserRepo {
                 Ok(UserMutation::Applied)
             }
         }
+    }
+
+    /// §51: TOTP state for a tenant-scoped user (`None` = unknown/cross-tenant).
+    /// `pending` is true only while a setup secret is still inside its 10-minute
+    /// activation window.
+    pub async fn totp_status(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<TotpStatus>, PlatformError> {
+        let row = sqlx::query_as::<_, (bool, bool)>(
+            "SELECT totp_enabled, \
+                    (totp_pending_at IS NOT NULL \
+                     AND totp_pending_at > NOW() - INTERVAL '10 minutes') \
+             FROM users WHERE tenant_id = $1 AND id = $2",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(enabled, pending)| TotpStatus { enabled, pending }))
+    }
+
+    /// §51: the stored secret envelope (enabled or pending), if any.
+    pub async fn get_totp_secret(
+        &self,
+        tenant_id: &str,
+        id: &str,
+    ) -> Result<Option<TotpSecret>, PlatformError> {
+        let row = sqlx::query_as::<_, (String, bool)>(
+            "SELECT totp_secret_enc, totp_enabled FROM users \
+             WHERE tenant_id = $1 AND id = $2 AND totp_secret_enc IS NOT NULL",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(secret_enc, enabled)| TotpSecret {
+            secret_enc,
+            enabled,
+        }))
+    }
+
+    /// §51: store a new pending secret. Refused when TOTP is already enabled;
+    /// the pending window starts now and any previous last-step is cleared.
+    pub async fn set_totp_pending(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        secret_enc: &str,
+    ) -> Result<bool, PlatformError> {
+        let done = sqlx::query(
+            "UPDATE users SET totp_secret_enc = $3, totp_pending_at = NOW(), \
+                    totp_enabled = FALSE, totp_last_step = NULL \
+             WHERE tenant_id = $1 AND id = $2 AND totp_enabled = FALSE",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(secret_enc)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// §51: activate a pending secret. Deliberately does **not** touch
+    /// `totp_last_step`, so the code that proved possession can still be used
+    /// for the first login.
+    pub async fn activate_totp(&self, tenant_id: &str, id: &str) -> Result<bool, PlatformError> {
+        let done = sqlx::query(
+            "UPDATE users SET totp_enabled = TRUE, totp_pending_at = NULL \
+             WHERE tenant_id = $1 AND id = $2 AND totp_enabled = FALSE \
+               AND totp_secret_enc IS NOT NULL \
+               AND totp_pending_at > NOW() - INTERVAL '10 minutes'",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// §51: atomically consume one TOTP step. Returns `false` when the step is
+    /// not newer than the last consumed one (replay / concurrent duplicate).
+    pub async fn consume_totp_step(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        step: u64,
+    ) -> Result<bool, PlatformError> {
+        let step = i64::try_from(step).unwrap_or(i64::MAX);
+        let done = sqlx::query(
+            "UPDATE users SET totp_last_step = $3 \
+             WHERE tenant_id = $1 AND id = $2 AND totp_enabled = TRUE \
+               AND (totp_last_step IS NULL OR totp_last_step < $3)",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(step)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// §51: clear the TOTP binding. `bump_version` also revokes existing
+    /// sessions (admin reset); a user-initiated disable keeps them.
+    pub async fn clear_totp(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        bump_version: bool,
+    ) -> Result<bool, PlatformError> {
+        let sql = if bump_version {
+            "UPDATE users SET totp_secret_enc = NULL, totp_pending_at = NULL, \
+                    totp_enabled = FALSE, totp_last_step = NULL, \
+                    token_version = token_version + 1 \
+             WHERE tenant_id = $1 AND id = $2"
+        } else {
+            "UPDATE users SET totp_secret_enc = NULL, totp_pending_at = NULL, \
+                    totp_enabled = FALSE, totp_last_step = NULL \
+             WHERE tenant_id = $1 AND id = $2"
+        };
+        let done = sqlx::query(sql)
+            .bind(tenant_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(done.rows_affected() > 0)
+    }
+
+    /// §51 / §9.5: users whose TOTP secret is encrypted under a rotatable key.
+    pub async fn list_totp_for_rotation(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<TotpRotationRow>, PlatformError> {
+        let rows = sqlx::query_as::<_, (String, String)>(
+            "SELECT id, totp_secret_enc FROM users \
+             WHERE tenant_id = $1 AND totp_secret_enc IS NOT NULL",
+        )
+        .bind(tenant_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, secret_enc)| TotpRotationRow { id, secret_enc })
+            .collect())
+    }
+
+    /// §51 / §9.5: write back a re-wrapped secret (scope and binding unchanged).
+    pub async fn set_totp_rewrapped(
+        &self,
+        tenant_id: &str,
+        id: &str,
+        secret_enc: &str,
+    ) -> Result<bool, PlatformError> {
+        let done = sqlx::query(
+            "UPDATE users SET totp_secret_enc = $3 \
+             WHERE tenant_id = $1 AND id = $2 AND totp_secret_enc IS NOT NULL",
+        )
+        .bind(tenant_id)
+        .bind(id)
+        .bind(secret_enc)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// Lock the tenant's admin rows, then report the target's state. Locking the

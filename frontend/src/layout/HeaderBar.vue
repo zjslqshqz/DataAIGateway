@@ -37,27 +37,34 @@
         </span>
         <template #overlay>
           <a-menu @click="onUserMenu">
+            <a-menu-item key="security" data-testid="user-security">
+              {{ $t('common.securitySettings') }}
+            </a-menu-item>
             <a-menu-item key="logout">{{ $t('common.logout') }}</a-menu-item>
           </a-menu>
         </template>
       </a-dropdown>
     </div>
+    <TotpSettingsModal v-model:open="securityOpen" />
   </a-layout-header>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { MenuFoldOutlined, MenuUnfoldOutlined, BulbFilled, BulbOutlined } from '@ant-design/icons-vue'
 import { useAppStore, type Locale } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
+import TotpSettingsModal from './TotpSettingsModal.vue'
 
 const appStore = useAppStore()
 const userStore = useUserStore()
 const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
+
+const securityOpen = ref(false)
 
 const breadcrumbs = computed(() =>
   route.matched.filter((r) => r.meta.title).map((r) => t(r.meta.title as string)),
@@ -70,6 +77,10 @@ function onLocaleChange(value: unknown) {
 }
 
 function onUserMenu({ key }: { key: string | number }) {
+  if (key === 'security') {
+    securityOpen.value = true
+    return
+  }
   if (key === 'logout') {
     userStore.logout()
     router.push('/login')

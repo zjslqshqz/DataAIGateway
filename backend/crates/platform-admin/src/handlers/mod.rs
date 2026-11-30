@@ -21,5 +21,6 @@ pub mod settings;
 pub mod support;
 pub mod tags;
 pub mod tenants;
+pub mod totp;
 pub mod usage;
 pub mod users;

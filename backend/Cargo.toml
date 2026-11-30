@@ -50,6 +50,12 @@ jsonwebtoken = { version = "11", features = ["rust_crypto"] }
 oauth2 = "5"
 argon2 = "0.6"
 sha2 = "0.11"
+# TOTP (§51): RFC 6238 uses HMAC-SHA1; Base32 is the authenticator-app encoding.
+# Pinned exactly to the versions already resolved in Cargo.lock (digest 0.11).
+hmac = "=0.13.0"
+sha1 = "=0.11.0"
+data-encoding = "=2.11.1"
+rand = "=0.9.5"
 secrecy = "0.10"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
