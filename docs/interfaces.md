@@ -78,6 +78,13 @@
 - **前端**：登录页增加可选「租户」输入框（placeholder 提示缺省 `default`，走 i18n，zh-CN/en-US 同步）；现有「账号 + 密码」流程与响应处理不变。
 - **`default` 租户解析**：继续用 `AdminState.default_tenant`（既有字段，**非硬编码字符串**）；`tenant` 缺省时取该值。
 - **受信代理下的客户端 IP（A4，2026-10-28 冻结）**：限速键里的「客户端 IP」默认取 TCP 对端地址（`ConnectInfo`）。`PLATFORM_TRUST_PROXY=1` 时改取 `X-Forwarded-For` **最左**一个可解析的 IP（头缺失 / 全非法则回退对端地址），见 §7 与 §19.3(b)。限速键形状 `(IP, username)` 与 429 语义不变。
+- **两步登录（TOTP，2026-11-30 冻结，additive）**：
+  - 未启用 TOTP：`POST /api/v1/auth/login` 成功形状不变，仅新增 `totp_required: false`。
+  - 已启用 TOTP：密码校验通过后返回 200 `{ "totp_required": true, "challenge": "<短寿命挑战>", "challenge_expires_at": <unix 秒> }`，**不含 token / role / tenant_id**；第二步 `POST /api/v1/auth/login/totp` 请求 `{ "challenge": "...", "code": "123456" }`，成功返回原会话形状（`totp_required: false`）。
+  - `challenge` 有效期 300s，绑定 `sub` / `tenant_id` / `token_version`，使用**独立签名域**，不能作为 Bearer 访问令牌；客户端只保存在内存，不落 localStorage。
+  - **失败语义**：验证码错误/已使用、challenge 过期/伪造、setup/disable 的密码错误**一律 400**（不得 401，避免前端清会话跳登录）；429 沿用登录限速。
+  - **限速**：两步共用 `(客户端 IP, username)` 计数器，仅第二步成功清零；每个 challenge 额外最多 5 次失败。
+  - **兼容性**：未启用用户字节级兼容（仅多一个布尔字段）；启用用户为 opt-in，需前后端同批部署。
 
 ## 5. 端点归属
 
@@ -99,6 +106,8 @@
 ## 5.3 用户管理端点（B1，2026-10-15 冻结）
 
 > ✅ **已实现（B1，2026-10-15）**：`platform-admin` 的 `ADMIN_ROUTES` 已挂 `/api/v1/users`（`GET` 列表 / `POST` 创建）、`/api/v1/users/{id}/role`（`PATCH` 改角色）、`/api/v1/users/{id}`（`DELETE`）；存储层 `UserRepo` 已含 `update_role` / `delete`（事务化，含防自删与防最后一个 admin 降级/删除）。前端 `/users` 页已上线，可联调。（原文「尚未实现」的注记已作废。）
+
+- **TOTP 状态与管理员重置（2026-11-30 冻结，additive）**：用户列表项新增 `totp_enabled: boolean`（不含 secret）；新增 `POST /api/v1/users/{id}/totp/reset`（`user:manage`）：清空该用户 TOTP 绑定并 `token_version += 1`（吊销现有会话），成功 204；未知/跨租户 404。审计动作 `user.totp_reset`，快照只含 `{totp_enabled}`。
 
 **端点**
 
@@ -598,6 +607,7 @@ platform-cli credential reencrypt --from-version N
 - **幂等**：再次运行在 `--from-version` 上找不到记录，报告 0 变更。
 - 非 `encrypted` 凭证（`env`/`vault`/`k8s`/`inline`）与版本 ≠ N 的记录**跳过**，不改动。
 - `--tenant` 缺省扫全部租户；`--dry-run` 只报告不写库。
+- **轮换覆盖用户 TOTP（2026-11-30 additive）**：同一命令同时遍历 `users.totp_secret_enc`（`user-totp` scope，AAD = `{user.id}#user-totp`），版本匹配则用旧钥解密、新钥重加密写回；scope 不改写，`--dry-run` 同样报告。
 
 ### 9.5.1 轮换后连接池自愈（BE5，2026-10-27 冻结）
 
@@ -3360,8 +3370,8 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
 
 现 AAD 恒为 `datasource_id`（`platform-datasource/src/crypto.rs:205/267`），使「DB 口令密文」与「SSH 密钥密文」**可互换**。
 
-- 新增 `encrypt_scoped(scope, datasource_id, plaintext)` / `decrypt_scoped(scope, datasource_id, ciphertext)`，AAD = `format!("{datasource_id}#{scope}")`，`scope` ∈ {`db-credential`,`ssh-secret`}。
-- SSH 密钥**只**用 `ssh-secret` 作用域读写。
+- 新增 `encrypt_scoped(scope, datasource_id, plaintext)` / `decrypt_scoped(scope, datasource_id, ciphertext)`，AAD = `format!("{datasource_id}#{scope}")`，`scope` ∈ {`db-credential`,`ssh-secret`,`user-totp`}。
+- SSH 密钥**只**用 `ssh-secret` 作用域读写；用户 TOTP secret **只**用 `user-totp` 作用域读写，其绑定 id 为 `user.id`。
 - 既有 `encrypt` / `decrypt` 的签名与 AAD **不变**（存量密文可解），二者并存。
 - 反向用例：`db-credential` 作用域密文用 `ssh-secret` 作用域解密必须失败。
 
@@ -3528,3 +3538,47 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
   无迁移、无配置项。
 - **验收与反向**：PG / MySQL 空列表 → `SELECT … FROM information_schema.*` 放行；`pg_catalog` / `mysql` /
   `sys` 仍拒；非空列表未列入 → 拒；预检与执行同结论。去掉 `is_catalog_schema` 例外 ⇒ 正向用例变红。
+
+## 51. TOTP 两步验证（2026-11-30 冻结，additive）
+
+### 51.1 算法与绑定
+
+- RFC 6238 TOTP：HMAC-SHA1、6 位、周期 **30s**、校验窗口 **±1 步**；secret **20 字节**，Base32（RFC 4648，无 padding）展示。
+- `otpauth://totp/DataAIGateway:{tenant}/{username}?secret=<b32>&issuer=DataAIGateway&algorithm=SHA1&digits=6&period=30`。
+- 自助端点（均需已登录；除 login 外）：
+  - `GET /api/v1/auth/totp/status` → `{enabled, pending}`。
+  - `POST /api/v1/auth/totp/setup`（**需当前密码**）→ `{secret, otpauth_url, expires_at}`；生成 pending secret（**10 分钟**有效）；已启用 ⇒ 409。
+  - `POST /api/v1/auth/totp/activate` `{code}` → 校验 pending secret 后启用（204）；无 pending/过期/错码 ⇒ 400；已启用 ⇒ 409。
+  - `POST /api/v1/auth/totp/disable` `{password, code}` → 同时校验密码与当前码后清空（204）；未启用 ⇒ 409；密码/码错 ⇒ 400。
+- **激活不消费步长**；仅登录成功时原子消费 `totp_last_step`：同一 30s 步长只能成功登录一次，重放/并发第二次 ⇒ 400「验证码已使用」。
+- 每 challenge 最多 **5** 次失败；challenge 与失败计数为**进程内**状态（多副本各自独立）。
+- secret 以 AES-256-GCM 存储于 `users.totp_secret_enc`（`CredentialRef` JSON 信封，scope `user-totp`，AAD = `{user.id}#user-totp`）；解密失败 **fail-closed** 返回 500，管理员可 reset。
+- 本版**不做**恢复码 / WebAuthn / SMS / 按租户强制策略。
+
+### 51.2 存储（迁移 `022_totp.sql`，additive）
+
+```sql
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT;
+ALTER TABLE users ADD CONSTRAINT users_totp_secret_when_enabled
+  CHECK (NOT totp_enabled OR totp_secret_enc IS NOT NULL) NOT VALID;
+```
+
+- `NOT VALID`：存量行不受扫描约束，代码侧同样校验。
+- `pending` 以 `totp_pending_at > NOW() - INTERVAL '10 minutes'` 判定；`activate` 清空 pending 时间但**不动** `last_step`。
+- `consume_totp_step` 用单条 `UPDATE ... WHERE totp_enabled AND (totp_last_step IS NULL OR totp_last_step < $step)` 的 `rows_affected` 判定，跨副本不依赖读后写。
+
+### 51.3 兼容性与回滚
+
+- 未启用 TOTP 的登录响应仅新增 `totp_required: false`；会话端点、JWT、权限矩阵不变。
+- 启用 TOTP 的登录为 opt-in 两阶段，challenge 不进 localStorage；前后端需同批部署。
+- 迁移为纯加列/加 `NOT VALID` 约束，旧二进制可读；但应用 022 后回退旧二进制会因 schema ahead 被拒启动（既有 §19.2 机制，`PLATFORM_ALLOW_SCHEMA_AHEAD=1` 例外）。
+- 已验证码错误一律 400（不透传 `verify_password` 的 401），避免前端 `401 → 清 token + 跳登录` 打断安全设置或第二步。
+
+### 51.4 验收与反向
+
+- 单测：RFC 6238 SHA1 六组向量、Base32 往返、±1 窗口边界；challenge 不能当会话 token、会话 token 不能当 challenge。
+- 真 PG：setup/activate/status 往返、pending 过期、`consume_totp_step` 单调且并发恰一成功、管理员 reset 后免码登录、跨租户 404/403。
+- 反向：删除 login 的 `totp_enabled` 分支 ⇒ 两阶段用例变红；challenge 改用主签名域且不校验 purpose ⇒ 双向拒收用例变红；去掉 `consume_totp_step` 条件 ⇒ 重放用例变红；验证码错误改 401 ⇒ 400 用例变红；删除 setup 密码校验 ⇒ `setup_requires_password` 变红；删除 reset 的 `tenant_id` 条件 ⇒ 跨租户用例变红；轮换不覆盖 `totp_secret_enc` ⇒ 轮换用例变红。

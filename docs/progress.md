@@ -1261,6 +1261,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向用例**：`health_for` 回退 live 探测 ⇒ `list_health_is_a_snapshot_then_serves_warmed_cache` 首次 null 断言变红；`register/remove` 不清缓存 ⇒ `cached_health_never_probes_and_is_cleared_on_register_and_remove` 变红；`health_check_all` 回退串行/无界 ⇒ `health_check_all_is_bounded` 的峰值断言变红。
     - **未覆盖**：`GET /datasources` 仍先取全租户行再内存分页（既有实现，本批未改）；健康快照新鲜度以 `checked_at` 为准，首轮/re-register 后短暂 `null`。
 
+139. **TOTP 登录两步验证（2026-11-30，Issue #335）**：新增 RFC 6238 TOTP（HMAC-SHA1 / 6 位 / 30s / ±1 窗口，20 字节 secret），登录改为两阶段：密码通过后返回 300s `challenge`（独立派生签名域，绑定 `sub/tenant_id/token_version`，不能当 Bearer），`POST /auth/login/totp` 校验动态码后签发会话。自助端点 `/auth/totp/{status,setup,activate,disable}`（setup 需密码、disable 需密码+当前码），管理员 `POST /users/{id}/totp/reset`（清空绑定并 bump `token_version`）。secret 以 `user-totp` scope 加密存入 `users.totp_secret_enc`（迁移 `022_totp.sql`）；登录成功原子消费 `totp_last_step` 防重放；主密钥轮换 CLI 同步覆盖 `totp_secret_enc`。前端登录页第二步骤、HeaderBar「安全设置」弹窗、用户页 TOTP 状态与管理员重置，zh/en i18n 同步。
+    - **契约**：`interfaces.md §4.1`（两步登录）、`§5.3`（`totp_enabled` + reset）、`§9.5`（轮换覆盖）、`§46.4`（`user-totp` scope）、新增 `§51 TOTP 两步验证`（additive，含兼容性与反向清单）。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **58 suites / 618 passed / 0 failed**（较基线 598 +20）；真 PG16 `db-tests.sh` **144 passed / 0 failed**（新增 `totp_repo` 5/5、`totp_http` 5/5，确认未 skip）；前端 `pnpm verify` 五项全绿；Playwright `25-totp.spec.ts` 连跑 **2/2 passed**（自助开启 → 二次登录 → 管理员重置免码）。
+    - **反向**：`consume_totp_step` 的 `<` 临时改 `<=` ⇒ `setup_requires_password_and_then_two_step_login_works` 的同码重放断言 FAILED（实测 200 ≠ 400），恢复后通过；RFC 向量、challenge/会话双向拒收、setup 密码、跨租户 reset 均有正向用例。
+    - **未覆盖**：TOTP 轮换只有单测（v1→v2 可解、scope/AAD 不漂移），未做真库 CLI 轮换集成；无恢复码 / WebAuthn / SMS / 按租户强制策略；challenge 与失败计数为进程内（多副本各自独立）；同一 30s 步长只能成功登录一次。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

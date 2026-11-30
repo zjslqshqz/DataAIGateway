@@ -16,8 +16,10 @@
 
     <section class="login-panel">
       <a-card class="login-card" :bordered="false">
-        <div class="card-title">{{ $t('login.cardTitle') }}</div>
-        <a-form layout="vertical" :model="form" @finish="onSubmit">
+        <div class="card-title">
+          {{ step === 'totp' ? $t('login.totpTitle') : $t('login.cardTitle') }}
+        </div>
+        <a-form v-if="step === 'credentials'" layout="vertical" :model="form" @finish="onSubmit">
           <a-form-item
             name="username"
             :label="$t('login.username')"
@@ -72,6 +74,45 @@
             </a-button>
           </a-form-item>
         </a-form>
+        <a-form v-else layout="vertical" :model="totpForm" @finish="onTotpSubmit">
+          <a-alert class="totp-hint" type="info" show-icon :message="$t('login.totpHint')" />
+          <a-form-item
+            name="code"
+            :label="$t('login.totpCode')"
+            :rules="[
+              { required: true, message: $t('login.totpCodeRequired') },
+              { len: 6, message: $t('login.totpCodeLength') },
+            ]"
+          >
+            <a-input
+              v-model:value="totpForm.code"
+              size="large"
+              autofocus
+              :maxlength="6"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              data-testid="login-totp-code"
+              :placeholder="$t('login.totpCode')"
+            >
+              <template #prefix><SafetyOutlined /></template>
+            </a-input>
+          </a-form-item>
+          <a-form-item>
+            <a-button
+              type="primary"
+              html-type="submit"
+              size="large"
+              block
+              data-testid="login-totp-submit"
+              :loading="totpLoading"
+            >
+              {{ $t('login.totpSubmit') }}
+            </a-button>
+            <a-button type="link" block data-testid="login-totp-back" @click="backToCredentials">
+              {{ $t('login.totpBack') }}
+            </a-button>
+          </a-form-item>
+        </a-form>
       </a-card>
       <p class="login-foot">{{ $t('login.foot') }}</p>
     </section>
@@ -83,7 +124,7 @@ import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { LockOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons-vue'
+import { LockOutlined, SafetyOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
@@ -92,20 +133,54 @@ const { t } = useI18n()
 const userStore = useUserStore()
 
 const loading = ref(false)
+const step = ref<'credentials' | 'totp'>('credentials')
 const form = reactive({ username: '', password: '', tenant: '' })
+const totpForm = reactive({ code: '' })
+/** §51: challenge 只保存在组件内存，不落 localStorage。 */
+const challenge = ref('')
+const totpLoading = ref(false)
+
+function redirectAfterLogin() {
+  const redirect = (route.query.redirect as string) || '/dashboard'
+  router.push(redirect)
+}
 
 async function onSubmit() {
   loading.value = true
   try {
-    await userStore.doLogin(form.username, form.password, form.tenant)
+    const outcome = await userStore.doLogin(form.username, form.password, form.tenant)
+    if (outcome.kind === 'totp_required') {
+      challenge.value = outcome.challenge
+      totpForm.code = ''
+      step.value = 'totp'
+      return
+    }
     message.success(t('login.success'))
-    const redirect = (route.query.redirect as string) || '/dashboard'
-    router.push(redirect)
+    redirectAfterLogin()
   } catch {
     // 错误提示由 request 响应拦截器统一弹出
   } finally {
     loading.value = false
   }
+}
+
+async function onTotpSubmit() {
+  totpLoading.value = true
+  try {
+    await userStore.completeTotp(challenge.value, totpForm.code.trim())
+    message.success(t('login.success'))
+    redirectAfterLogin()
+  } catch {
+    // 400（验证码错误/已使用）留在第二步，由拦截器提示
+  } finally {
+    totpLoading.value = false
+  }
+}
+
+function backToCredentials() {
+  step.value = 'credentials'
+  challenge.value = ''
+  totpForm.code = ''
 }
 </script>
 
@@ -229,6 +304,10 @@ async function onSubmit() {
   margin-bottom: 20px;
   font-size: 18px;
   font-weight: 600;
+}
+
+.totp-hint {
+  margin-bottom: 16px;
 }
 
 .login-foot {

@@ -37,12 +37,32 @@ export const useUserStore = defineStore('user', () => {
   const roles = computed<Role[]>(() => (userInfo.value ? [userInfo.value.role] : []))
   const permissions = computed<string[]>(() => rolesToPermissions(roles.value))
 
-  async function doLogin(username: string, password: string, tenant?: string) {
+  /** 登录结果：直接成功，或需要 TOTP 第二步（challenge 只留在调用方内存）。 */
+  type LoginOutcome = { kind: 'session' } | { kind: 'totp_required'; challenge: string; expiresAt: number }
+
+  async function doLogin(username: string, password: string, tenant?: string): Promise<LoginOutcome> {
     const params: LoginParams = { username, password }
     // 空串 / 纯空白 / undefined 都不进请求体，保持旧客户端形状（§4.1 向后兼容）
     const trimmedTenant = tenant?.trim()
     if (trimmedTenant) params.tenant = trimmedTenant
     const res = await authApi.login(params)
+    if (res.totp_required) {
+      return {
+        kind: 'totp_required',
+        challenge: res.challenge,
+        expiresAt: res.challenge_expires_at,
+      }
+    }
+    await applySession(res)
+    return { kind: 'session' }
+  }
+
+  /** TOTP 第二步：成功后写入会话（§51）。 */
+  async function completeTotp(challenge: string, code: string) {
+    await applySession(await authApi.loginTotp({ challenge, code }))
+  }
+
+  async function applySession(res: authApi.LoginSession) {
     token.value = res.token
     setToken(res.token)
     await fetchUserInfo()
@@ -65,5 +85,15 @@ export const useUserStore = defineStore('user', () => {
     return permissions.value.includes(code)
   }
 
-  return { token, userInfo, roles, permissions, doLogin, fetchUserInfo, logout, hasPermission }
+  return {
+    token,
+    userInfo,
+    roles,
+    permissions,
+    doLogin,
+    completeTotp,
+    fetchUserInfo,
+    logout,
+    hasPermission,
+  }
 })

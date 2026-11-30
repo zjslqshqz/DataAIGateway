@@ -248,6 +248,37 @@ pub async fn revoke_tokens(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `POST /api/v1/users/{id}/totp/reset` — clear a user's TOTP binding (§5.3/§51).
+///
+/// Admin-only, tenant-scoped; bumps `token_version` so any session minted before
+/// the reset is rejected. The change log records only the boolean, never the
+/// secret.
+pub async fn reset_totp(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.authorize(&ctx, Permission::UserManage)?;
+    let user = state
+        .users
+        .get_scoped(&ctx.tenant_id, &id)
+        .await?
+        .ok_or_else(|| not_found(format!("user `{id}` not found")))?;
+    if !state.users.clear_totp(&ctx.tenant_id, &id, true).await? {
+        return Err(not_found(format!("user `{id}` not found")));
+    }
+    record_change(
+        &state,
+        NewAdminChange::new(&ctx.tenant_id, ctx.role.as_str(), "user.totp_reset")
+            .with_actor(ctx.user_id.clone())
+            .with_target(&id)
+            .with_before(serde_json::json!({ "totp_enabled": user.totp_enabled }))
+            .with_after(serde_json::json!({ "totp_enabled": false })),
+    )
+    .await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

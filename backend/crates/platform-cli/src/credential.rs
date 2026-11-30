@@ -22,6 +22,7 @@ use anyhow::Context;
 use platform_core::PlatformError;
 use platform_datasource::{
     parse_credential_ref, CredentialCipher, CredentialRef, MasterKey, SSH_SECRET_SCOPE,
+    USER_TOTP_SCOPE,
 };
 use platform_storage::{DataSourceFilter, DataSourceRecord, Storage};
 
@@ -100,6 +101,47 @@ pub async fn reencrypt(storage: &Storage, args: ReencryptArgs) -> anyhow::Result
                     rotated += 1;
                 }
                 Err(e) => failures.push(format!("{}: {e}", record.id)),
+            }
+        }
+
+        // §51 / §9.5: user TOTP secrets are encrypted with the same master key.
+        // Missing this sweep would lock every 2FA user out after a rotation.
+        let users = storage
+            .users()
+            .list_totp_for_rotation(&tenant)
+            .await
+            .with_context(|| format!("failed to list TOTP users for tenant `{tenant}`"))?;
+        for user in users {
+            match rotate_totp_secret(
+                &user.secret_enc,
+                &old_cipher,
+                &new_cipher,
+                args.from_version,
+                &user.id,
+            ) {
+                Ok(None) => {}
+                Ok(Some(rewrapped)) => {
+                    if args.dry_run {
+                        println!(
+                            "user {}: would rotate TOTP secret version {} -> {}",
+                            user.id, args.from_version, to_version
+                        );
+                    } else {
+                        storage
+                            .users()
+                            .set_totp_rewrapped(&tenant, &user.id, &rewrapped)
+                            .await
+                            .with_context(|| {
+                                format!("failed to update TOTP secret for user `{}`", user.id)
+                            })?;
+                        println!(
+                            "user {}: TOTP secret rotated to version {to_version}",
+                            user.id
+                        );
+                    }
+                    rotated += 1;
+                }
+                Err(e) => failures.push(format!("user {}: {e}", user.id)),
             }
         }
     }
@@ -189,6 +231,32 @@ fn rotate_record(
     }
 
     Ok(outcome)
+}
+
+/// Re-wrap one user's TOTP secret (§51 / §9.5). `None` leaves it untouched
+/// (not encrypted, or on another key version); the `user-totp` scope and the
+/// `user.id` AAD binding are preserved exactly.
+fn rotate_totp_secret(
+    secret_enc: &str,
+    old: &CredentialCipher,
+    new: &CredentialCipher,
+    from_version: u32,
+    user_id: &str,
+) -> Result<Option<String>, PlatformError> {
+    let reference: CredentialRef = serde_json::from_str(secret_enc).map_err(|e| {
+        PlatformError::Internal(format!("totp_secret_enc is not a credential envelope: {e}"))
+    })?;
+    let CredentialRef::Encrypted { key_version, .. } = &reference else {
+        return Ok(None);
+    };
+    if *key_version != from_version {
+        return Ok(None);
+    }
+    let rotated = new.rewrap_scoped(old, USER_TOTP_SCOPE, user_id, &reference)?;
+    let stored = serde_json::to_string(&rotated).map_err(|e| {
+        PlatformError::Internal(format!("failed to serialize rotated TOTP secret: {e}"))
+    })?;
+    Ok(Some(stored))
 }
 
 /// Old key: flag → file flag → `PLATFORM_MASTER_KEY_OLD` → `..._OLD_FILE`.
@@ -394,5 +462,36 @@ mod tests {
             ..args
         };
         assert!(resolve_old_key(&missing_old).is_err());
+    }
+
+    /// §51 / §9.5: rotation covers user TOTP secrets, preserving scope + AAD.
+    #[test]
+    fn rotates_user_totp_scope_without_rewriting_it() {
+        let old = CredentialCipher::with_version(master_key(OLD), 1);
+        let new = CredentialCipher::with_version(master_key(NEW), 2);
+        let secret = old
+            .encrypt_scoped(USER_TOTP_SCOPE, "user-1", "GEZDGNBV")
+            .unwrap();
+        let stored = serde_json::to_string(&secret).unwrap();
+
+        let rewrapped = rotate_totp_secret(&stored, &old, &new, 1, "user-1")
+            .unwrap()
+            .expect("version 1 must be re-wrapped");
+        let parsed: CredentialRef = serde_json::from_str(&rewrapped).unwrap();
+        assert_eq!(
+            new.decrypt_scoped(USER_TOTP_SCOPE, "user-1", &parsed)
+                .unwrap()
+                .expose_secret(),
+            "GEZDGNBV"
+        );
+        assert!(new
+            .decrypt_scoped(platform_datasource::DB_CREDENTIAL_SCOPE, "user-1", &parsed)
+            .is_err());
+        assert!(new
+            .decrypt_scoped(USER_TOTP_SCOPE, "user-2", &parsed)
+            .is_err());
+        assert!(rotate_totp_secret(&stored, &old, &new, 2, "user-1")
+            .unwrap()
+            .is_none());
     }
 }

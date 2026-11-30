@@ -389,6 +389,9 @@ pub const DB_CREDENTIAL_SCOPE: &str = "db-credential";
 /// AAD scope for the SSH tunnel secret column (§46.4).
 pub const SSH_SECRET_SCOPE: &str = "ssh-secret";
 
+/// AAD scope for a user's TOTP secret (§51); the binding id is `user.id`.
+pub const USER_TOTP_SCOPE: &str = "user-totp";
+
 /// AAD for a scoped ciphertext: `{datasource_id}#{scope}`.
 ///
 /// The literal separator is frozen: changing it would make every stored

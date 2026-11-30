@@ -96,13 +96,94 @@ pub struct LoginRequest {
     pub tenant: Option<String>,
 }
 
+/// Login result (§4 / §4.1 / §51).
+///
+/// A user without TOTP gets the original session fields plus
+/// `totp_required: false`; a TOTP user gets only the challenge pair and must
+/// call `/auth/login/totp`. `skip_serializing_if` keeps each shape clean.
 #[derive(Debug, Serialize)]
 pub struct LoginResponse {
-    pub token: String,
-    pub role: String,
-    pub tenant_id: String,
+    pub totp_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
     /// Unix seconds (`docs/interfaces.md` §4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub challenge_expires_at: Option<i64>,
+}
+
+impl LoginResponse {
+    pub fn session(token: String, role: String, tenant_id: String, expires_at: i64) -> Self {
+        Self {
+            totp_required: false,
+            token: Some(token),
+            role: Some(role),
+            tenant_id: Some(tenant_id),
+            expires_at: Some(expires_at),
+            challenge: None,
+            challenge_expires_at: None,
+        }
+    }
+
+    pub fn totp_required(challenge: String, challenge_expires_at: i64) -> Self {
+        Self {
+            totp_required: true,
+            token: None,
+            role: None,
+            tenant_id: None,
+            expires_at: None,
+            challenge: Some(challenge),
+            challenge_expires_at: Some(challenge_expires_at),
+        }
+    }
+}
+
+/// `POST /api/v1/auth/login/totp` body (§51).
+#[derive(Debug, Deserialize)]
+pub struct LoginTotpRequest {
+    pub challenge: String,
+    pub code: String,
+}
+
+/// `GET /api/v1/auth/totp/status` (§51).
+#[derive(Debug, Serialize)]
+pub struct TotpStatusResponse {
+    pub enabled: bool,
+    pub pending: bool,
+}
+
+/// `POST /api/v1/auth/totp/setup` body — re-authentication (§51).
+#[derive(Debug, Deserialize)]
+pub struct TotpSetupRequest {
+    pub password: String,
+}
+
+/// `POST /api/v1/auth/totp/setup` response.
+#[derive(Debug, Serialize)]
+pub struct TotpSetupResponse {
+    pub secret: String,
+    pub otpauth_url: String,
     pub expires_at: i64,
+}
+
+/// `POST /api/v1/auth/totp/activate` body.
+#[derive(Debug, Deserialize)]
+pub struct TotpActivateRequest {
+    pub code: String,
+}
+
+/// `POST /api/v1/auth/totp/disable` body — password **and** a current code.
+#[derive(Debug, Deserialize)]
+pub struct TotpDisableRequest {
+    pub password: String,
+    pub code: String,
 }
 
 /// `GET /api/v1/auth/userinfo` payload (`docs/interfaces.md` §5.2), rebuilt from
@@ -158,6 +239,8 @@ pub struct UserDto {
     pub id: String,
     pub username: String,
     pub role: String,
+    /// §5.3 / §51: whether TOTP is enabled; the secret is never exposed.
+    pub totp_enabled: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -167,6 +250,7 @@ impl UserDto {
             id: user.id,
             username: user.username,
             role: user.role.as_str().to_string(),
+            totp_enabled: user.totp_enabled,
             created_at: user.created_at,
         }
     }
