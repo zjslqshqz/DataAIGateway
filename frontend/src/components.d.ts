@@ -75,6 +75,7 @@ declare module 'vue' {
     FormDrawer: typeof import('./components/FormDrawer.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']
     RouterView: typeof import('vue-router')['RouterView']
+    SqlEditor: typeof import('./components/SqlEditor/index.vue')['default']
     StatusTag: typeof import('./components/StatusTag.vue')['default']
   }
 }

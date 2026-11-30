@@ -301,6 +301,7 @@ export default {
     loadSchema: '加载 Schema',
     sample: '采样',
     sqlPlaceholder: 'SELECT …（只读；输入时自动预检）',
+    autocompleteTruncated: '补全仅包含前 2000 张表；库较大时建议先输入库名/表名前缀。',
     writeToolBadge: '危险',
     writeToolAlert: '特权写工具：会直接修改数据',
     writeToolAdvice:

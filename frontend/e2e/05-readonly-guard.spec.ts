@@ -1,22 +1,17 @@
-import { expect, hasAny, hasStack, STACK_HINT, test, uiLogin } from './helpers'
+import { expect, fillSqlEditor, findToolName, hasStack, STACK_HINT, test, uiLogin } from './helpers'
 
 /** 只读守卫（optimization-plan §4.2-4）：写操作被拒且界面明确提示。 */
 test.beforeEach(async ({ request }) => {
   test.skip(!(await hasStack(request)), STACK_HINT)
 })
 
-test('execute_query 输入 DROP TABLE → 被拒且提示明确', async ({ page }) => {
+test('execute_query 输入 DROP TABLE → 被拒且提示明确', async ({ page, request }) => {
+  const name = await findToolName(request, 'execute_query')
+  test.skip(!name, '没有 execute_query 工具（需先注册数据源）')
   await uiLogin(page)
-  await page.goto('/mcp-tools')
+  await page.goto(`/mcp-tools?tool=${encodeURIComponent(name!)}`)
 
-  const execTools = page.getByTestId('mcp-tool').filter({ hasText: 'execute_query' })
-  test.skip(!(await hasAny(execTools)), '没有 execute_query 工具（需先注册数据源）')
-  await execTools.first().click()
-
-  // 填入一条写语句（SQL 参数通常名为 sql）。
-  // 精确定位到 SQL 输入框：antd Select 的搜索框是 readonly 的 input[type=search]，
-  // 用「页面第一个 textarea/input」会误命中它而无法 fill。
-  await page.getByTestId('sql-input').fill('DROP TABLE customers')
+  await fillSqlEditor(page, 'DROP TABLE customers')
 
   await page.getByTestId('mcp-invoke').click()
 

@@ -308,6 +308,8 @@ export default {
     loadSchema: 'Load schema',
     sample: 'Sample',
     sqlPlaceholder: 'SELECT … (read-only; prechecked as you type)',
+    autocompleteTruncated:
+      'Completion only includes the first 2000 tables; type a schema/table prefix for large databases.',
     writeToolBadge: 'Dangerous',
     writeToolAlert: 'Privileged write tool: it modifies data directly',
     writeToolAdvice:
