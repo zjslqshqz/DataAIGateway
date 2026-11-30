@@ -101,3 +101,22 @@ test('调用面板：SQL 执行历史可复用', async ({ page, request }) => {
   await item.getByTestId('sql-history-reuse').click()
   await expect(page.locator('.cm-content')).toContainText('SELECT 7 AS seven')
 })
+
+test('调用面板：多标签草稿切换与持久化', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await expect(page.getByTestId('sql-tab')).toHaveCount(1)
+
+  await fillSqlEditor(page, 'SELECT 1 AS one')
+  await page.getByTestId('sql-tab-add').click()
+  await expect(page.getByTestId('sql-tab')).toHaveCount(2)
+  await fillSqlEditor(page, 'SELECT 2 AS two')
+
+  await page.getByTestId('sql-tab').first().click()
+  await expect(page.locator('.cm-content')).toContainText('SELECT 1 AS one')
+  await page.getByTestId('sql-tab').nth(1).click()
+  await expect(page.locator('.cm-content')).toContainText('SELECT 2 AS two')
+
+  await page.reload()
+  await expect(page.getByTestId('sql-editor')).toBeVisible()
+  await expect(page.locator('.cm-content')).toContainText('SELECT 2 AS two')
+})
