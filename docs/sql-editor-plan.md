@@ -1,6 +1,6 @@
 # S0 Spike + 计划书：SQL 编辑器（TiSQLEditor）替换调用面板 textarea
 
-> 日期 2026-11-30 · 状态：**P0–P3 已落地并合并**（AI widget 未做）
+> 日期 2026-11-30 · 状态：**P0–P3 已落地并合并**（AI widget 不做；数据源侧 AI 辅助见 `docs/datasource-ai-assist-plan.md`）
 > 关联：`docs/interfaces.md §13`（前端依赖禁令）、`§15.3`（SQL 输入不做语法高亮、引入编辑器需先走依赖评审）
 > 目标：把 MCP 工具调用面板里输入 `sql` 的等宽 `<textarea>` 换成带语法高亮、补全、行号的 SQL 编辑器。
 
