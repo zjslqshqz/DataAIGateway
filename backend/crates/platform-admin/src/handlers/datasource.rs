@@ -1,9 +1,14 @@
 //! Data-source CRUD handlers (`/api/v1/datasources`), including the connection
-//! test endpoint and live health enrichment.
+//! test endpoint and health-snapshot enrichment.
 //!
 //! Storage owns the row; `platform-datasource`'s registry owns the live pools.
 //! Writes keep the two in sync (best effort): a data source that fails to open a
 //! pool is still persisted, and its health simply reports `unhealthy`.
+//!
+//! §48.1: list/detail responses read the registry's background health snapshot
+//! instead of probing inline, so an unreachable source can never stall a list
+//! request (and block deletion from the UI). `/test` is still a live probe and
+//! writes its result back to the snapshot.
 
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
@@ -71,7 +76,7 @@ pub async fn list(
         .skip(offset as usize)
         .take(page_size as usize)
     {
-        let health = health_for(&state, &record.id).await;
+        let health = health_for(&state, &record.id);
         items.push(DataSourceDto::from_record(record, health));
     }
 
@@ -270,6 +275,9 @@ pub async fn test(
         }
         Err(e) => HealthReport::unhealthy(e.to_string()),
     };
+    // §48.1: a manual test is the freshest signal available — publish it so the
+    // next list/detail response reflects it without another probe.
+    state.registry.record_health(&id, report.clone());
 
     Ok(Json(ApiResponse::ok(report)))
 }
@@ -688,13 +696,10 @@ pub(crate) async fn register_record(state: &AdminState, record: &DataSourceRecor
     }
 }
 
-/// Live health for a registered source, or `None` when it has no pool.
-async fn health_for(state: &AdminState, id: &str) -> Option<HealthReport> {
-    if state.registry.contains(id) {
-        state.registry.health_check(id).await.ok()
-    } else {
-        None
-    }
+/// §48.1: the registry's last background snapshot for a registered source.
+/// Pure in-memory — `None` means "not probed yet", never "unhealthy".
+fn health_for(state: &AdminState, id: &str) -> Option<HealthReport> {
+    state.registry.cached_health(id)
 }
 
 /// Fetch a row, 404-ing when it is missing or owned by another tenant.
@@ -715,7 +720,7 @@ async fn load_dto(state: &AdminState, id: &str) -> Result<DataSourceDto, Platfor
         .get(id)
         .await?
         .ok_or_else(|| PlatformError::DataSourceNotFound(id.to_string()))?;
-    let health = health_for(state, id).await;
+    let health = health_for(state, id);
     Ok(DataSourceDto::from_record(record, health))
 }
 

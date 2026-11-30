@@ -47,7 +47,7 @@ if [ "$sql_ready" -ne 1 ]; then
   exit 1
 fi
 
-LIGHT_SUITES="repos state_version leader tenant_api audit_sink sql_precheck user_role api_keys tool_policy admin_changes token_identity usage column_mask permission_preview platform_overview support_access dashboard"
+LIGHT_SUITES="repos state_version leader tenant_api audit_sink sql_precheck user_role api_keys tool_policy admin_changes token_identity usage column_mask permission_preview platform_overview support_access dashboard datasource"
 HEAVY_SUITES="schema_ahead system_check per_replica_loops state_convergence reencrypt"
 SUITES="$LIGHT_SUITES $HEAVY_SUITES"
 cargo build -p platform-server -p platform-cli >/dev/null
@@ -111,6 +111,7 @@ launch run_suite permission_preview cargo test -p platform-admin --test permissi
 launch run_suite platform_overview cargo test -p platform-admin --test platform_overview_http -- --test-threads=1
 launch run_suite support_access cargo test -p platform-admin --test support_access_http -- --test-threads=1
 launch run_suite dashboard cargo test -p platform-admin --test dashboard_http -- --test-threads=1
+launch run_suite datasource cargo test -p platform-admin --test datasource_http -- --test-threads=1
 wait || true
 
 # Heavy suites start real server processes. 2 workers keeps CPU / DB contention

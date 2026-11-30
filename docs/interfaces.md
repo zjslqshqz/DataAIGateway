@@ -404,6 +404,9 @@ impl DataSourceRegistry {
     pub fn len(&self) -> usize;
     pub async fn health_check(&self, id: &str) -> Result<HealthReport, PlatformError>;
     pub async fn health_check_all(&self) -> Vec<(String, HealthReport)>;
+    // §48.1：请求路径只读的后台快照（纯内存，无 I/O）；register/remove 会清空对应条目
+    pub fn cached_health(&self, id: &str) -> Option<HealthReport>;
+    pub fn record_health(&self, id: &str, report: HealthReport);
     pub async fn register_from_spec(&self, spec: &DataSourceSpec, resolver: &dyn CredentialResolver) -> Result<DataSourceHandle, PlatformError>;
     // M8-BE5：由调用方（对账循环）提供指纹与持久化 key_version，重建时替换同 id handle
     pub async fn register_from_spec_with_fingerprint(&self, spec: &DataSourceSpec, resolver: &dyn CredentialResolver, fingerprint: String, key_version: Option<i32>) -> Result<DataSourceHandle, PlatformError>;
@@ -3498,6 +3501,17 @@ ALTER TABLE datasources ADD CONSTRAINT datasources_ssh_secret_needs_tunnel
   两者 200 响应直接返回该字段；`GET /api/v1/datasources` / `{id}` 中的 `health` 同形状。
 - 前端：测试连接成功提示展示版本；MySQL < 5.6.5 额外提示只读事务降级（§47.4，仅提示，不阻断）。
 - **兼容性**：纯加字段，无迁移、无新配置项、无新错误码；`HealthReport` 反序列化对缺失字段按 `null` 处理。
+
+### 48.1 健康快照（2026-11-30，additive）
+
+- **背景**：早期实现中 `GET /api/v1/datasources` 对当前页**逐行串行**做 live 探测（单源 5s 上限），异常/不可达源会拖慢整张列表；前端 30s 超时后整表被错误页替换，删除入口随之消失。
+- **语义变更（additive）**：`GET /api/v1/datasources`、`GET /api/v1/datasources/{id}` 及 create/update/patch 响应中的 `health` 改为进程内**后台快照**：
+  - 请求路径**不再**发起数据库探测；快照由后台 reporter 定期刷新，并可由 `POST /datasources/{id}/test` 回写。
+  - 首轮探测完成前、`register`/`remove`/连接池重建之后，`health` 为 `null`；**`null` 表示「尚未探测」，不等于 unhealthy**。
+  - 新鲜度以 `HealthReport.checked_at` 为准；不承诺固定刷新上限（一轮耗时随源数增长）。
+  - 快照为每进程独立（多副本各自维护），与既有 registry 的进程内语义一致。
+- **实时探测不变**：`POST /api/v1/datasources/{id}/test` 与 `POST /api/v1/datasources/test` 仍执行 live 探测（5s 预算不变）；前者成功后回写该源快照，后者（未保存源）不回写。
+- **兼容性**：wire 形状不变（`health` 本就可空），无迁移、无新配置项、无新错误码；仅「列表/详情不再实时探测」及 `null` 语义变化。前端应把 `null` 显示为未知/`-`，不得显示为异常。
 
 ## 49. information_schema 只读访问（2026-11-16，additive）
 

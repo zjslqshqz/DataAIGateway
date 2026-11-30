@@ -375,3 +375,184 @@ async fn mysql_without_database_is_rejected() {
         .unwrap();
     assert_eq!(rows, 0);
 }
+
+// ---------------------------------------------------------------------------
+// §48.1 health snapshot: the list must never probe inline
+// ---------------------------------------------------------------------------
+
+/// Create a real SQLite database file so a read-only pool can open it.
+async fn sqlite_file() -> (std::path::PathBuf, String) {
+    let path =
+        std::env::temp_dir().join(format!("issue335-{}.sqlite", uuid::Uuid::new_v4().simple()));
+    let opts = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true);
+    let setup = sqlx::SqlitePool::connect_with(opts)
+        .await
+        .expect("create sqlite file");
+    sqlx::query("CREATE TABLE t (id INTEGER)")
+        .execute(&setup)
+        .await
+        .expect("create table");
+    setup.close().await;
+    let database = path.to_string_lossy().to_string();
+    (path, database)
+}
+
+fn find_item<'a>(envelope: &'a Value, id: &str) -> &'a Value {
+    envelope["data"]["items"]
+        .as_array()
+        .expect("items array")
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("datasource {id} not in list: {envelope}"))
+}
+
+/// §48.1 reverse guard: before any probe the list returns `health: null` even
+/// though the source is registered and reachable. If list went back to probing
+/// inline, this assertion flips to a report and fails.
+#[tokio::test]
+async fn list_health_is_a_snapshot_then_serves_warmed_cache() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = harness
+        .auth
+        .issue_token("s48-user", TEST_TENANT, Role::Admin, Vec::new())
+        .expect("issue token");
+    let (path, database) = sqlite_file().await;
+    let id = format!("s48-ds-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/datasources",
+        &admin,
+        Some(json!({
+            "id": id,
+            "name": "snapshot-source",
+            "db_type": "sqlite",
+            "database": database,
+            "credential_ref": { "type": "env", "var": "S48_UNUSED" },
+            "readonly": true
+        })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "create: {envelope}");
+
+    let (status, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/datasources?page=1&page_size=100",
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "list: {envelope}");
+    assert!(
+        find_item(&envelope, &id)["health"].is_null(),
+        "list must not probe inline before the first snapshot: {envelope}"
+    );
+
+    // Warm the snapshot the way the background reporter does.
+    let report = harness
+        .state
+        .registry
+        .health_check(&id)
+        .await
+        .expect("registered pool");
+    assert_eq!(report.status, platform_core::HealthStatus::Healthy);
+
+    let (_, envelope) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/datasources?page=1&page_size=100",
+        &admin,
+        None,
+    )
+    .await;
+    let health = &find_item(&envelope, &id)["health"];
+    assert_eq!(health["status"], "healthy", "{envelope}");
+    assert!(
+        health["server_version"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with('3'),
+        "sqlite version expected: {envelope}"
+    );
+
+    let (status, _) = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/datasources/{id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+    assert!(
+        harness.state.registry.cached_health(&id).is_none(),
+        "removal must drop the snapshot"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+/// A source whose pool could not be opened (broken/unreachable) is still a
+/// persisted row and must be deletable; deletion never depends on health.
+#[tokio::test]
+async fn broken_source_is_deletable() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = harness
+        .auth
+        .issue_token("s48-del", TEST_TENANT, Role::Admin, Vec::new())
+        .expect("issue token");
+    let id = format!(
+        "s48-del-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    let missing = std::env::temp_dir().join(format!("missing-{id}.sqlite"));
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/datasources",
+        &admin,
+        Some(json!({
+            "id": id,
+            "name": "broken-source",
+            "db_type": "sqlite",
+            "database": missing.to_string_lossy(),
+            "credential_ref": { "type": "env", "var": "S48_UNUSED" },
+            "readonly": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        status.as_u16(),
+        200,
+        "create persists despite pool failure: {envelope}"
+    );
+
+    let (status, _) = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/datasources/{id}"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200);
+
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM datasources WHERE id = $1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}

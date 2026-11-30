@@ -339,8 +339,13 @@ async function onRefresh() {
 }
 
 async function refreshHealth() {
-  await Promise.all(
-    store.list.map(async (record) => {
+  // 后端的 list 已改为健康快照；这里手动刷新时最多 4 个并发 /test，
+  // 避免整页几十个一次性连接池同时建立（§48.1）。
+  const queue = [...store.list]
+  const workers = Array.from({ length: Math.min(4, queue.length) }, async () => {
+    for (;;) {
+      const record = queue.shift()
+      if (!record) return
       try {
         const res = await dsApi.testConnection(record.id)
         healthMap[record.id] = {
@@ -352,8 +357,9 @@ async function refreshHealth() {
       } catch {
         // 单行检测失败不阻断其它行
       }
-    }),
-  )
+    }
+  })
+  await Promise.all(workers)
 }
 
 function openMasks(record: DataSource) {

@@ -86,11 +86,24 @@ pub async fn publish_datasource_health(registry: &DataSourceRegistry) {
 }
 
 /// Periodically publish data-source health until the task is dropped.
+///
+/// §48.1: probes run with bounded concurrency inside `health_check_all`, and a
+/// slow pass must not trigger an immediate catch-up burst (`Delay` instead of
+/// the default `Burst`) — otherwise unreachable sources would be probed almost
+/// continuously.
 pub async fn run_datasource_health_reporter(registry: Arc<DataSourceRegistry>) {
     let mut ticker = tokio::time::interval(HEALTH_REFRESH);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
+        let started = std::time::Instant::now();
+        let sources = registry.len();
         publish_datasource_health(&registry).await;
+        tracing::debug!(
+            sources,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "data source health snapshot refreshed"
+        );
     }
 }
 

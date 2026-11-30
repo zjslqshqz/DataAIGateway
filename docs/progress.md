@@ -1255,6 +1255,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **56 suites / 594 passed / 0 failed / 20 ignored**；TTL 单测 **2/2**（TTL 内复用、过期刷新、失败保留旧值、首次失败重试）；真容器 MySQL 8.1 / 5.5 tools 链仍 **1/1**（停库后 TTL 内命中缓存）；真 PG16 `db-tests.sh` **128 passed / 0 failed**。
     - **未覆盖**：TTL 未做成部署级配置项（当前为常量，需要时再加 config / env）；未做长期运行下的缓存刷新压测。
 
+138. **数据源健康快照与异常解耦（2026-11-30，Issue #335）**：`DataSourceRegistry` 新增进程内健康快照（`cached_health` / `record_health`，`register`/`remove` 与连接池重建时清空），`GET /api/v1/datasources` 与 `GET /{id}` 改为只读快照、**请求路径不再做 live 探测**；`POST /datasources/{id}/test` 仍是实时探测并回写快照。`health_check_all` 改为 `buffer_unordered(4)` 有界并发，reporter 使用 `MissedTickBehavior::Delay`，避免异常源把 15s 一轮拖成连续探测。前端「刷新健康」改为最多 4 并发，消除整页 `/test` 连接风暴。
+    - **根因**：旧 list 对当前页逐行串行探测（每源 5s），page_size=100 时前端 30s 超时、`AppListPage` 用错误页替换整表，删除入口消失；DELETE 后端本身不查健康。
+    - **契约**：`interfaces.md §48.1`（additive），`health` 语义为后台快照，`null` 表示未探测、不得显示为异常；wire 形状不变。
+    - **反向用例**：`health_for` 回退 live 探测 ⇒ `list_health_is_a_snapshot_then_serves_warmed_cache` 首次 null 断言变红；`register/remove` 不清缓存 ⇒ `cached_health_never_probes_and_is_cleared_on_register_and_remove` 变红；`health_check_all` 回退串行/无界 ⇒ `health_check_all_is_bounded` 的峰值断言变红。
+    - **未覆盖**：`GET /datasources` 仍先取全租户行再内存分页（既有实现，本批未改）；健康快照新鲜度以 `checked_at` 为准，首轮/re-register 后短暂 `null`。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
