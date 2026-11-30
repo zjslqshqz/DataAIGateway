@@ -120,6 +120,12 @@
   >
     <a-space direction="vertical" style="width: 100%" :size="12">
       <a-alert type="info" show-icon :message="$t('masks.suggestHint')" />
+      <a-alert
+        v-if="suggestAiError"
+        type="warning"
+        show-icon
+        :message="$t('masks.suggestAiError', { code: suggestAiError })"
+      />
       <a-table
         :data-source="suggestions"
         row-key="column"
@@ -237,6 +243,8 @@ const suggestLoading = ref(false)
 const applying = ref(false)
 const suggestions = ref<MaskSuggestion[]>([])
 const selectedSuggestionKeys = ref<string[]>([])
+const useAi = ref(false)
+const suggestAiError = ref('')
 
 async function load() {
   if (!props.sourceId) return
@@ -343,11 +351,13 @@ function toggleSuggestion(column: string) {
 async function openSuggestions() {
   suggestLoading.value = true
   try {
-    const result = await suggestionApi.suggest(props.sourceId)
+    const result = await suggestionApi.suggest(props.sourceId, { use_ai: useAi.value })
     suggestions.value = result.items
     selectedSuggestionKeys.value = []
+    suggestAiError.value = result.ai_error ?? ''
     if (!result.items.length) {
-      message.info(t('masks.suggestEmpty'))
+      if (result.ai_error) message.warning(t('masks.suggestAiError', { code: result.ai_error }))
+      else message.info(t('masks.suggestEmpty'))
       return
     }
     if (result.truncated) message.warning(t('masks.suggestTruncated'))

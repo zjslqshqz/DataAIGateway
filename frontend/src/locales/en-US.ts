@@ -161,6 +161,8 @@ export default {
     suggestApplied: 'Applied {n} mask(s)',
     suggestEmpty: 'No sensitive columns found',
     suggestTruncated: 'Suggestions were truncated; narrow the scope and retry',
+    suggestUseAi: 'Use AI supplement',
+    suggestAiError: 'AI supplement failed ({code}); rule suggestions are kept',
     strategies: { full: 'Full', partial: 'Keep ends', null: 'Null' },
     preview: 'Preview',
     previewTitle: 'Preview · {column}',
@@ -200,6 +202,8 @@ export default {
     publishConfirm: 'MCP clients will see it immediately; the previous published revision is archived.',
     publishedDone: 'Published',
     generated: 'Docs generated',
+    useAi: 'Enhance with AI (optional)',
+    aiDegraded: 'AI enhancement failed ({code}); deterministic docs are kept',
     statuses: {
       generating: 'Generating',
       draft: 'Draft',

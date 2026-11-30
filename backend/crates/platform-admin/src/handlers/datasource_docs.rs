@@ -4,7 +4,7 @@
 //! no row sampling, no model calls. Generation is asynchronous; the
 //! `one_generating` partial index turns a concurrent request into a 409.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use tracing::warn;
 use uuid::Uuid;
 
+use crate::ai::{AiClient, AiConfig, PROMPT_VERSION};
 use crate::dto::{
     DatasourceDocCheckDto, DatasourceDocGenerateDto, DatasourceDocGenerateRequest,
     DatasourceDocRevisionDto, DatasourceDocTableDto, DatasourceDocTableUpdateRequest,
@@ -80,6 +81,16 @@ pub async fn generate(
     let record = ensure_write(&state, &ctx, &id).await?;
     let schemas = normalize_filter(req.schemas, MAX_SCHEMAS, "schemas")?;
     let tables = normalize_filter(req.tables, MAX_TABLES, "tables")?;
+    let ai = if req.use_ai {
+        let config = AiConfig::from_env().ok_or_else(|| {
+            PlatformError::Conflict("AI is not configured (ai_not_configured)".into())
+        })?;
+        Some(AiClient::new(config).map_err(|error| {
+            PlatformError::Internal(format!("could not build AI client: {error}"))
+        })?)
+    } else {
+        None
+    };
 
     let handle = state
         .registry
@@ -136,6 +147,7 @@ pub async fn generate(
             &source_name,
             &schemas,
             &tables,
+            ai,
         )
         .await
         {
@@ -528,13 +540,14 @@ async fn generate_and_store(
     source_name: &str,
     schemas: &[String],
     tables: &[String],
+    ai: Option<AiClient>,
 ) -> Result<(), PlatformError> {
     let (metadata, truncated) = collect_metadata(adapter.as_ref(), schemas, tables).await?;
     if metadata.is_empty() {
         return Err(PlatformError::BadRequest("no tables matched".into()));
     }
     let fingerprint = fingerprint_metadata(&metadata);
-    let docs: Vec<NewDocTable> = metadata
+    let mut docs: Vec<NewDocTable> = metadata
         .iter()
         .map(|table| NewDocTable {
             schema_name: table.schema.clone(),
@@ -553,8 +566,64 @@ async fn generate_and_store(
         MAX_OVERVIEW_BYTES,
         "\n\n_Truncated at 256 KiB._\n",
     );
+
+    let mut generator = "deterministic";
+    let mut model = None;
+    let mut prompt_version = None;
+    let mut ai_error = None;
+    if let Some(ai) = ai {
+        match ai.enrich_docs(&metadata).await {
+            Ok(enrichments) => {
+                let by_table: BTreeMap<(String, String), (String, String)> = enrichments
+                    .into_iter()
+                    .map(|item| ((item.schema, item.table), (item.summary, item.notes)))
+                    .collect();
+                for doc in &mut docs {
+                    let Some((summary, notes)) =
+                        by_table.get(&(doc.schema_name.clone(), doc.table_name.clone()))
+                    else {
+                        continue;
+                    };
+                    if !summary.is_empty() {
+                        doc.summary = truncate_chars(summary, 200);
+                    }
+                    let addition = if !notes.is_empty() {
+                        format!("\n\n## AI notes\n\n{notes}\n")
+                    } else if !summary.is_empty() {
+                        format!("\n\n## AI notes\n\n{summary}\n")
+                    } else {
+                        String::new()
+                    };
+                    if !addition.is_empty() {
+                        doc.content_md = truncate_utf8(
+                            format!("{}{}", doc.content_md.trim_end(), addition),
+                            MAX_TABLE_CONTENT_BYTES,
+                            "\n\n_Truncated at 16 KiB._\n",
+                        );
+                    }
+                }
+                generator = "ai";
+                model = Some(ai.model().to_string());
+                prompt_version = Some(PROMPT_VERSION);
+            }
+            Err(error) => {
+                ai_error = Some(error.code().to_string());
+            }
+        }
+    }
+
     if !repo
-        .complete_generation(revision_id, &overview, &docs, truncated, &fingerprint)
+        .complete_generation(
+            revision_id,
+            &overview,
+            &docs,
+            truncated,
+            &fingerprint,
+            generator,
+            model.as_deref(),
+            prompt_version,
+            ai_error.as_deref(),
+        )
         .await?
     {
         return Err(PlatformError::Conflict(

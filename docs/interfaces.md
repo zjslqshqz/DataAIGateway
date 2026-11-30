@@ -4018,3 +4018,65 @@ CREATE TABLE datasource_doc_tables (
   - 去掉列名聚合 ⇒ 同名列影响范围用例变红。
   - 去掉 tenant / 数据源 grant 条件 ⇒ 跨租户 404 / 403 用例变红。
   - 接受未知策略 ⇒ 非法策略 400 用例变红。
+
+## 56. AI 增强（2026-12-01 冻结，additive）
+
+> P4 只做**可选增强**：确定性文档与规则建议始终是基线；AI 默认关闭，失败只降级不回滚，且不改变 P1–P3 的人工审核/发布/应用语义。
+
+### 56.1 配置
+
+平台级环境变量（第一版不支持租户自定义 URL）：
+
+| 变量 | 语义 |
+|---|---|
+| `PLATFORM_AI_ENABLED` | `1/true` 才启用；缺省关闭 |
+| `PLATFORM_AI_BASE_URL` | OpenAI-compatible base URL，例如 `http://127.0.0.1:8080/v1` |
+| `PLATFORM_AI_MODEL` | 模型名 |
+| `PLATFORM_AI_API_KEY` | Bearer token；仅 env，不入库、不回显、不写日志 |
+| `PLATFORM_AI_TIMEOUT_SECS` | 单次请求超时，缺省 60，范围 1..=300 |
+| `PLATFORM_AI_MAX_TABLES_PER_RUN` | 单次 AI 批量表数，缺省 50，范围 1..=200 |
+| `PLATFORM_AI_MAX_INPUT_CHARS` | 单次提示元数据字符上限，缺省 200,000 |
+
+- 未启用 / 缺少 URL/模型/Key ⇒ 视为未配置。`use_ai=true` 的请求返回 **409 `ai_not_configured`**，不会静默降级成“调用成功”。
+- 只允许 `PLATFORM_AI_BASE_URL` 指向部署方配置的端点；请求体不包含行数据、凭证、连接串或模型 Key。
+- 不记录 prompt/response 正文；只记录模型名、耗时、结果状态。
+
+### 56.2 文档生成
+
+`POST /datasources/{id}/docs/generate` body 增加可选字段：
+
+```json
+{ "schemas": ["public"], "tables": ["users"], "use_ai": true }
+```
+
+- 缺省 `use_ai=false`，行为与 §54 完全一致；确定性生成不调用模型。
+- `use_ai=true`：
+  - 先做确定性骨架；再按表分批请求模型补充「用途 / 关键字段 / 注意事项」。
+  - 成功：修订 `generator='ai'`，`model` 为配置的模型名，`prompt_version` 固化为 `docs-v1`；AI 文本追加到表文档的独立小节，仍可人工编辑。
+  - 失败（超时 / HTTP 错误 / 非 JSON / 字段非法）：仍落确定性 `draft`，`generator='deterministic'`，`error` 取稳定值 `ai_timeout` / `ai_http_error` / `ai_invalid_response`；不得把整次生成标成 failed。
+  - AI 输出无法对应到本次表集合的条目直接丢弃；文本长度受 §54 单表/概览上限约束。
+- 模型输入只含本次范围内的 schema/表/列/类型/注释/主键/索引/外键；不读行、不采样。
+
+### 56.3 掩码建议
+
+`POST /datasources/{id}/mask-suggestions` body 增加可选字段 `use_ai`（缺省 false）。
+
+- `use_ai=false`：行为与 §55 完全一致，不调用模型。
+- `use_ai=true`：
+  - 规则结果始终保留；只对规则未命中的非主键列请求模型判断。
+  - 模型输出必须是严格 JSON；`strategy` 只接受 `full/partial/null`，`confidence` 最高只能记为 `medium`，`source='ai'`；无法解析的条目丢弃。
+  - 与规则结果按列名合并：已有规则建议不被 AI 覆盖；AI 只补充新列。
+  - 返回新增可选字段 `ai_error`（成功或未启用时为 `null`）：模型超时/HTTP 错误/非法 JSON 时给出稳定值，规则结果仍以 200 返回。
+  - AI 结果**绝不自动应用**；仍必须走 §55.3 的显式 `apply`。
+- 模型输入只含列名、类型、注释、所属表；不读行、不采样。
+
+### 56.4 兼容性与反向
+
+- 纯加法：`use_ai` 缺省 false，响应只新增可空 `ai_error`；不改 §54/§55 的确定性语义、权限、发布/应用流程。
+- 不新增数据库迁移；不新增授权词；AI 不是执行路径，不能生成/执行 SQL。
+- 反向：
+  - `use_ai=false` 仍调用模型 ⇒ “禁用 AI 不发请求”用例变红。
+  - AI 失败时把整次文档生成标 failed ⇒ “失败仍落确定性 draft”用例变红。
+  - AI 覆盖规则建议或自动应用 ⇒ “规则优先 / 不自动写库”用例变红。
+  - 未配置时静默成功 ⇒ `use_ai=true` 的 409 用例变红。
+  - 接受非法策略/非 JSON ⇒ “非法输出被丢弃”用例变红。

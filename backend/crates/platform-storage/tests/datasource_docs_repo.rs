@@ -86,7 +86,11 @@ async fn one_generating_one_published_and_publish_archives_the_old_version() {
             "# overview",
             &[table("users")],
             false,
-            "sha256:one"
+            "sha256:one",
+            "deterministic",
+            None,
+            None,
+            None,
         )
         .await
         .unwrap());
@@ -127,7 +131,11 @@ async fn one_generating_one_published_and_publish_archives_the_old_version() {
             "# overview 2",
             &[table("users"), table("orders")],
             false,
-            "sha256:two"
+            "sha256:two",
+            "deterministic",
+            None,
+            None,
+            None,
         )
         .await
         .unwrap());

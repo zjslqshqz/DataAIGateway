@@ -159,6 +159,8 @@ export default {
     suggestApplied: '已应用 {n} 条掩码',
     suggestEmpty: '未发现可建议的敏感列',
     suggestTruncated: '建议已截断，请缩小范围后重试',
+    suggestUseAi: '使用 AI 补充',
+    suggestAiError: 'AI 补充失败（{code}），已保留规则建议',
     strategies: { full: '全掩码', partial: '保留首尾', null: '置空' },
     preview: '试算',
     previewTitle: '试算 · {column}',
@@ -197,6 +199,8 @@ export default {
     publishConfirm: '发布后 MCP 客户端立即可见；旧发布版本会自动归档。',
     publishedDone: '已发布',
     generated: '文档生成完成',
+    useAi: '使用 AI 增强（可选）',
+    aiDegraded: 'AI 增强失败（{code}），已保留确定性文档',
     statuses: {
       generating: '生成中',
       draft: '草稿',

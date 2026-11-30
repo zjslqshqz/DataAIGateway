@@ -28,6 +28,9 @@
         <a-button data-testid="docs-check" :loading="checking" @click="onCheck">
           {{ $t('docs.check') }}
         </a-button>
+        <a-checkbox v-model:checked="useAi" data-testid="docs-use-ai" :disabled="generating">
+          {{ $t('docs.useAi') }}
+        </a-checkbox>
         <span v-if="index?.published" class="meta">
           {{ $t('docs.publishedAt', { time: formatTime(index.published.published_at) }) }}
         </span>
@@ -43,7 +46,16 @@
             <span class="meta">{{ $t('docs.tableCount', { n: revision.table_count }) }}</span>
             <a-tag v-if="revision.truncated" color="orange">{{ $t('docs.truncated') }}</a-tag>
           </a-space>
-          <a-alert v-if="revision.error" type="error" show-icon :message="revision.error" />
+          <a-alert
+            v-if="revision.error"
+            type="error"
+            show-icon
+            :message="
+              revision.error.startsWith('ai_')
+                ? $t('docs.aiDegraded', { code: revision.error })
+                : revision.error
+            "
+          />
           <a-alert
             v-if="revision.status === 'generating'"
             type="info"
@@ -144,6 +156,7 @@ const generating = ref(false)
 const checking = ref(false)
 const saving = ref(false)
 const publishing = ref(false)
+const useAi = ref(false)
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 
 const editable = computed(() => revision.value?.status === 'draft')
@@ -268,7 +281,7 @@ function schedulePoll(revisionId: string) {
 async function onGenerate() {
   generating.value = true
   try {
-    await docsApi.generateDocs(props.sourceId)
+    await docsApi.generateDocs(props.sourceId, { use_ai: useAi.value })
     message.success(t('docs.generationStarted'))
     await load()
   } catch (e) {

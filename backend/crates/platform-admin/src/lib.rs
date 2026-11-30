@@ -12,6 +12,7 @@
 //! targets. The tool-listing / tool-calling endpoints are added once
 //! `platform-gateway`'s `McpRouter` is available.
 
+pub mod ai;
 pub mod audit_sink;
 pub mod csv;
 pub mod dto;

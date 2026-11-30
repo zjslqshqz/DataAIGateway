@@ -719,6 +719,9 @@ pub struct DatasourceDocGenerateRequest {
     pub schemas: Vec<String>,
     #[serde(default)]
     pub tables: Vec<String>,
+    /// §56: opt in to model enrichment. Defaults to false.
+    #[serde(default)]
+    pub use_ai: bool,
 }
 
 /// `GET /api/v1/datasources/{id}/docs` payload (§54.2).
@@ -1507,12 +1510,17 @@ pub struct MaskSuggestionQuery {
     pub schemas: Vec<String>,
     #[serde(default)]
     pub tables: Vec<String>,
+    /// §56: ask the model for columns the rules did not match.
+    #[serde(default)]
+    pub use_ai: bool,
 }
 
 #[derive(Debug, Serialize)]
 pub struct MaskSuggestionsDto {
     pub items: Vec<MaskSuggestionDto>,
     pub truncated: bool,
+    /// §56: stable `ai_*` code when AI was requested but failed; `null` otherwise.
+    pub ai_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1527,7 +1535,7 @@ pub struct MaskSuggestionDto {
     pub conflict: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct MaskSuggestionOccurrenceDto {
     pub schema: String,
     pub table: String,

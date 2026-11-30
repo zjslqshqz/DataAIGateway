@@ -47,7 +47,7 @@ if [ "$sql_ready" -ne 1 ]; then
   exit 1
 fi
 
-LIGHT_SUITES="repos state_version leader tenant_api audit_sink sql_precheck user_role api_keys tool_policy admin_changes token_identity usage column_mask permission_preview platform_overview support_access dashboard datasource datasource_schema datasource_docs_repo datasource_docs_http mask_suggestions totp_repo totp_http"
+LIGHT_SUITES="repos state_version leader tenant_api audit_sink sql_precheck user_role api_keys tool_policy admin_changes token_identity usage column_mask permission_preview platform_overview support_access dashboard datasource datasource_schema datasource_docs_repo datasource_docs_http mask_suggestions ai_enhancement totp_repo totp_http"
 HEAVY_SUITES="schema_ahead system_check per_replica_loops state_convergence reencrypt"
 SUITES="$LIGHT_SUITES $HEAVY_SUITES"
 cargo build -p platform-server -p platform-cli >/dev/null
@@ -116,6 +116,7 @@ launch run_suite datasource_schema cargo test -p platform-admin --test datasourc
 launch run_suite datasource_docs_repo cargo test -p platform-storage --test datasource_docs_repo -- --test-threads=1
 launch run_suite datasource_docs_http cargo test -p platform-admin --test datasource_docs_http -- --test-threads=1
 launch run_suite mask_suggestions cargo test -p platform-admin --test mask_suggestions_http -- --test-threads=1
+launch run_suite ai_enhancement cargo test -p platform-admin --test ai_enhancement_http -- --test-threads=1
 launch run_suite totp_repo cargo test -p platform-storage --test totp_repo -- --test-threads=1
 launch run_suite totp_http cargo test -p platform-admin --test totp_http -- --test-threads=1
 wait || true

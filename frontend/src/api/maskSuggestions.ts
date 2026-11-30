@@ -22,8 +22,11 @@ export interface MaskSuggestion {
   conflict: boolean
 }
 
-export function suggest(sourceId: string, body: { schemas?: string[]; tables?: string[] } = {}) {
-  return request<{ items: MaskSuggestion[]; truncated: boolean }>({
+export function suggest(
+  sourceId: string,
+  body: { schemas?: string[]; tables?: string[]; use_ai?: boolean } = {},
+) {
+  return request<{ items: MaskSuggestion[]; truncated: boolean; ai_error: string | null }>({
     url: `/datasources/${sourceId}/mask-suggestions`,
     method: 'post',
     data: body,

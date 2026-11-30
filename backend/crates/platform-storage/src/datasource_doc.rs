@@ -181,6 +181,7 @@ impl DatasourceDocRepo {
 
     /// Finish a generation: `generating → draft`, replacing the table set.
     /// `false` means the revision is no longer `generating`.
+    #[allow(clippy::too_many_arguments)]
     pub async fn complete_generation(
         &self,
         revision_id: &str,
@@ -188,12 +189,16 @@ impl DatasourceDocRepo {
         tables: &[NewDocTable],
         truncated: bool,
         source_fingerprint: &str,
+        generator: &str,
+        model: Option<&str>,
+        prompt_version: Option<&str>,
+        error: Option<&str>,
     ) -> Result<bool, PlatformError> {
         let mut tx = self.pool.begin().await?;
         let updated = sqlx::query(
             "UPDATE datasource_doc_revisions \
              SET status = 'draft', overview_md = $2, table_count = $3, truncated = $4, \
-                 source_fingerprint = $5, error = NULL \
+                 source_fingerprint = $5, generator = $6, model = $7, prompt_version = $8, error = $9 \
              WHERE id = $1 AND status = 'generating'",
         )
         .bind(revision_id)
@@ -201,6 +206,10 @@ impl DatasourceDocRepo {
         .bind(tables.len() as i32)
         .bind(truncated)
         .bind(source_fingerprint)
+        .bind(generator)
+        .bind(model)
+        .bind(prompt_version)
+        .bind(error)
         .execute(&mut *tx)
         .await?;
         if updated.rows_affected() == 0 {

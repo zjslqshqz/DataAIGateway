@@ -23,6 +23,7 @@ sqlx = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { workspace = true }
 csv = { workspace = true }
 thiserror = { workspace = true }

@@ -59,7 +59,10 @@ export function getDocs(sourceId: string) {
   return request<DatasourceDocs>({ url: `/datasources/${sourceId}/docs`, method: 'get' })
 }
 
-export function generateDocs(sourceId: string, body: { schemas?: string[]; tables?: string[] } = {}) {
+export function generateDocs(
+  sourceId: string,
+  body: { schemas?: string[]; tables?: string[]; use_ai?: boolean } = {},
+) {
   return request<{ revision_id: string; status: DocStatus }>({
     url: `/datasources/${sourceId}/docs/generate`,
     method: 'post',

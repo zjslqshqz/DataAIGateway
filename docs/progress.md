@@ -1288,6 +1288,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：临时把 `apply` 的整体替换替代合并 ⇒ `apply_merges_selected_columns_and_keeps_the_rest` FAILED（email 被覆盖丢失）；恢复后通过。
     - **未覆盖 / 已知限制**：仅确定性规则，无 AI 判断；SQLite 无列注释，注释规则需 PG/MySQL；掩码仍按列名全局生效，无法只作用于单表；建议可能误报/漏报，默认只建议不自动应用；`apply` 只写本地 `column_masks`，不改共享 `mask_policies`。
 
+144. **AI 增强 P4（可选，2026-12-01）**：契约 `interfaces.md §56`。`platform-admin/src/ai.rs` 新增 OpenAI-compatible 客户端与 env 配置（`PLATFORM_AI_ENABLED/BASE_URL/MODEL/API_KEY/TIMEOUT_SECS/MAX_TABLES_PER_RUN/MAX_INPUT_CHARS`），默认关闭；请求/响应不记录 prompt 正文，只传元数据。文档生成 `use_ai=true`：成功写 `generator='ai'`、`model`、`prompt_version='docs-v1'` 并在表正文追加 AI notes；超时/HTTP/非法 JSON 仍落确定性 `draft`，`error` 记 `ai_timeout|ai_http_error|ai_invalid_response`。掩码建议 `use_ai=true`：规则结果保留，只对规则未命中的非主键列请求模型；AI 结果 `source='ai'`、置信度最高 `medium`，失败返回 `ai_error` 且仍 200；绝不自动写库。前端文档抽屉与建议弹窗增加 AI 开关及降级提示；未配置时 `use_ai` 请求统一 409 `ai_not_configured`。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **63 suites / 647 passed / 0 failed**（客户端 mock/重试/非法输出 3 + AI HTTP 3 + P3 641）；真 PG16 `db-tests.sh` **29 suites / 163 passed / 0 failed**（`ai_enhancement` 3/3：AI 成功增强、AI 失败仍 draft、未配置 409、AI 建议只补新列且不写库）；前端 `pnpm verify` 五项全绿；完整 `local-all` e2e **65 passed / 4 skipped（3.2m）**。
+    - **未覆盖 / 已知限制**：仅平台级 env 配置，无租户级 provider/Key；无真实外部模型 e2e（CI 只打本地 mock）；AI 输出仍可能误判，必须人工审核/应用；不做 prompt/response 留档；文档 AI 失败会在修订 `error` 显示稳定错误码。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
@@ -1306,6 +1310,7 @@ docker compose up -d          # 界面 http://<host>:8080
 | `PLATFORM_SERVER_ADDR` / `PLATFORM_MCP_HTTP_ADDR` / `PLATFORM_STATS_ADDR` | 三个监听地址 |
 | `PLATFORM_BOOTSTRAP_ADMIN_USERNAME` / `PLATFORM_BOOTSTRAP_ADMIN_PASSWORD` | 首个管理员引导（可选） |
 | `RUST_LOG` | 日志级别（如 `debug`） |
+| `PLATFORM_AI_*` | 可选 AI 增强（§56）：`ENABLED` 默认关闭，另有 `BASE_URL` / `MODEL` / `API_KEY` / `TIMEOUT_SECS` / `MAX_TABLES_PER_RUN` / `MAX_INPUT_CHARS`；未配置时 `use_ai` 返回 409，详见 `.env.example`。 |
 | `PLATFORM_ALLOW_INLINE_CREDENTIALS` | 允许 inline 明文凭证（仅本地测试，默认 `false`） |
 | `audit.*`（`config/default.yaml`，YAML 键，无专门环境变量覆盖） | 审计保留/归档：`retention_days`（0=永久，默认）、`cleanup_interval_secs`（0=关闭清理，默认 `3600`）、`archive_dir`（非空=删除前导出 CSV）、`enabled`。**运行时已装配（t18，2026-10-15）**，见 §7.6；契约见 `interfaces.md §17`。 |
 | 任意数据源凭证变量 | 写进 `.env`，compose 会注入容器，供「env」型凭证解析 |
