@@ -63,6 +63,26 @@ export async function uiLogin(page: Page, user = TEST_USER, password = TEST_PASS
   await expect(page).toHaveURL(/\/dashboard/)
 }
 
+/** 覆盖 CodeMirror SQL 编辑器的内容（P1 起不再有原生 textarea）。 */
+export async function fillSqlEditor(page: Page, sql: string) {
+  const content = page.getByTestId('sql-editor').locator('.cm-content')
+  await content.click()
+  await page.keyboard.press('ControlOrMeta+A')
+  await page.keyboard.insertText(sql)
+}
+
+/** 找一个 `<ds>_<suffix>` 限定工具名；用于 `?tool=` 深链直达调用面板。 */
+export async function findToolName(request: APIRequestContext, suffix: string): Promise<string | undefined> {
+  const token = await apiLogin(request)
+  if (!token) return undefined
+  const res = await request.get('/api/v1/mcp/tools', {
+    headers: { authorization: `Bearer ${token}` },
+  })
+  if (!res.ok()) return undefined
+  const body = (await res.json()) as { data?: { name: string }[] }
+  return (body.data ?? []).find((tool) => tool.name.endsWith(`_${suffix}`))?.name
+}
+
 let seq = 0
 /** e2e 专用唯一 id，避免与既有数据源冲突。 */
 export function uniqueId(prefix = 'e2e'): string {

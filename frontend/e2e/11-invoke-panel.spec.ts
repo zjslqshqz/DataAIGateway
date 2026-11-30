@@ -1,4 +1,4 @@
-import { expect, hasAny, hasStack, STACK_HINT, test, uiLogin } from './helpers'
+import { expect, fillSqlEditor, findToolName, hasStack, STACK_HINT, test, uiLogin } from './helpers'
 
 /**
  * 调用面板升级（`docs/optimization-plan.md` §2.3 + `docs/interfaces.md` §15.1/§15.3）。
@@ -9,36 +9,36 @@ test.beforeEach(async ({ request }) => {
   test.skip(!(await hasStack(request)), STACK_HINT)
 })
 
-async function openSqlTool(page: import('@playwright/test').Page) {
+async function openSqlTool(
+  page: import('@playwright/test').Page,
+  request: import('@playwright/test').APIRequestContext,
+) {
+  const name = await findToolName(request, 'execute_query')
+  test.skip(!name, '没有 execute_query 工具')
   await uiLogin(page)
-  await page.goto('/mcp-tools')
-  const tools = page.getByTestId('mcp-tool')
-  test.skip(!(await hasAny(tools)), '没有可用工具')
-  const sqlTool = tools.filter({ hasText: 'execute_query' })
-  test.skip(!(await hasAny(sqlTool)), '没有 execute_query 工具')
-  await sqlTool.first().click()
-  await expect(page.getByTestId('sql-input')).toBeVisible()
+  await page.goto(`/mcp-tools?tool=${encodeURIComponent(name!)}`)
+  await expect(page.getByTestId('sql-editor')).toBeVisible()
 }
 
-test('调用面板：SQL 只读守卫实时预检', async ({ page }) => {
-  await openSqlTool(page)
+test('调用面板：SQL 只读守卫实时预检', async ({ page, request }) => {
+  await openSqlTool(page, request)
 
   // 写操作 → 被只读守卫拒绝并标红
-  await page.getByTestId('sql-input').fill('DELETE FROM users')
+  await fillSqlEditor(page, 'DELETE FROM users')
   await expect(page.getByTestId('sql-precheck').getByText(/拒绝|Rejected/)).toBeVisible({
     timeout: 8_000,
   })
 
   // 读操作 → 预检通过
-  await page.getByTestId('sql-input').fill('SELECT 1')
+  await fillSqlEditor(page, 'SELECT 1')
   await expect(page.getByTestId('sql-precheck').getByText(/通过|passed/)).toBeVisible({
     timeout: 8_000,
   })
 })
 
-test('调用面板：执行后渲染结果表格或错误分类', async ({ page }) => {
-  await openSqlTool(page)
-  await page.getByTestId('sql-input').fill('SELECT 1 AS one')
+test('调用面板：执行后渲染结果表格或错误分类', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await fillSqlEditor(page, 'SELECT 1 AS one')
   await page.getByTestId('mcp-invoke').click()
 
   await expect(
@@ -46,13 +46,22 @@ test('调用面板：执行后渲染结果表格或错误分类', async ({ page 
   ).toBeVisible({ timeout: 15_000 })
 })
 
-test('调用面板：保存并载入调用模板', async ({ page }) => {
-  await openSqlTool(page)
-  await page.getByTestId('sql-input').fill('SELECT 42')
+test('调用面板：保存并载入调用模板', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await fillSqlEditor(page, 'SELECT 42')
   await page.getByTestId('template-save').click()
   await page.locator('.ant-modal input').fill('e2e-template')
   await page.locator('.ant-modal .ant-btn-primary').click()
 
   // 模板落本地后应出现在下拉里
   await expect(page.getByTestId('template-select')).toBeVisible()
+})
+
+test('调用面板：SQL 编辑器关键字补全可用', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await fillSqlEditor(page, '')
+  await page.keyboard.type('SEL')
+  const tooltip = page.locator('.cm-tooltip-autocomplete')
+  await expect(tooltip).toBeVisible({ timeout: 5_000 })
+  await expect(tooltip).toContainText('SELECT')
 })

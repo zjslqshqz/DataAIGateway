@@ -66,6 +66,13 @@ export default defineConfig(() => {
                 priority: 25,
               },
               {
+                // SQL editor (TiSQLEditor + CodeMirror) is lazily imported by
+                // the tool invoker; keep it out of the always-loaded vendor chunk.
+                name: 'sql-editor',
+                test: /node_modules[\\/](@codemirror|@lezer|@tidbcloud|@marijn)[\\/]/,
+                priority: 20,
+              },
+              {
                 name: 'vendor',
                 test: /node_modules[\\/]/,
                 priority: 10,

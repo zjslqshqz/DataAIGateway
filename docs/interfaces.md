@@ -846,7 +846,7 @@ impl McpCatalog {
 
 - 数据源表单「凭证」分区**默认「用户名 + 密码」**；`env / vault / k8s` 收进「高级」折叠（D2）。
 - 新增设计 token 层，统一走 `a-config-provider` 的 `token` + `uno.config.ts` 的 theme。
-- **不得引入新的 npm 依赖**：该环境对 24h 内发布的包有供应链策略，新增依赖需重写 lockfile。UI 优化只能用现有 `ant-design-vue` / `unocss` / `echarts` / `@ant-design/icons-vue`。
+- **默认不得引入新的 npm 依赖**：该环境对 24h 内发布的包有供应链策略，新增依赖需重写 lockfile。**唯一已评审例外**：SQL 编辑器（TiSQLEditor + CodeMirror 6，2026-11-30 批准），依赖精确锁定并提交 lockfile，运行时许可均 MIT，详见 §15.3；其它 UI 优化仍只能用现有 `ant-design-vue` / `unocss` / `echarts` / `@ant-design/icons-vue`。
 
 ## 14. 文件归属（本批次，越界即冲突）
 
@@ -1005,8 +1005,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 
 ### 15.3 前端约定（本批）
 
-- **不引入新依赖**（§13 仍然有效）⇒ SQL 输入用等宽 `<textarea>` + 服务端预检标红，
-  **不做语法高亮**（无 Monaco/CodeMirror 可用）。若将来要真正的代码编辑器，需先走依赖评审。
+- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。P1 提供关键字 + **表名**补全（复用 `db://<ds>/tables` 资源，按数据源缓存 5 分钟，最多 2,000 表），列级补全待 §52 元数据端点。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
 - **调用模板存 `localStorage`**（决策）：2.6 的「保存调用模板」按**浏览器本地**保存，
   `key` 形如 `dai.toolTemplates.v1`。理由：避免为一个联调便利功能新增表 + 端点 + 迁移；
   若将来需要团队共享，再按新表方案升级（届时补 15.4）。
@@ -1052,7 +1051,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 - **共享组件层**：至少抽出并复用——列表页外壳（筛选栏 + 表格 + 分页 + 空态/错误态）、
   表单抽屉、状态标签（沿用 `utils/auditStatus.ts` 的单一来源模式）、加载/错误占位；
   **新页面不得再各写一套**。
-- 不引入新依赖（§13），不替换 UI 框架。
+- 不引入新依赖（§13；SQL 编辑器例外见 §15.3），不替换 UI 框架。
 - **i18n 约定（2026-10-27 冻结）**：语言偏好的唯一持久化 key 为 `app.locale`（值 `zh-CN` /
   `en-US`），由 `stores/app` 负责读写并同步 `i18n.global.locale`；语言选项、单位等通用
   文案取 `common.*`（`common.ms` / `common.rows`），角色展示取 `users.role_*` /

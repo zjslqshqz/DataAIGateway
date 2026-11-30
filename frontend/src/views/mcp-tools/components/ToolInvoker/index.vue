@@ -41,15 +41,18 @@
               allow-clear
               :options="enumOptions(prop.enum)"
             />
-            <!-- sql → 等宽输入 + 只读守卫预检（§15.3：不做语法高亮） -->
+            <!-- sql → SQL 编辑器（CodeMirror 6）+ 只读守卫预检 -->
             <template v-else-if="isSqlField(String(key))">
-              <a-textarea
-                v-model:value="model[String(key)]"
-                :rows="4"
-                class="mono"
+              <SqlEditor
+                v-model="model[String(key)]"
+                :db-type="sqlContext?.dbType ?? 'mysql'"
+                :schema="sqlContext?.schema ?? null"
+                :theme="appStore.themeMode"
                 :placeholder="$t('mcp.sqlPlaceholder')"
-                data-testid="sql-input"
               />
+              <div v-if="sqlContext?.truncated" class="hint" data-testid="sql-autocomplete-truncated">
+                {{ $t('mcp.autocompleteTruncated') }}
+              </div>
               <div v-if="!isWrite" class="precheck" data-testid="sql-precheck">
                 <a-spin v-if="precheck.loading" size="small" />
                 <a-tag v-else-if="precheck.allowed === true" color="green">
@@ -179,15 +182,20 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as mcpApi from '@/api/mcp'
+import { useAppStore } from '@/stores/app'
 import { useMcpStore } from '@/stores/mcp'
+import { useSqlSchema } from '@/composables/useSqlSchema'
 import { datasourceOf, isWriteTool } from '@/utils/mcpTools'
 import { classifyMcpError, type ClassifiedMcpError } from '@/utils/mcpErrors'
 import { listTemplates, saveTemplate, type ToolTemplate } from '@/utils/toolTemplates'
 import type { JsonSchemaProperty, McpTool, ToolCallResult } from '@/types/mcp'
+import type { SqlSchemaContext } from '@/types/sql'
+
+const SqlEditor = defineAsyncComponent(() => import('@/components/SqlEditor/index.vue'))
 
 const props = defineProps<{
   tool: McpTool | null
@@ -198,10 +206,15 @@ const emit = defineEmits<{ (e: 'called'): void }>()
 
 const { t } = useI18n()
 const store = useMcpStore()
+const appStore = useAppStore()
+const { load: loadSqlSchema } = useSqlSchema()
 const loading = ref(false)
 const result = ref<ToolCallResult | null>(null)
 const error = ref<ClassifiedMcpError | null>(null)
 const model = reactive<Record<string, any>>({})
+/** 当前 SQL 工具的方言 + 表级补全 schema（P1）。 */
+const sqlContext = ref<SqlSchemaContext | null>(null)
+let sqlContextSeq = 0
 
 const copied = ref(false)
 const saveOpen = ref(false)
@@ -300,11 +313,27 @@ watch(
         else if (v.type === 'object') model[k] = {}
       }
     }
+    // CodeMirror v-model needs a string even before the user types.
+    if (tool?.input_schema?.properties?.sql && typeof model.sql !== 'string') model.sql = ''
     if (tool && props.prefill) Object.assign(model, props.prefill)
     templates.value = listTemplates().filter((tpl) => tpl.tool === tool?.name)
+    void refreshSqlContext()
   },
   { immediate: true },
 )
+
+/** 解析当前工具的方言与表级补全 schema；失败只是退回关键字补全。 */
+async function refreshSqlContext() {
+  const seq = ++sqlContextSeq
+  const datasourceId = props.tool ? datasourceOf(props.tool.name) : undefined
+  const hasSql = Boolean(props.tool?.input_schema?.properties?.sql)
+  if (!datasourceId || !hasSql) {
+    sqlContext.value = null
+    return
+  }
+  const context = await loadSqlSchema(datasourceId).catch(() => null)
+  if (seq === sqlContextSeq) sqlContext.value = context
+}
 
 // SQL 预检：输入去抖 400ms 后调用后端只读守卫（§15.1），仅判定不执行。
 watch(
