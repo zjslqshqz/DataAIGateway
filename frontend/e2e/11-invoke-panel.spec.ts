@@ -76,3 +76,11 @@ test('调用面板：执行当前语句', async ({ page, request }) => {
     page.getByTestId('mcp-result-table').or(page.getByTestId('mcp-result')).or(page.getByTestId('mcp-error')),
   ).toBeVisible({ timeout: 15_000 })
 })
+
+test('调用面板：SQL 格式化', async ({ page, request }) => {
+  await openSqlTool(page, request)
+  await fillSqlEditor(page, 'select 1 as one')
+  await page.getByTestId('sql-format').click()
+  await expect(page.locator('.cm-content')).toContainText('SELECT')
+  await expect(page.locator('.cm-content')).toContainText('AS')
+})
