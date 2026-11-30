@@ -1,8 +1,42 @@
 # S0 Spike + 计划书：SQL 编辑器（TiSQLEditor）替换调用面板 textarea
 
-> 日期 2026-11-30 · 状态：**调研完成，待决策**（P0）
+> 日期 2026-11-30 · 状态：**P0–P3 已落地并合并**（AI widget 未做）
 > 关联：`docs/interfaces.md §13`（前端依赖禁令）、`§15.3`（SQL 输入不做语法高亮、引入编辑器需先走依赖评审）
 > 目标：把 MCP 工具调用面板里输入 `sql` 的等宽 `<textarea>` 换成带语法高亮、补全、行号的 SQL 编辑器。
+
+
+## 0. 实施状态（2026-11-30，上下文交接）
+
+> 当前 `main`：`4af69d8`（#351）。Issue #335（异常数据源解耦 + TOTP）已关闭。
+> 工作区剩余的 `dataaigateway-*.md` 为未跟踪审查报告，不属于本功能。
+
+| 阶段 | 交付 | PR |
+|---|---|---|
+| P0 | 调研 + 计划书 | #339 |
+| P1 | TiSQLEditor 接入（自研 Vue 适配、懒加载、方言/主题、关键字/表名补全） | #340 |
+| P2 | 列补全 + 当前语句 + 行内诊断 | #341 |
+| P2 | 多 schema/分页 → 改为 FROM/JOIN **按需列加载** + 进度 | #342 → #343 |
+| P2 | 全 schema 表名目录（§53） | #344 |
+| P3 | SQL 格式化（sql-formatter 15.10.0） | #348 |
+| P3 | SQL 执行历史（本地、可复用） | #349 |
+| P3 | 多标签草稿（新增/切换/关闭/持久化） | #350 |
+| P3 | 标签重命名（双击）+ 拖拽排序 | #351 |
+| 测试 | MySQL/SQLite 跨库补全 e2e + local-all MySQL 编排 | #346 |
+| 记录 | 全量 local-all e2e 结果 | #345 / #347 |
+
+**最新验证**：`cargo test --workspace` 59 suites / 623 passed；真 PG16 `db-tests.sh` 149 passed；前端 `pnpm verify` 全绿；完整 `local-all` e2e **63 passed / 4 skipped（3.1m）**（含 SQLite/MySQL 跨库补全、格式化、历史、多标签/重命名/拖拽）。产物：`sql-editor` 537.74 kB / gzip 172.97 kB，`vendor` 49.86 kB。
+
+**关键实现位置**
+- 编辑器/面板：`frontend/src/components/SqlEditor/index.vue`、`frontend/src/views/mcp-tools/components/ToolInvoker/index.vue`
+- 补全：`frontend/src/composables/useSqlSchema.ts`、`utils/sqlTables.ts`
+- 历史/草稿：`utils/sqlHistory.ts`、`utils/sqlTabs.ts`
+- 后端：`platform-admin/src/handlers/datasource.rs`（§52/§53 端点）、`dto.rs`、`router.rs`、`state.rs`
+- 契约：`interfaces.md §13/§15.3/§52/§53`；进度：`progress.md #140`
+
+**遗留 / 下一步**
+- AI widget 未做（默认排除：额外网络/隐私面）；多标签页之间不同步、无服务端共享；拖拽未适配触屏。
+- 表名目录上限 100 schema / 2,000 表；列补全按 FROM/JOIN 解析（CTE/别名/子查询为 best-effort）；TiSQL npm 0.0.x 停更，已精确锁版本并保留纯 CodeMirror 6 回退。
+- 续做：从最新 `main` 拉分支；按 §3 验证矩阵与 `deploy/ci/local-all.sh` 跑本地矩阵（e2e 会起 PG16 + MySQL 8.0）。
 
 ## 1. 结论
 
@@ -213,6 +247,8 @@ expose: { setValue(v: string), getValue(): string, focus() }
 4. 验收：后端矩阵 + 前端 verify + e2e（当前语句/列补全）；大库（≥1,000 表）性能抽测。
 
 ### P3（可选，不在本计划承诺）
+
+> 状态：格式化、执行历史、多标签（含重命名/拖拽）**已实现**；AI widget 未做。
 
 - SQL 格式化、历史记录、多标签页、AI 改写（TiSQL AI widget **默认不启用**：会引入额外网络/隐私与依赖面）。
 
