@@ -85,6 +85,10 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::datasource::schema),
         )
         .route(
+            "/api/v1/datasources/{id}/tables",
+            get(handlers::datasource::table_catalog),
+        )
+        .route(
             "/api/v1/mcp/external",
             get(handlers::mcp::list_external).post(handlers::mcp::create_external),
         )
@@ -210,6 +214,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/datasources/test"),
     ("POST", "/api/v1/datasources/{id}/test"),
     ("GET", "/api/v1/datasources/{id}/schema"),
+    ("GET", "/api/v1/datasources/{id}/tables"),
     ("GET", "/api/v1/mcp/external"),
     ("POST", "/api/v1/mcp/external"),
     ("DELETE", "/api/v1/mcp/external/{id}"),

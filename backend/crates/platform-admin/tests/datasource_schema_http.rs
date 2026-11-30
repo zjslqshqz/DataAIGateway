@@ -12,6 +12,7 @@ use platform_core::{GrantStore, Role};
 use platform_storage::{NewTenant, TenantRepo};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::str::FromStr;
 use tower::ServiceExt;
 
 use support::{build_state, live_pool, TEST_TENANT};
@@ -172,6 +173,52 @@ async fn default_schema_returns_tables_and_columns_with_cursor_pages() {
 }
 
 #[tokio::test]
+async fn table_catalog_lists_tables_without_columns() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = harness
+        .auth
+        .issue_token("s53-admin", TEST_TENANT, Role::Admin, Vec::new())
+        .unwrap();
+    let (path, database) = sqlite_file(&["users", "orders"]).await;
+    let id = format!("s53-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    create_source(&harness.app, &admin, &id, &database).await;
+
+    let (status, envelope) = call(
+        &harness.app,
+        &format!("/api/v1/datasources/{id}/tables"),
+        &admin,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{envelope}");
+    let data = &envelope["data"];
+    assert_eq!(data["schemas"], serde_json::json!(["main"]), "{envelope}");
+    assert_eq!(data["truncated"], false);
+    let tables = data["tables"].as_array().expect("tables");
+    assert_eq!(tables.len(), 2, "{envelope}");
+    assert_eq!(tables[0]["schema"], "main");
+    assert_eq!(tables[0]["name"], "orders");
+    assert_eq!(tables[1]["name"], "users");
+
+    let other = harness
+        .auth
+        .issue_token("s53-other", "another-tenant", Role::Admin, Vec::new())
+        .unwrap();
+    let (status, _) = call(
+        &harness.app,
+        &format!("/api/v1/datasources/{id}/tables"),
+        &other,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404);
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
 async fn cross_tenant_is_404_and_denied_grant_is_403() {
     let Some(pool) = live_pool().await else {
         return;
@@ -286,4 +333,137 @@ async fn missing_schema_is_400_and_unregistered_pool_is_500() {
         .await
         .unwrap();
     let _ = std::fs::remove_file(path);
+}
+fn password_from_url(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .split_once(':')
+        .map(|(_, password)| password.to_string())
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_pg_source(
+    app: &Router,
+    admin: &str,
+    id: &str,
+    host: &str,
+    port: u16,
+    database: &str,
+    username: &str,
+    password: &str,
+) {
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri("/api/v1/datasources")
+        .header("authorization", format!("Bearer {admin}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "id": id,
+                "name": id,
+                "db_type": "postgres",
+                "host": host,
+                "port": port,
+                "database": database,
+                "username": username,
+                "password": password,
+                "readonly": true
+            })
+            .to_string(),
+        ))
+        .expect("request should build");
+    let response = app.clone().oneshot(request).await.expect("respond");
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn table_catalog_includes_non_default_schemas() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = harness
+        .auth
+        .issue_token("s53-pg", TEST_TENANT, Role::Admin, Vec::new())
+        .unwrap();
+
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let options = sqlx::postgres::PgConnectOptions::from_str(&url).expect("pg url");
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let suffix = &suffix[..8];
+    let schema_a = format!("s53a_{suffix}");
+    let schema_b = format!("s53b_{suffix}");
+    for schema in [&schema_a, &schema_b] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(&pool)
+            .await
+            .expect("create schema");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE TABLE {schema}.t_one (id INT)"
+        )))
+        .execute(&pool)
+        .await
+        .expect("create table");
+    }
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "CREATE TABLE {schema_b}.t_two (id INT)"
+    )))
+    .execute(&pool)
+    .await
+    .expect("create table");
+
+    let id = format!("s53-pg-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    create_pg_source(
+        &harness.app,
+        &admin,
+        &id,
+        options.get_host(),
+        options.get_port(),
+        options.get_database().expect("database"),
+        options.get_username(),
+        &password_from_url(&url),
+    )
+    .await;
+
+    let (status, envelope) = call(
+        &harness.app,
+        &format!("/api/v1/datasources/{id}/tables"),
+        &admin,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{envelope}");
+    let schemas = envelope["data"]["schemas"].as_array().expect("schemas");
+    for schema in [&schema_a, &schema_b] {
+        assert!(
+            schemas.iter().any(|value| value == schema),
+            "missing schema {schema}: {envelope}"
+        );
+    }
+    let tables = envelope["data"]["tables"].as_array().expect("tables");
+    let has = |schema: &str, table: &str| {
+        tables
+            .iter()
+            .any(|item| item["schema"] == schema && item["name"] == table)
+    };
+    assert!(has(&schema_a, "t_one"), "{envelope}");
+    assert!(has(&schema_b, "t_one"), "{envelope}");
+    assert!(has(&schema_b, "t_two"), "{envelope}");
+
+    for schema in [&schema_a, &schema_b] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&pool)
+            .await
+            .expect("drop schema");
+    }
+    sqlx::query("DELETE FROM datasources WHERE id = $1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .expect("cleanup datasource");
 }

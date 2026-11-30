@@ -30,3 +30,15 @@ export interface DataSourceSchema {
   truncated: boolean
   next_cursor?: string | null
 }
+
+/** `GET /datasources/{id}/tables` (§53): all schema/table names, no columns. */
+export interface SchemaTableName {
+  schema: string
+  name: string
+}
+
+export interface DataSourceTableCatalog {
+  schemas: string[]
+  tables: SchemaTableName[]
+  truncated: boolean
+}

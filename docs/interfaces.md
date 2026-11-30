@@ -1005,7 +1005,7 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 
 ### 15.3 前端约定（本批）
 
-- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。补全数据：P1 表名复用 `db://<ds>/tables` 资源；P2 列级补全使用 `GET /api/v1/datasources/{id}/schema`（§52，300s 缓存）：前端解析 FROM/JOIN 引用的表，按 schema 分组并以 `tables=` **按需**请求列信息（最多 100 表/请求），失败自动退回表名/关键字补全；表名来自 `db://<ds>/tables`（默认 schema）。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
+- **SQL 编辑器（2026-11-30 评审通过，additive）**：`ToolInvoker` 的 `sql` 字段由等宽 `<textarea>` 改为 TiSQLEditor（CodeMirror 6）组件，`defineAsyncComponent` 懒加载；只改变输入体验，`POST /mcp/sql/precheck`、执行、审计与权限契约**不变**。依赖精确锁定：`@tidbcloud/tisqleditor@0.0.6`、`@tidbcloud/codemirror-extension-themes@0.0.6`、`@tidbcloud/codemirror-extension-sql-autocomplete@0.0.7` 及 `@codemirror/*` / `@lezer/highlight` peers；运行时许可 MIT。补全数据：P1 表名复用 `db://<ds>/tables` 资源；P2 列级补全使用 `GET /api/v1/datasources/{id}/schema`（§52，300s 缓存）：前端解析 FROM/JOIN 引用的表，按 schema 分组并以 `tables=` **按需**请求列信息（最多 100 表/请求），失败自动退回表名/关键字补全；表名来自 §53 `GET /api/v1/datasources/{id}/tables`（**所有 schema**，不含列）。适配层接口固定，评审或运行期不通过可回退纯 CodeMirror 6（见 `docs/sql-editor-plan.md §5.2`）。
 - **调用模板存 `localStorage`**（决策）：2.6 的「保存调用模板」按**浏览器本地**保存，
   `key` 形如 `dai.toolTemplates.v1`。理由：避免为一个联调便利功能新增表 + 端点 + 迁移；
   若将来需要团队共享，再按新表方案升级（届时补 15.4）。
@@ -3641,3 +3641,46 @@ Query：
 - 真 PG/SQLite：默认 schema 解析、列名/类型、`limit=1` 的 `truncated` 与 `next_cursor` 翻页、`tables=` 过滤只返回指定表。
 - 跨租户 id ⇒ 404；显式 `datasource` grant 拒绝 ⇒ 403；无池 ⇒ 500；`missing_schema` ⇒ 400。
 - 反向：去掉 `tenant_id` 条件或数据源级授权 ⇒ 跨租户/403 用例变红；去掉 `truncated` 计算 ⇒ 翻页用例变红。
+
+## 53. 数据源表名目录（2026-11-30 冻结，additive）
+
+> 用途：SQL 编辑器表名补全。只返回 schema / 表名，**不返回列、不读行、不执行 SQL**。
+
+### 53.1 端点
+
+`GET /api/v1/datasources/{id}/tables`
+
+- 权限：`datasource:read` **且** 数据源在调用者授权范围内（拒绝 403）；跨租户 / 未知 id ⇒ 404；连接池未就绪 ⇒ 500。
+- 成功 `data`：
+
+```json
+{
+  "schemas": ["public", "sales"],
+  "tables": [
+    { "schema": "public", "name": "users" },
+    { "schema": "sales", "name": "orders" }
+  ],
+  "truncated": false
+}
+```
+
+- 覆盖**所有可见 schema**；`tables` 按 `(schema, name)` 升序。
+- 上限：最多 **100** 个 schema / **2,000** 张表；超出时 `truncated=true` 并截断。
+- 单个 schema 不可读时跳过该 schema（不使整个目录失败）。
+- 无列信息；列仍由 §52 按需获取。
+
+### 53.2 缓存
+
+- 进程内缓存，键 `(tenant_id, datasource_id)`，TTL **300s**；仅缓存成功响应。
+- 与 §52 独立缓存；DDL 变更最多 300s 后生效。
+
+### 53.3 兼容性
+
+- 纯新增端点；不改既有 DTO / 错误码 / 权限矩阵；无迁移、无配置项。
+- 前端用于表名补全；§52 继续用于 FROM/JOIN 引用表的列按需加载。
+
+### 53.4 验收与反向
+
+- 真 PG/SQLite：返回默认与非默认 schema 的表；`tables` 排序稳定；截断上限生效。
+- 跨租户 404、无授权 403、无池 500。
+- 反向：删除 schema 循环中的非默认 schema ⇒ 非默认表名消失；去掉 tenant/授权条件 ⇒ 跨租户用例变红。
