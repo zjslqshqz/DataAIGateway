@@ -7,6 +7,26 @@ export type SqlSchemaMap = Record<string, Record<string, string[]>>
 export interface SqlSchemaContext {
   dbType: DataSourceType
   schema: SqlSchemaMap | null
-  /** True when the table list was capped for completion. */
+  /** Schema the server resolved as default (completion lists its tables first). */
+  defaultSchema?: string
+  /** True when the table/column metadata was capped for completion. */
   truncated: boolean
+}
+
+/** `GET /datasources/{id}/schema` (§52). */
+export interface SchemaColumn {
+  name: string
+  data_type: string
+}
+
+export interface SchemaTable {
+  name: string
+  columns: SchemaColumn[]
+}
+
+export interface DataSourceSchema {
+  schema: string
+  tables: SchemaTable[]
+  truncated: boolean
+  next_cursor?: string | null
 }

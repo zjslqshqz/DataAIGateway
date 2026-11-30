@@ -81,6 +81,10 @@ pub fn build_router(state: AdminState) -> Router {
             post(handlers::datasource::test),
         )
         .route(
+            "/api/v1/datasources/{id}/schema",
+            get(handlers::datasource::schema),
+        )
+        .route(
             "/api/v1/mcp/external",
             get(handlers::mcp::list_external).post(handlers::mcp::create_external),
         )
@@ -205,6 +209,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/datasources/{id}"),
     ("POST", "/api/v1/datasources/test"),
     ("POST", "/api/v1/datasources/{id}/test"),
+    ("GET", "/api/v1/datasources/{id}/schema"),
     ("GET", "/api/v1/mcp/external"),
     ("POST", "/api/v1/mcp/external"),
     ("DELETE", "/api/v1/mcp/external/{id}"),

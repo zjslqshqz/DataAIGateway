@@ -1,13 +1,15 @@
 import * as dsApi from '@/api/datasource'
 import * as mcpApi from '@/api/mcp'
 import type { DataSourceType } from '@/types/datasource'
-import type { SqlSchemaContext, SqlSchemaMap } from '@/types/sql'
+import type { DataSourceSchema, SqlSchemaContext, SqlSchemaMap } from '@/types/sql'
 
 /** Completion metadata lives for 5 minutes; failures retry sooner. */
 const SUCCESS_TTL = 5 * 60_000
 const FAILURE_TTL = 60_000
 /** Cap the table names injected into CodeMirror's completion source. */
 export const MAX_COMPLETION_TABLES = 2000
+/** Column metadata covers at most this many default-schema tables (§52 limit). */
+export const SCHEMA_PAGE_LIMIT = 100
 
 interface TableInfo {
   schema?: string | null
@@ -23,8 +25,11 @@ interface CacheEntry {
 
 /**
  * Per-component cache (not module-level) so a logout / account switch in the
- * same tab cannot reuse another user's schema. The editor only needs
- * keyword/table completion in P1; columns arrive with the P2 metadata endpoint.
+ * same tab cannot reuse another user's schema.
+ *
+ * Table names come from `db://<ds>/tables` (all schemas, cheap); column metadata
+ * for the default schema comes from §52 `GET /datasources/{id}/schema` and is
+ * merged on top. Either source may fail without blocking the editor.
  */
 export function useSqlSchema() {
   const cache = new Map<string, CacheEntry>()
@@ -36,36 +41,56 @@ export function useSqlSchema() {
     let context: SqlSchemaContext | null = null
     let ttl = FAILURE_TTL
     try {
-      const [detail, tables] = await Promise.allSettled([
+      const [detail, tablesResult, schemaResult] = await Promise.allSettled([
         dsApi.getDetail(datasourceId),
         mcpApi.readResource(`db://${datasourceId}/tables`),
+        dsApi.getSchema(datasourceId, { limit: SCHEMA_PAGE_LIMIT }),
       ])
 
       const dbType: DataSourceType = detail.status === 'fulfilled' ? detail.value.db_type : 'mysql'
-      let schema: SqlSchemaMap | null = null
+      const map: SqlSchemaMap = {}
+      let count = 0
       let truncated = false
 
-      if (tables.status === 'fulfilled') {
-        const parsed = JSON.parse(tables.value.text) as unknown
-        if (Array.isArray(parsed)) {
-          const map: SqlSchemaMap = {}
-          let count = 0
-          for (const item of parsed as TableInfo[]) {
-            if (!item || typeof item.name !== 'string' || !item.name) continue
-            if (count >= MAX_COMPLETION_TABLES) {
-              truncated = true
-              break
-            }
-            const schemaName = item.schema || 'main'
-            const bucket = (map[schemaName] ??= {})
-            bucket[item.name] = []
-            count += 1
-          }
-          if (count > 0) schema = map
+      const addTable = (schemaName: string, name: string, columns: string[]) => {
+        if (!name) return
+        if (count >= MAX_COMPLETION_TABLES) {
+          truncated = true
+          return
+        }
+        const bucket = (map[schemaName] ??= {})
+        const existing = bucket[name]
+        if (!existing) count += 1
+        // The table resource carries no columns; never overwrite the §52 data.
+        if (!existing || columns.length > 0) bucket[name] = columns
+      }
+
+      let defaultSchema: string | undefined
+      if (schemaResult.status === 'fulfilled') {
+        const page: DataSourceSchema = schemaResult.value
+        defaultSchema = page.schema
+        if (page.truncated) truncated = true
+        for (const table of page.tables) {
+          addTable(
+            page.schema,
+            table.name,
+            table.columns.map((column) => column.name),
+          )
         }
       }
 
-      context = { dbType, schema, truncated }
+      if (tablesResult.status === 'fulfilled') {
+        const parsed = JSON.parse(tablesResult.value.text) as unknown
+        if (Array.isArray(parsed)) {
+          for (const item of parsed as TableInfo[]) {
+            if (!item || typeof item.name !== 'string') continue
+            addTable(item.schema || 'main', item.name, [])
+          }
+        }
+      }
+
+      const schema = Object.keys(map).length > 0 ? map : null
+      context = { dbType, schema, defaultSchema, truncated }
       ttl = SUCCESS_TTL
     } catch {
       context = null

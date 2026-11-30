@@ -47,8 +47,11 @@
                 v-model="model[String(key)]"
                 :db-type="sqlContext?.dbType ?? 'mysql'"
                 :schema="sqlContext?.schema ?? null"
+                :default-schema="sqlContext?.defaultSchema ?? null"
                 :theme="appStore.themeMode"
                 :placeholder="$t('mcp.sqlPlaceholder')"
+                :diagnostic="diagnostic"
+                @statement="currentStatement = $event"
               />
               <div v-if="sqlContext?.truncated" class="hint" data-testid="sql-autocomplete-truncated">
                 {{ $t('mcp.autocompleteTruncated') }}
@@ -114,6 +117,14 @@
         </template>
 
         <a-space>
+          <a-button
+            v-if="hasSql"
+            data-testid="mcp-run-current"
+            :disabled="!model.sql?.trim()"
+            @click="onRunCurrent"
+          >
+            {{ $t('mcp.runCurrent') }}
+          </a-button>
           <a-button type="primary" data-testid="mcp-invoke" :loading="loading" @click="onSubmit">
             {{ $t('mcp.submit') }}
           </a-button>
@@ -212,8 +223,13 @@ const loading = ref(false)
 const result = ref<ToolCallResult | null>(null)
 const error = ref<ClassifiedMcpError | null>(null)
 const model = reactive<Record<string, any>>({})
-/** 当前 SQL 工具的方言 + 表级补全 schema（P1）。 */
+/** 当前 SQL 工具的方言 + 补全 schema（P1/P2）。 */
 const sqlContext = ref<SqlSchemaContext | null>(null)
+const currentStatement = ref<string | null>(null)
+const hasSql = computed(() => Boolean(props.tool?.input_schema?.properties?.sql))
+const diagnostic = computed(() =>
+  precheck.allowed === false ? precheck.reason || t('mcp.precheck.rejected') : null,
+)
 let sqlContextSeq = 0
 
 const copied = ref(false)
@@ -305,6 +321,7 @@ watch(
   (tool) => {
     result.value = null
     error.value = null
+    currentStatement.value = null
     resetPrecheck()
     for (const k of Object.keys(model)) delete model[k]
     if (tool?.input_schema?.properties) {
@@ -367,6 +384,17 @@ async function runPrecheck(dsId: string, sql: string) {
   } finally {
     precheck.loading = false
   }
+}
+
+/** 执行编辑器里选中的语句（无选中则执行光标所在语句）。 */
+async function onRunCurrent() {
+  const statement = currentStatement.value
+  if (!statement) {
+    message.warning(t('mcp.runCurrentEmpty'))
+    return
+  }
+  model.sql = statement
+  await onSubmit()
 }
 
 async function onSubmit() {

@@ -7,6 +7,7 @@ import type {
   DataSourceType,
   TestConnectionResult,
 } from '@/types/datasource'
+import type { DataSourceSchema } from '@/types/sql'
 
 /** 见 docs/interfaces.md §2 / §2.1：datasources 为分页列表，支持白名单排序 */
 export interface DataSourceQuery {
@@ -55,4 +56,12 @@ export function testConnectionPayload(data: DataSourcePayload) {
 
 export function setStatus(id: string, status: DataSourceStatus) {
   return request<DataSource>({ url: `/datasources/${id}`, method: 'patch', data: { status } })
+}
+
+/**
+ * 数据源 schema 元数据（`docs/interfaces.md §52`）：只用于编辑器补全，
+ * 返回表名与列名/类型，不含行数据。服务端缓存 300s。
+ */
+export function getSchema(id: string, params: { schema?: string; cursor?: string; limit?: number } = {}) {
+  return request<DataSourceSchema>({ url: `/datasources/${id}/schema`, method: 'get', params })
 }

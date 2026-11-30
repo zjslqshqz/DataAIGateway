@@ -13,6 +13,7 @@
 use axum::extract::{Extension, Path, Query, State};
 use axum::Json;
 use chrono::Utc;
+use dashmap::DashMap;
 use platform_core::{
     DataSourceStatus, DatabaseType, HealthReport, Permission, PlatformError, TenantContext,
 };
@@ -27,18 +28,33 @@ use platform_datasource::{
 use platform_storage::{DataSourceFilter, DataSourceRecord, DataSourceSort, NewAdminChange};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::json;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::dto::{
     normalize_paging, normalize_tags, parse_sort, parse_tag_filter, DataSourceDto,
-    DataSourceListQuery, DataSourceTestRequest, DataSourceUpsertRequest, SshTunnelUpsert,
-    StatusPatchRequest,
+    DataSourceListQuery, DataSourceSchemaDto, DataSourceSchemaQuery, DataSourceTestRequest,
+    DataSourceUpsertRequest, SchemaColumnDto, SchemaTableDto, SshTunnelUpsert, StatusPatchRequest,
 };
 use crate::handlers::admin_changes::record_change;
 use crate::response::{ApiError, ApiResponse, ApiResult, PageResult};
 use crate::spec::spec_from_record;
 use crate::state::AdminState;
+
+/// §52: editor completion metadata cache (per query shape).
+const SCHEMA_CACHE_TTL: Duration = Duration::from_secs(300);
+const SCHEMA_LIMIT_DEFAULT: u32 = 100;
+const SCHEMA_LIMIT_MAX: u32 = 200;
+const SCHEMA_CACHE_MAX: usize = 512;
+
+struct CachedSchemaPage {
+    at: Instant,
+    value: DataSourceSchemaDto,
+}
+
+static SCHEMA_CACHE: LazyLock<DashMap<String, CachedSchemaPage>> = LazyLock::new(DashMap::new);
 
 /// `GET /api/v1/datasources` — filter by type / status / keyword, paginated,
 /// with live health for every registered source.
@@ -214,6 +230,91 @@ pub async fn delete(
     )
     .await;
     Ok(Json(ApiResponse::ok(())))
+}
+
+/// `GET /api/v1/datasources/:id/schema` — table/column metadata for the SQL
+/// editor's completion (§52). Read-only; cached for 5 minutes per query shape.
+pub async fn schema(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(id): Path<String>,
+    Query(q): Query<DataSourceSchemaQuery>,
+) -> ApiResult<DataSourceSchemaDto> {
+    state.authorize(&ctx, Permission::DatasourceRead)?;
+    tenant_record(&state, &ctx, &id).await?;
+    state.authorize_datasource(&ctx, &id)?;
+
+    let handle = state
+        .registry
+        .get_for_tenant(&ctx.tenant_id, &id)
+        .ok_or_else(|| PlatformError::Internal("data source pool is not ready".into()))?;
+    let limit = q
+        .limit
+        .unwrap_or(SCHEMA_LIMIT_DEFAULT)
+        .clamp(1, SCHEMA_LIMIT_MAX) as usize;
+    let schema = q
+        .schema
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let cursor = q
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let key = format!(
+        "{}\u{1f}{}\u{1f}{schema:?}\u{1f}{cursor:?}\u{1f}{limit}",
+        ctx.tenant_id, id
+    );
+    if let Some(hit) = SCHEMA_CACHE.get(&key) {
+        if hit.at.elapsed() < SCHEMA_CACHE_TTL {
+            return Ok(Json(ApiResponse::ok(hit.value.clone())));
+        }
+    }
+
+    let page = handle
+        .adapter()
+        .inspect_metadata(schema.as_deref(), &[], cursor.as_deref(), limit)
+        .await?;
+    let next_cursor = if page.truncated {
+        page.tables.last().map(|table| table.table.clone())
+    } else {
+        None
+    };
+    let dto = DataSourceSchemaDto {
+        schema: page.schema,
+        tables: page
+            .tables
+            .into_iter()
+            .map(|table| SchemaTableDto {
+                name: table.table,
+                columns: table
+                    .columns
+                    .into_iter()
+                    .map(|column| SchemaColumnDto {
+                        name: column.name,
+                        data_type: column.data_type,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        truncated: page.truncated,
+        next_cursor,
+    };
+
+    if SCHEMA_CACHE.len() >= SCHEMA_CACHE_MAX {
+        SCHEMA_CACHE.retain(|_, entry| entry.at.elapsed() < SCHEMA_CACHE_TTL);
+    }
+    SCHEMA_CACHE.insert(
+        key,
+        CachedSchemaPage {
+            at: Instant::now(),
+            value: dto.clone(),
+        },
+    );
+    Ok(Json(ApiResponse::ok(dto)))
 }
 
 /// `PATCH /api/v1/datasources/:id` — enable / disable. Disabling drops the pool.
