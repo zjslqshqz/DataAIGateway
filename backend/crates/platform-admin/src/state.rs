@@ -94,6 +94,11 @@ impl AdminState {
     pub fn mask_policies(&self) -> platform_storage::MaskPolicyRepo {
         platform_storage::MaskPolicyRepo::new(self.datasources.pool().clone())
     }
+
+    /// Versioned data-source documentation over the same pool (§54).
+    pub fn datasource_docs(&self) -> platform_storage::DatasourceDocRepo {
+        platform_storage::DatasourceDocRepo::new(self.datasources.pool().clone())
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         datasources: DataSourceRepo,

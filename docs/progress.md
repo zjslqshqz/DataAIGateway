@@ -1273,6 +1273,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：移除 schema 端点的 `authorize_datasource` ⇒ `cross_tenant_is_404_and_denied_grant_is_403` FAILED（200 ≠ 403）；移除 `tables=` 过滤（传 `&[]`）⇒ `default_schema_returns_tables_and_columns_with_cursor_pages` FAILED；恢复后均通过。
     - **遗留**：表名目录最多 2,000 张表/100 schema；超出截断。AI widget 未做；TiSQL npm 停在 2024 的 0.0.x，已锁版本并保留纯 CodeMirror 6 回退。**上下文交接状态清单见 `docs/sql-editor-plan.md §0`。**
 
+141. **数据源文档 P1（确定性内核，2026-11-30）**：计划书 `docs/datasource-ai-assist-plan.md`，契约 `interfaces.md §54`。新增迁移 `023_datasource_docs.sql`（`datasource_doc_revisions` + `datasource_doc_tables`，单源唯一 `published` / `generating`，数据源删除级联）；`platform-storage` 新增 `DatasourceDocRepo`（状态机、发布归档旧版、表级文档、僵死生成清扫）。`platform-admin` 新增 `/datasources/{id}/docs*`：异步确定性生成、草稿读取/编辑、发布/归档、`/docs/check` 实时指纹对比；生成只调用 `list_schemas` / `inspect_metadata`，不执行 SQL、不读行、不采样；范围上限 100 schema / 2,000 表，正文 16 KiB、概览 256 KiB，单表文档按 `(schema, table)` 寻址。发布/编辑/生成/归档写 `admin_changes`；服务启动时把超过 30 分钟仍 `generating` 的版本标为 `failed`。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **61 suites / 631 passed / 0 failed**（较基线 623 +8）；真 PG16 `db-tests.sh` **28 suites / 156 passed / 0 failed**（新增 `datasource_docs_repo` 2/2、`datasource_docs_http` 5/5，确认未静默 skip）。
+    - **反向**：移除 `ensure_read` 的 `authorize_datasource` ⇒ 显式数据源拒绝用例返回 200（原 403 断言变红），恢复后通过；数据库 `one_generating` / `one_published` 约束由存储用例覆盖。
+    - **未覆盖**：P1 只有后端，无前端页面、无 MCP `db://<ds>/docs` 资源、无 AI；`/docs/check` 会重新扫描全部可见元数据；未做文档版本自动清理/保留策略；已发布版本不可直接复制为新草稿；`source_fingerprint` 不包含估算行数等易变统计。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

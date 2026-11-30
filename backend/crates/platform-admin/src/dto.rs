@@ -712,6 +712,132 @@ pub struct SchemaTableNameDto {
     pub name: String,
 }
 
+/// `POST /api/v1/datasources/{id}/docs/generate` body (§54.3).
+#[derive(Debug, Default, Deserialize)]
+pub struct DatasourceDocGenerateRequest {
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    #[serde(default)]
+    pub tables: Vec<String>,
+}
+
+/// `GET /api/v1/datasources/{id}/docs` payload (§54.2).
+#[derive(Debug, Serialize)]
+pub struct DatasourceDocsDto {
+    pub published: Option<DocRevisionSummaryDto>,
+    pub latest: Option<DocRevisionSummaryDto>,
+    pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DocRevisionSummaryDto {
+    pub revision_id: String,
+    pub status: String,
+    pub generator: String,
+    pub table_count: i32,
+    pub truncated: bool,
+    pub created_at: DateTime<Utc>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub error: Option<String>,
+}
+
+/// `GET /api/v1/datasources/{id}/docs/revisions/{revision_id}` payload.
+#[derive(Debug, Serialize)]
+pub struct DatasourceDocRevisionDto {
+    pub revision_id: String,
+    pub status: String,
+    pub generator: String,
+    pub source_fingerprint: String,
+    pub overview_md: String,
+    pub table_count: i32,
+    pub truncated: bool,
+    pub model: Option<String>,
+    pub prompt_version: Option<String>,
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub published_at: Option<DateTime<Utc>>,
+    pub tables: Vec<DocTableSummaryDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DocTableSummaryDto {
+    pub schema: String,
+    pub table: String,
+    pub table_type: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DatasourceDocTableDto {
+    pub schema: String,
+    pub table: String,
+    pub content_md: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DatasourceDocTableUpdateRequest {
+    pub content_md: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DatasourceDocCheckDto {
+    pub stale: bool,
+    pub current_fingerprint: String,
+    pub published_fingerprint: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DatasourceDocGenerateDto {
+    pub revision_id: String,
+    pub status: String,
+}
+
+impl DocRevisionSummaryDto {
+    pub fn from_record(record: platform_storage::DocRevision) -> Self {
+        Self {
+            revision_id: record.id,
+            status: record.status,
+            generator: record.generator,
+            table_count: record.table_count,
+            truncated: record.truncated,
+            created_at: record.created_at,
+            published_at: record.published_at,
+            error: record.error,
+        }
+    }
+}
+
+impl DatasourceDocRevisionDto {
+    pub fn from_parts(
+        record: platform_storage::DocRevision,
+        tables: Vec<platform_storage::DocTableSummary>,
+    ) -> Self {
+        Self {
+            revision_id: record.id,
+            status: record.status,
+            generator: record.generator,
+            source_fingerprint: record.source_fingerprint,
+            overview_md: record.overview_md,
+            table_count: record.table_count,
+            truncated: record.truncated,
+            model: record.model,
+            prompt_version: record.prompt_version,
+            error: record.error,
+            created_at: record.created_at,
+            published_at: record.published_at,
+            tables: tables
+                .into_iter()
+                .map(|table| DocTableSummaryDto {
+                    schema: table.schema_name,
+                    table: table.table_name,
+                    table_type: table.table_type,
+                    summary: table.summary,
+                })
+                .collect(),
+        }
+    }
+}
+
 impl DataSourceDto {
     pub fn from_record(record: DataSourceRecord, health: Option<HealthReport>) -> Self {
         let has_password = record.has_password();

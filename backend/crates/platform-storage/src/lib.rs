@@ -23,6 +23,7 @@ pub mod audit;
 pub mod bootstrap;
 pub mod column_mask;
 pub mod datasource;
+pub mod datasource_doc;
 pub mod external_target;
 pub mod mask_policy;
 pub mod page;
@@ -47,6 +48,10 @@ pub use archive::{ArchiveWriter, CSV_HEADER};
 pub use audit::{AuditDaySummary, AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
 pub use column_mask::{ColumnMask, ColumnMaskRepo, MaskStrategy};
 pub use datasource::{DataSourceFilter, DataSourceRecord, DataSourceRepo, DataSourceSort};
+pub use datasource_doc::{
+    ArchiveOutcome, CreateRevisionOutcome, DatasourceDocRepo, DocRevision, DocStatus, DocTable,
+    DocTableSummary, NewDocRevision, NewDocTable, PublishOutcome, UpdateTableOutcome,
+};
 pub use external_target::{
     ExternalTarget, ExternalTargetRepo, ExternalTransport, NewExternalTarget,
 };
@@ -156,6 +161,11 @@ impl Storage {
 
     pub fn column_masks(&self) -> ColumnMaskRepo {
         ColumnMaskRepo::new(self.pool.clone())
+    }
+
+    /// §54: versioned data-source documentation.
+    pub fn datasource_docs(&self) -> DatasourceDocRepo {
+        DatasourceDocRepo::new(self.pool.clone())
     }
 
     /// §30: time-boxed read-only support windows.

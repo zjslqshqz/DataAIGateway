@@ -187,6 +187,18 @@ async fn main() -> anyhow::Result<()> {
     // var is unset), so running it on every replica is harmless.
     ensure_bootstrap_admin(&storage).await;
 
+    // §54: a generation owned by a process that died can never finish. Sweep it
+    // once at startup; the 30-minute threshold leaves live requests alone.
+    match storage
+        .datasource_docs()
+        .fail_stale_generating(platform_admin::handlers::datasource_docs::STALE_GENERATION_SECS)
+        .await
+    {
+        Ok(0) => {}
+        Ok(failed) => warn!(failed, "swept stale data-source documentation generations"),
+        Err(error) => warn!(%error, "could not sweep stale data-source documentation generations"),
+    }
+
     // 启动自检摘要（interfaces §19.2 / §31）：容器日志里一眼看到版本、schema 状态、
     // 时区与角色，便于定位「迁移有没有跑 / 为什么起不来」。正常应为 0/0。
     let pending = storage.pending_migrations().await.unwrap_or_default();

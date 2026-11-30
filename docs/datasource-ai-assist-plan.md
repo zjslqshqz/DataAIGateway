@@ -1,6 +1,6 @@
 # 数据源 AI 辅助计划书：文档生成与敏感字段建议
 
-> 日期 2026-11-30 · 状态：**P0 计划评审**（未改代码、未冻结契约）
+> 日期 2026-11-30 · 状态：**P1 后端确定性内核已落地**（P2 前端/MCP、P3 掩码建议、P4 AI 未开始）
 > 关联：`docs/interfaces.md §12/§12.1`（MCP resources/prompts）、`§25`（列级脱敏）、`§37`（脱敏策略集）、`§52/§53`（schema 元数据）；`docs/sql-editor-plan.md`
 > 结论：**不做编辑器内 AI widget**。AI 辅助放在数据源侧：生成可发布、可复用的数据源文档，并通过 MCP 暴露；同时基于表结构给出敏感字段掩码建议。两者都以「只读元数据、人工确认、默认不自动改配置」为前提。
 
@@ -356,6 +356,8 @@ CREATE TABLE datasource_doc_tables (
 - 不改 `interfaces.md` 冻结段，不写 `progress.md` 已实现条目。
 
 ### P1：确定性文档内核（backend + contract）
+
+> 状态：2026-11-30 已落地（后端；前端/MCP/AI 未做）。证据见 `docs/progress.md §7 #141`。
 
 - 先冻结 `interfaces.md §54`（文档 API、状态机、权限、错误码、上限）。
 - 迁移 `023_datasource_docs.sql` + `platform-storage` repo + 真 PG 测试。

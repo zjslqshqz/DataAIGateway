@@ -89,6 +89,34 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::datasource::table_catalog),
         )
         .route(
+            "/api/v1/datasources/{id}/docs",
+            get(handlers::datasource_docs::index),
+        )
+        .route(
+            "/api/v1/datasources/{id}/docs/generate",
+            post(handlers::datasource_docs::generate),
+        )
+        .route(
+            "/api/v1/datasources/{id}/docs/check",
+            post(handlers::datasource_docs::check),
+        )
+        .route(
+            "/api/v1/datasources/{id}/docs/revisions/{revision_id}",
+            get(handlers::datasource_docs::revision),
+        )
+        .route(
+            "/api/v1/datasources/{id}/docs/revisions/{revision_id}/tables/{schema}/{table}",
+            get(handlers::datasource_docs::table).put(handlers::datasource_docs::update_table),
+        )
+        .route(
+            "/api/v1/datasources/{id}/docs/revisions/{revision_id}/publish",
+            post(handlers::datasource_docs::publish),
+        )
+        .route(
+            "/api/v1/datasources/{id}/docs/revisions/{revision_id}/archive",
+            post(handlers::datasource_docs::archive),
+        )
+        .route(
             "/api/v1/mcp/external",
             get(handlers::mcp::list_external).post(handlers::mcp::create_external),
         )
@@ -215,6 +243,29 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/datasources/{id}/test"),
     ("GET", "/api/v1/datasources/{id}/schema"),
     ("GET", "/api/v1/datasources/{id}/tables"),
+    ("GET", "/api/v1/datasources/{id}/docs"),
+    ("POST", "/api/v1/datasources/{id}/docs/generate"),
+    ("POST", "/api/v1/datasources/{id}/docs/check"),
+    (
+        "GET",
+        "/api/v1/datasources/{id}/docs/revisions/{revision_id}",
+    ),
+    (
+        "GET",
+        "/api/v1/datasources/{id}/docs/revisions/{revision_id}/tables/{schema}/{table}",
+    ),
+    (
+        "PUT",
+        "/api/v1/datasources/{id}/docs/revisions/{revision_id}/tables/{schema}/{table}",
+    ),
+    (
+        "POST",
+        "/api/v1/datasources/{id}/docs/revisions/{revision_id}/publish",
+    ),
+    (
+        "POST",
+        "/api/v1/datasources/{id}/docs/revisions/{revision_id}/archive",
+    ),
     ("GET", "/api/v1/mcp/external"),
     ("POST", "/api/v1/mcp/external"),
     ("DELETE", "/api/v1/mcp/external/{id}"),
@@ -282,6 +333,38 @@ mod tests {
     #[test]
     fn sql_precheck_route_is_registered() {
         assert!(ADMIN_ROUTES.contains(&("POST", "/api/v1/mcp/sql/precheck")));
+    }
+
+    /// §54: documentation CRUD, publish/archive and live drift check.
+    #[test]
+    fn datasource_docs_routes_are_registered() {
+        for route in [
+            ("GET", "/api/v1/datasources/{id}/docs"),
+            ("POST", "/api/v1/datasources/{id}/docs/generate"),
+            ("POST", "/api/v1/datasources/{id}/docs/check"),
+            (
+                "GET",
+                "/api/v1/datasources/{id}/docs/revisions/{revision_id}",
+            ),
+            (
+                "GET",
+                "/api/v1/datasources/{id}/docs/revisions/{revision_id}/tables/{schema}/{table}",
+            ),
+            (
+                "PUT",
+                "/api/v1/datasources/{id}/docs/revisions/{revision_id}/tables/{schema}/{table}",
+            ),
+            (
+                "POST",
+                "/api/v1/datasources/{id}/docs/revisions/{revision_id}/publish",
+            ),
+            (
+                "POST",
+                "/api/v1/datasources/{id}/docs/revisions/{revision_id}/archive",
+            ),
+        ] {
+            assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
+        }
     }
 
     /// §5.3: the four user-management endpoints (t11) must be registered.

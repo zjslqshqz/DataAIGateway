@@ -3686,3 +3686,201 @@ Query：
 - 真 PG/SQLite：返回默认与非默认 schema 的表；`tables` 排序稳定；截断上限生效。
 - 跨租户 404、无授权 403、无池 500。
 - 反向：删除 schema 循环中的非默认 schema ⇒ 非默认表名消失；去掉 tenant/授权条件 ⇒ 跨租户用例变红。
+
+## 54. 数据源文档（2026-11-30 冻结，additive）
+
+> 用途：把数据源元数据整理成可审核、可发布、可由 MCP 复用的文档。**P1 只实现确定性生成**（不调用模型）；AI 增强是后续 additive 扩展，不改变本节状态机、权限与发布语义。
+> 计划书：`docs/datasource-ai-assist-plan.md`。本节只冻结形状与语义，实现按 P1 切片推进。
+
+### 54.1 存储与状态机
+
+迁移 `023_datasource_docs.sql`：
+
+```sql
+CREATE TABLE datasource_doc_revisions (
+    id                 TEXT PRIMARY KEY,
+    tenant_id          TEXT NOT NULL,
+    datasource_id      TEXT NOT NULL,
+    status             TEXT NOT NULL CHECK (status IN ('generating','draft','published','archived','failed')),
+    source_fingerprint TEXT NOT NULL,
+    overview_md        TEXT NOT NULL DEFAULT '',
+    table_count        INTEGER NOT NULL DEFAULT 0,
+    truncated          BOOLEAN NOT NULL DEFAULT FALSE,
+    generator          TEXT NOT NULL CHECK (generator IN ('deterministic','ai')),
+    model              TEXT,
+    prompt_version     TEXT,
+    error              TEXT,
+    created_by         TEXT,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    published_at       TIMESTAMPTZ,
+    published_by       TEXT
+);
+
+CREATE INDEX datasource_doc_revisions_lookup
+    ON datasource_doc_revisions (tenant_id, datasource_id, created_at DESC);
+
+CREATE UNIQUE INDEX datasource_doc_one_published
+    ON datasource_doc_revisions (tenant_id, datasource_id)
+    WHERE status = 'published';
+
+CREATE UNIQUE INDEX datasource_doc_one_generating
+    ON datasource_doc_revisions (tenant_id, datasource_id)
+    WHERE status = 'generating';
+
+CREATE TABLE datasource_doc_tables (
+    revision_id TEXT NOT NULL REFERENCES datasource_doc_revisions(id) ON DELETE CASCADE,
+    schema_name TEXT NOT NULL,
+    table_name  TEXT NOT NULL,
+    table_type  TEXT,
+    summary     TEXT NOT NULL DEFAULT '',
+    content_md  TEXT NOT NULL,
+    PRIMARY KEY (revision_id, schema_name, table_name)
+);
+```
+
+- `schema_name` 用空串表示「无 schema / 默认 schema」，不允许 NULL。
+- `generator`：P1 只写 `deterministic`；`ai` 预留给后续 AI 增强。
+- 状态迁移：
+  - `generating → draft | failed`
+  - `draft → published | archived`
+  - `published → archived`（仅在同一数据源发布新版本时，事务内自动发生；`archive` 端点不允许直接归档当前 published）
+  - `failed → archived`（清理）
+- 同一数据源最多一个 `published`、一个 `generating`；由上面的 partial unique index 保证。
+- 发布版本不可编辑；编辑已发布文档必须先基于它生成/复制新草稿，P1 不提供复制端点。
+- 文档只存元数据与人工编辑文本；**不得存行数据、样例值、连接串、凭证或模型 Key**。
+
+### 54.2 端点
+
+基路径：`/api/v1/datasources/{id}/docs`。
+
+| 方法 | 路径 | 权限 | 语义 |
+|---|---|---|---|
+| GET | `/docs` | `datasource:read` + 数据源 grant | 已发布版本摘要 + 最近版本摘要 + 持久化 stale |
+| POST | `/docs/generate` | `datasource:write` + 数据源 grant | `202 {revision_id,status:"generating"}`；后台确定性生成 |
+| GET | `/docs/revisions/{revision_id}` | `datasource:read` + 数据源 grant | 版本元数据 + 全部表摘要（不含正文） |
+| GET | `/docs/revisions/{revision_id}/tables/{schema}/{table}` | `datasource:read` + 数据源 grant | 单表正文 |
+| PUT | `/docs/revisions/{revision_id}/tables/{schema}/{table}` | `datasource:write` + 数据源 grant | 仅 `draft` 可改；body `{content_md}` |
+| POST | `/docs/revisions/{revision_id}/publish` | `datasource:write` + 数据源 grant | 仅 `draft`；旧 published 自动 archived |
+| POST | `/docs/revisions/{revision_id}/archive` | `datasource:write` + 数据源 grant | 仅 `draft` / `failed`；published ⇒ 409 |
+| POST | `/docs/check` | `datasource:read` + 数据源 grant | 重新采集当前元数据并计算指纹；不创建版本 |
+
+`GET /docs` 成功 `data`：
+
+```json
+{
+  "published": {
+    "revision_id": "rev-1",
+    "status": "published",
+    "generator": "deterministic",
+    "table_count": 12,
+    "truncated": false,
+    "created_at": "2026-11-30T08:00:00Z",
+    "published_at": "2026-11-30T08:05:00Z"
+  },
+  "latest": {
+    "revision_id": "rev-2",
+    "status": "draft",
+    "generator": "deterministic",
+    "table_count": 12,
+    "truncated": false,
+    "created_at": "2026-11-30T09:00:00Z",
+    "published_at": null,
+    "error": null
+  },
+  "stale": true
+}
+```
+
+- `published` / `latest` 无记录时为 `null`；`latest` 按 `created_at DESC, id DESC` 取最近一版（任意状态）。
+- `stale` 是**持久化比较**：存在 `published`，且 `latest` 不是它本身、`latest.source_fingerprint != published.source_fingerprint` 时为 `true`；否则 `false`。它不声称反映「尚未生成过的表结构变化」——需要实时判断时调用 `POST /docs/check`。
+- 摘要不返回 `overview_md` 和表正文，避免列表接口过大。
+
+`GET /docs/revisions/{revision_id}` 成功 `data`：
+
+```json
+{
+  "revision_id": "rev-2",
+  "status": "draft",
+  "generator": "deterministic",
+  "source_fingerprint": "sha256:...",
+  "overview_md": "# Data source ...",
+  "table_count": 2,
+  "truncated": false,
+  "model": null,
+  "prompt_version": null,
+  "error": null,
+  "created_at": "2026-11-30T09:00:00Z",
+  "published_at": null,
+  "tables": [
+    { "schema": "public", "table": "users", "table_type": "BASE TABLE", "summary": "users: 6 columns" }
+  ]
+}
+```
+
+- `tables` 按 `(schema, table)` 升序，最多 2,000 条；只含摘要，不放大正文。
+- `GET .../tables/{schema}/{table}` 返回 `{schema,table,content_md}`；`schema` 段为空时用 `_` 表示（例如 `/_/users` 表示无 schema 的 `users`）。
+- `PUT .../tables/{schema}/{table}` body `{ "content_md": "..." }`：trim 后非空、≤16 KiB；非 `draft` ⇒ 409；表不存在 ⇒ 404。
+- 发布成功返回 `GET /docs/revisions/{revision_id}` 同形状（`status=published`）。
+
+`POST /docs/check` 成功 `data`：
+
+```json
+{
+  "stale": true,
+  "current_fingerprint": "sha256:...",
+  "published_fingerprint": "sha256:..."
+}
+```
+
+- 无 `published` 时 `stale=true`、`published_fingerprint=null`。
+- 采集失败（无池、适配器错误）⇒ 500；跨租户/未知源 ⇒ 404。
+
+### 54.3 生成语义与上限
+
+`POST /docs/generate` body（均可选）：
+
+```json
+{ "schemas": ["public"], "tables": ["users", "orders"] }
+```
+
+- `schemas`：trim、去重、最多 100；省略 = 全部可见 schema。
+- `tables`：trim、去重、最多 2,000；在所选 schema 内按表名过滤；省略 = 全部表。
+- 生成范围共用的硬上限：最多 **100 schema / 2,000 张表**；超出置 `truncated=true` 并停止继续采集。
+- `schemas` / `tables` 有值但最终没有匹配到任何表 ⇒ **400 `no tables matched`**，不创建版本。
+- 生成只调用 `list_schemas` / `inspect_metadata`（内部 `list_tables` + `describe_table`），不执行 SQL、不读行、不采样。
+- 任一 schema / 表采集失败 ⇒ 该版本 `failed`，`error` 记录简要原因；不落半成品 `draft`。
+- 后台任务在返回 `202` 后运行；同一数据源已有 `generating` ⇒ 409。进程重启后，启动 sweeper 将超过 **30 分钟**仍为 `generating` 的版本标为 `failed`，`error = "generation interrupted"`。
+- `source_fingerprint` 对以下内容排序后做 SHA-256：schema、表名、表类型、列名、类型、可空、默认值、主键、列注释、索引、外键；**不纳入** `estimated_rows` 等易变统计。
+- 确定性文档必须包含：数据源概览、每张表的限定名、表类型、估算行数（有则展示）、列（名称/类型/可空/默认值/注释）、主键、索引、外键。正文格式由实现决定，但不得包含行数据。
+
+### 54.4 授权与错误
+
+- 所有端点先判租户归属（跨租户 / 未知数据源 ⇒ **404**），再判 `datasource` grant（拒绝 ⇒ **403**），再判操作权限（`datasource:read` / `datasource:write`）。
+- 数据源连接池未就绪：生成 / check ⇒ **500**；读取已存文档不依赖连接池，仍可 200。
+- 版本不存在或不属于该数据源/租户 ⇒ **404**。
+- 状态不允许的操作（编辑非 draft、归档 published、发布非 draft）⇒ **409**。
+- 同源已有 `generating` ⇒ **409**。
+- 请求范围无效（空匹配、超长正文、非法 schema/table 名）⇒ **400**。
+- 写入成功后记录 `AdminChangeRepo`：`datasource.docs.generate` / `datasource.docs.publish` / `datasource.docs.archive` / `datasource.docs.edit`；只记录版本 id、表数、状态，不记录文档正文。
+
+### 54.5 兼容性
+
+- 纯新增表、端点与 DTO；不改现有数据源 CRUD、§52/§53、MCP tools、掩码与执行路径。
+- 无文档时所有旧行为不变；`GET /docs` 返回 `published=null, latest=null, stale=false`。
+- MCP 资源暴露在后续 P2 追加；P1 只提供管理 API，草稿不会出现在任何 MCP 视图中。
+- 不新增配置项；P1 不调用模型。
+
+### 54.6 验收与反向
+
+- 真 PG16：SQLite/PG 数据源生成 → 轮询至 `draft` → 表摘要/正文存在 → 编辑 → 发布 → 旧 published 归档；`GET /docs` 返回新 published。
+- 真 PG16：`schemas` / `tables` 过滤只生成指定范围；空匹配 ⇒ 400；超过 2,000 表 ⇒ `truncated=true`。
+- 真 PG16：同源并发生成 ⇒ 第二个 409；`failed` 版本可归档；`published` 直接归档 ⇒ 409。
+- 跨租户 ⇒ 404；显式数据源 grant 拒绝 ⇒ 403；无池生成 ⇒ 500；读取已存文档不受无池影响。
+- `POST /docs/check`：发布后改表结构 ⇒ `stale=true`；未改结构 ⇒ `false`。
+- 反向：
+  - 去掉 `tenant_id` 条件 ⇒ 跨租户用例变红。
+  - 去掉 `data source grant` 校验 ⇒ 403 用例变红。
+  - 发布时不把旧 published 归档 ⇒ 唯一 published 用例变红。
+  - 去掉 `status='draft'` 条件 ⇒ 编辑/发布已归档版本用例变红。
+  - 去掉 `one_generating` 唯一约束或 409 映射 ⇒ 并发生成用例变红。
+  - 生成时写入半成品 draft ⇒ 采集失败用例变红。
