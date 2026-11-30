@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
+use futures_util::StreamExt;
 use platform_core::{DatabaseType, HealthReport, PlatformError};
 use secrecy::ExposeSecret;
 use tokio::sync::Mutex;
@@ -179,10 +180,19 @@ impl DataSourceHandle {
     }
 }
 
+/// §48.1: upper bound on concurrent health probes issued by one
+/// `health_check_all` pass. Bounds load on both the control plane and the
+/// target databases when many sources are unreachable.
+pub const HEALTH_CHECK_CONCURRENCY: usize = 4;
+
 /// Thread-safe registry of live data sources. Cloning shares the same map.
 #[derive(Clone)]
 pub struct DataSourceRegistry {
     handles: Arc<DashMap<String, DataSourceHandle>>,
+    /// §48.1: last known health per source id. Written by probes, read by the
+    /// request path (`cached_health`) so an unreachable source never blocks a
+    /// list/detail response.
+    health: Arc<DashMap<String, HealthReport>>,
     version_ttl: Duration,
 }
 
@@ -190,6 +200,7 @@ impl Default for DataSourceRegistry {
     fn default() -> Self {
         Self {
             handles: Arc::new(DashMap::new()),
+            health: Arc::new(DashMap::new()),
             version_ttl: DEFAULT_SERVER_VERSION_TTL,
         }
     }
@@ -208,6 +219,8 @@ impl DataSourceRegistry {
     }
 
     pub fn register(&self, handle: DataSourceHandle) {
+        // §48.1: a (re)built pool invalidates the previous snapshot.
+        self.health.remove(&handle.id);
         self.handles.insert(handle.id.clone(), handle);
     }
 
@@ -216,7 +229,26 @@ impl DataSourceRegistry {
     }
 
     pub fn remove(&self, id: &str) -> Option<DataSourceHandle> {
+        self.health.remove(id);
         self.handles.remove(id).map(|(_, h)| h)
+    }
+
+    /// §48.1: last known health for `id`, or `None` before the first probe (or
+    /// after a rebuild). Pure in-memory; never touches the database, so callers
+    /// on the request path cannot be stalled by an unreachable source.
+    pub fn cached_health(&self, id: &str) -> Option<HealthReport> {
+        if !self.handles.contains_key(id) {
+            return None;
+        }
+        self.health.get(id).map(|entry| entry.value().clone())
+    }
+
+    /// §48.1: publish a fresh report (e.g. after `POST /datasources/{id}/test`).
+    /// Ignored when the source is no longer registered.
+    pub fn record_health(&self, id: &str, report: HealthReport) {
+        if self.handles.contains_key(id) {
+            self.health.insert(id.to_string(), report);
+        }
     }
 
     pub fn contains(&self, id: &str) -> bool {
@@ -261,7 +293,9 @@ impl DataSourceRegistry {
         // full DB timeout first. The prefix lets operators tell the two apart.
         if let Some(tunnel) = handle.tunnel() {
             if let crate::tunnel::TunnelState::Down { reason } = tunnel.state().await {
-                return Ok(HealthReport::unhealthy(format!("ssh_tunnel: {reason}")));
+                let report = HealthReport::unhealthy(format!("ssh_tunnel: {reason}"));
+                self.record_health(id, report.clone());
+                return Ok(report);
             }
         }
         let started = Instant::now();
@@ -275,24 +309,30 @@ impl DataSourceRegistry {
         })
         .await;
         let elapsed = started.elapsed().as_millis() as u64;
-        Ok(match probe {
+        let report = match probe {
             Ok(Ok(version)) => HealthReport::healthy(elapsed).with_server_version(version),
             Ok(Err(e)) => HealthReport::unhealthy(e.to_string()),
             Err(_) => HealthReport::unhealthy("health check timed out after 5s".to_string()),
-        })
+        };
+        self.record_health(id, report.clone());
+        Ok(report)
     }
 
-    /// Probe every registered data source.
+    /// Probe every registered data source with bounded concurrency (§48.1) so a
+    /// few unreachable sources cannot make the 15s reporter run back-to-back.
     pub async fn health_check_all(&self) -> Vec<(String, HealthReport)> {
-        let mut out = Vec::new();
-        for id in self.ids() {
-            let report = self
-                .health_check(&id)
-                .await
-                .unwrap_or_else(|e| HealthReport::unhealthy(e.to_string()));
-            out.push((id, report));
-        }
-        out
+        let ids = self.ids();
+        futures_util::stream::iter(ids)
+            .map(|id| async move {
+                let report = self
+                    .health_check(&id)
+                    .await
+                    .unwrap_or_else(|e| HealthReport::unhealthy(e.to_string()));
+                (id, report)
+            })
+            .buffer_unordered(HEALTH_CHECK_CONCURRENCY)
+            .collect()
+            .await
     }
 
     /// Resolve the credential, open the pool and register the adapter.
@@ -875,5 +915,185 @@ mod tests {
             assert!(result.is_err());
         }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    use crate::adapter::{QueryLimits, StatementOutcome};
+    use platform_core::{QueryResult, SearchResult, TableInfo, TableSchema};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Minimal adapter that records how many probes are in flight at once.
+    struct CountingAdapter {
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
+        pings: Arc<AtomicUsize>,
+        delay: Duration,
+    }
+
+    #[async_trait::async_trait]
+    impl DatabaseAdapter for CountingAdapter {
+        fn db_type(&self) -> DatabaseType {
+            DatabaseType::Sqlite
+        }
+
+        async fn ping(&self) -> Result<(), PlatformError> {
+            self.pings.fetch_add(1, Ordering::SeqCst);
+            let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(current, Ordering::SeqCst);
+            tokio::time::sleep(self.delay).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn list_schemas(&self) -> Result<Vec<String>, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn list_tables(
+            &self,
+            _schema: Option<&str>,
+        ) -> Result<Vec<TableInfo>, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn describe_table(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+        ) -> Result<TableSchema, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn execute_readonly(
+            &self,
+            _sql: &str,
+            _limits: QueryLimits,
+        ) -> Result<QueryResult, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn execute_statement(
+            &self,
+            _sql: &str,
+            _expect_rows: bool,
+            _max_bytes: usize,
+        ) -> Result<StatementOutcome, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn begin_session(
+            &self,
+        ) -> Result<Box<dyn crate::adapter::StatementSession>, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn sample_data(
+            &self,
+            _schema: Option<&str>,
+            _table: &str,
+            _limit: usize,
+        ) -> Result<QueryResult, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+
+        async fn search_schema(&self, _keyword: &str) -> Result<Vec<SearchResult>, PlatformError> {
+            unreachable!("not used by health tests")
+        }
+    }
+
+    fn handle_with(id: &str, adapter: Arc<dyn DatabaseAdapter>) -> DataSourceHandle {
+        DataSourceHandle {
+            id: id.to_string(),
+            tenant_id: "t1".to_string(),
+            db_type: DatabaseType::Sqlite,
+            readonly: true,
+            allowed_schemas: Vec::new(),
+            fingerprint: format!("fp-{id}"),
+            key_version: None,
+            adapter,
+            write_adapter: None,
+            write_pool_capacity: 0,
+            tunnel: None,
+            version_cache: Arc::new(Mutex::new(VersionCache::new(Duration::from_secs(300)))),
+        }
+    }
+
+    /// §48.1 reverse guard: cached reads never call the adapter, and a rebuild
+    /// or removal drops the snapshot so a stale verdict cannot leak.
+    #[tokio::test]
+    async fn cached_health_never_probes_and_is_cleared_on_register_and_remove() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let pings = Arc::new(AtomicUsize::new(0));
+        let adapter: Arc<dyn DatabaseAdapter> = Arc::new(CountingAdapter {
+            active: active.clone(),
+            max_active: peak.clone(),
+            pings: pings.clone(),
+            delay: Duration::ZERO,
+        });
+        let registry = DataSourceRegistry::new();
+        registry.register(handle_with("ds", adapter));
+
+        assert!(
+            registry.cached_health("ds").is_none(),
+            "no probe has happened yet"
+        );
+        let report = registry.health_check("ds").await.unwrap();
+        assert_eq!(report.status, platform_core::HealthStatus::Healthy);
+        assert_eq!(pings.load(Ordering::SeqCst), 1);
+
+        for _ in 0..5 {
+            assert!(registry.cached_health("ds").is_some());
+        }
+        assert_eq!(
+            pings.load(Ordering::SeqCst),
+            1,
+            "cache reads must not touch the database"
+        );
+
+        // Re-registering (pool rebuild) invalidates the old snapshot.
+        let rebuilt: Arc<dyn DatabaseAdapter> = Arc::new(CountingAdapter {
+            active,
+            max_active: peak,
+            pings: pings.clone(),
+            delay: Duration::ZERO,
+        });
+        registry.register(handle_with("ds", rebuilt));
+        assert!(
+            registry.cached_health("ds").is_none(),
+            "rebuild must invalidate the snapshot"
+        );
+
+        // Removing a source drops its snapshot too.
+        assert!(registry.health_check("ds").await.is_ok());
+        assert!(registry.cached_health("ds").is_some());
+        registry.remove("ds");
+        assert!(registry.cached_health("ds").is_none());
+    }
+
+    /// §48.1: `health_check_all` must overlap probes, but only up to the fixed
+    /// bound — serial ⇒ peak 1, unbounded ⇒ peak 8.
+    #[tokio::test]
+    async fn health_check_all_is_bounded() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let registry = DataSourceRegistry::new();
+        for i in 0..8 {
+            let adapter: Arc<dyn DatabaseAdapter> = Arc::new(CountingAdapter {
+                active: active.clone(),
+                max_active: peak.clone(),
+                pings: Arc::new(AtomicUsize::new(0)),
+                delay: Duration::from_millis(30),
+            });
+            registry.register(handle_with(&format!("ds{i}"), adapter));
+        }
+
+        let reports = registry.health_check_all().await;
+        assert_eq!(reports.len(), 8);
+        let observed = peak.load(Ordering::SeqCst);
+        assert!(observed >= 2, "probing ran serially (peak={observed})");
+        assert!(
+            observed <= HEALTH_CHECK_CONCURRENCY,
+            "probing was unbounded (peak={observed})"
+        );
     }
 }
