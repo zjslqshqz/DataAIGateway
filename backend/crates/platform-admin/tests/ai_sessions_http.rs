@@ -423,6 +423,7 @@ async fn seed_published_doc(
     datasource_id: &str,
     overview: &str,
     summary: &str,
+    body: &str,
 ) {
     let revision = format!("rev-{}", &uid()[..10]);
     sqlx::query(
@@ -440,10 +441,11 @@ async fn seed_published_doc(
     sqlx::query(
         "INSERT INTO datasource_doc_tables \
          (revision_id, schema_name, table_name, table_type, summary, content_md) \
-         VALUES ($1, 'public', 'users', 'BASE TABLE', $2, '# users')",
+         VALUES ($1, 'public', 'users', 'BASE TABLE', $2, $3)",
     )
     .bind(&revision)
     .bind(summary)
+    .bind(body)
     .execute(pool)
     .await
     .expect("insert doc table");
@@ -653,7 +655,15 @@ async fn published_docs_are_injected_into_the_system_prompt() {
     ensure_tenant(&pool).await;
     let ds = format!("ai-doc-ds-{}", &uid()[..8]);
     insert_source(&pool, TEST_TENANT, &ds).await;
-    seed_published_doc(&pool, TEST_TENANT, &ds, "OVERVIEW-MARKER", "SUMMARY-MARKER").await;
+    seed_published_doc(
+        &pool,
+        TEST_TENANT,
+        &ds,
+        "OVERVIEW-MARKER",
+        "SUMMARY-MARKER",
+        "TABLE-BODY-MARKER",
+    )
+    .await;
 
     let mut replies = VecDeque::new();
     replies.push_back(AiChatReply {
@@ -676,7 +686,13 @@ async fn published_docs_are_injected_into_the_system_prompt() {
         "POST",
         "/api/v1/ai/sessions",
         &token,
-        Some(json!({ "title": "docs", "context": { "datasource_ids": [ds.clone()] } })),
+        Some(json!({
+            "title": "docs",
+            "context": {
+                "datasource_ids": [ds.clone()],
+                "tables": [{ "schema": "public", "table": "users" }]
+            }
+        })),
     )
     .await;
     assert_eq!(status.as_u16(), 201, "{body}");
@@ -703,6 +719,7 @@ async fn published_docs_are_injected_into_the_system_prompt() {
     assert!(system.contains("Published documentation"), "{system}");
     assert!(system.contains("OVERVIEW-MARKER"), "{system}");
     assert!(system.contains("SUMMARY-MARKER"), "{system}");
+    assert!(system.contains("TABLE-BODY-MARKER"), "{system}");
 
     let _ = call(
         &harness.app,

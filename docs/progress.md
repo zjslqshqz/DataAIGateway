@@ -1355,6 +1355,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 666 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **10/10**（新增 StreamingBackend：两段 delta 顺序下发、最终消息拼接为 `hello`）。
     - **未覆盖**：provider 非 SSE/异常帧的容错（未知字段忽略，解析失败按 `ai_invalid_response`）；浏览器流式 e2e。
 
+159. **AI 上下文表级文档正文注入（2026-12-01，Issue #359 / §57.5）**：`context.tables` 选中的表若存在已发布文档，正文（`content_md`，单表 ≤4 KiB、最多 10 张表）随数据源概览一起注入 system prompt；总预算仍 ≤12 KiB，只含元数据。
+    - **验证**：fmt/clippy 全绿；`cargo test --workspace` **65 suites / 666 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **10/10**（文档用例新增 `TABLE-BODY-MARKER` 断言）。
+    - **未覆盖**：表文档正文的 token 预算细化（按字节封顶）；浏览器流式 e2e。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

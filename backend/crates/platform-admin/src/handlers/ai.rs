@@ -117,6 +117,7 @@ async fn collect_docs_context(
     const MAX_OVERVIEW: usize = 4 * 1024;
     const MAX_TABLES: usize = 50;
     const MAX_TABLE_SUMMARY: usize = 300;
+    const MAX_TABLE_DOCS: usize = 10;
 
     let Some(ids) = context
         .get("datasource_ids")
@@ -124,6 +125,24 @@ async fn collect_docs_context(
     else {
         return String::new();
     };
+    // Explicitly selected tables get their published body injected (§57.5);
+    // the context shape has no datasource id, so every selected source is
+    // probed for a matching `(schema, table)` document.
+    let selected_tables: Vec<(String, String)> = context
+        .get("tables")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some((
+                        item.get("schema")?.as_str()?.to_string(),
+                        item.get("table")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let repo = state.datasource_docs();
     let mut out = String::new();
     for id in ids.iter().filter_map(serde_json::Value::as_str).take(5) {
@@ -148,6 +167,20 @@ async fn collect_docs_context(
                         truncate_text(table.summary.trim(), MAX_TABLE_SUMMARY)
                     ));
                 }
+            }
+        }
+        for (schema, table) in selected_tables.iter().take(MAX_TABLE_DOCS) {
+            if out.len() + block.len() >= MAX_TOTAL {
+                break;
+            }
+            if let Ok(Some(doc)) = repo
+                .get_table(&ctx.tenant_id, id, &revision.id, schema, table)
+                .await
+            {
+                block.push_str(&format!(
+                    "\n### Table `{schema}.{table}`\n{}\n",
+                    truncate_text(doc.content_md.trim(), MAX_OVERVIEW)
+                ));
             }
         }
         let remaining = MAX_TOTAL.saturating_sub(out.len());
