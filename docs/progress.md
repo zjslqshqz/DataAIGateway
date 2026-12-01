@@ -1436,6 +1436,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **修复**：`frontend/src/views/mcp-tools/index.vue` 同样启用 `table-modal` 与 `tree-max-height="420px"`，两处 Schema 浏览器体验一致；共享组件本身无改动。
     - **验证**：反向用例先在未启用属性的页面上 FAIL（内部滚动高度 `0`），恢复后 e2e `04-mcp-tools` **2 passed**；`pnpm verify` **EXIT=0**；截图确认树内滚动与结构弹窗。后端与契约无变更。
 
+177. **v0.0.16 本地发布（2026-12-01）**：在 v0.0.15 基础上纳入四处 UI 修复（#394 文档抽屉按钮固定、#395 AI 助手空会话状态、#396 SQL 编辑器 Schema 浏览器滚动/结构弹窗、#397 MCP 工具页对齐）。
+    - **发布**：版本对齐 v0.0.16（release PR #398，合并后自动 tag `v0.0.16` → `09a3bfa`）；本地 amd64 构建直推 `app:v0.0.16-amd64`（digest `sha256:86ce8be8…`），trivy（HIGH/CRITICAL、`--ignore-unfixed`）**0 vulnerabilities**；合成 `v0.0.16` / `latest`（digest `sha256:94f33eab…`，仅 `linux/amd64`）。镜像内 `platform-cli --version` = `0.0.16`。
+    - **验证**：`release-check` OK；四处修复的前端 `pnpm verify` 与 e2e（`27` 2/2、`30` 5/5、`29` 2/2、`04` 2/2）均通过；回滚点：发布前 `latest` digest `sha256:01269687…`。
+    - **未覆盖**：arm64 多架构（本次按决定仅 amd64）；真集群拉取。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
