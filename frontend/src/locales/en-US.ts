@@ -36,6 +36,7 @@ export default {
     dashboard: 'Dashboard',
     usage: 'Usage',
     datasource: 'Data Sources',
+    sqlEditor: 'SQL Editor',
     mcpTools: 'MCP Tools',
     mcpResources: 'Resources',
     mcpPrompts: 'Prompts',
@@ -50,6 +51,13 @@ export default {
     apiKeys: 'Agent keys',
     tenants: 'Tenants',
     platform: 'Platform Overview',
+  },
+  sqlEditor: {
+    pick: 'Select a data source',
+    execute: 'Run',
+    precheckPassed: 'Precheck passed',
+    precheckRejected: 'Rejected by read-only guard',
+    empty: 'Pick a data source and type SQL to run',
   },
   usage: {
     title: 'Usage',

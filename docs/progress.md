@@ -1308,6 +1308,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿；e2e `28-mask-suggestions` 新增断言 `.ant-table-body` 的 `max-height: 360px`（去掉 `scroll.y` 即变红）。
     - **未覆盖**：极小屏下的弹窗自适应（沿用 AntD 默认）。
 
+148. **独立 SQL 编辑器 P1a（只读，2026-12-01，Issue #359 / 计划 §2）**：左侧菜单新增 `/sql-editor`。数据源下拉（深链 `?ds=` 自动选中）+ 复用 `SchemaBrowser` 的库表树/结构、复用 `components/SqlEditor`（TiSQLEditor + `useSqlSchema` 按需列补全）、只读预检标签与行内诊断、`<ds>_execute_query` 执行与结果表格（复制）、执行历史（localStorage `utils/sqlHistory`，一键载入）。
+    - **复用接口**：§53 表名目录、§52 列元数据、§8.1 预检、§15 工具调用镜像；结果截断/游标沿用 §19.1；**无新增 wire 端点**，契约 §15.4（UI 约定）。
+    - **验证**：`pnpm verify` 五项全绿（format/lint/stylelint/type-check/build）；e2e `29-sql-editor` **1 passed（3.6s）**（选源 → 预检通过 → 执行 → 结果 alpha/beta → 历史记录）。
+    - **未覆盖**：多标签草稿与「执行选中语句」（P1b）；写工具模式（P2，需 §20 四重门）；表结构交互沿用 SchemaBrowser 的单击选择（未单独做双击手势）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

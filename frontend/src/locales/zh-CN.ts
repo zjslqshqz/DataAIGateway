@@ -36,6 +36,7 @@ export default {
     dashboard: '仪表盘',
     usage: '用量统计',
     datasource: '数据源管理',
+    sqlEditor: 'SQL 编辑器',
     mcpTools: 'MCP 工具',
     mcpResources: '资源浏览',
     mcpPrompts: '提示词试跑',
@@ -50,6 +51,13 @@ export default {
     apiKeys: 'Agent 密钥',
     tenants: '租户管理',
     platform: '平台概览',
+  },
+  sqlEditor: {
+    pick: '选择数据源',
+    execute: '执行',
+    precheckPassed: '预检通过',
+    precheckRejected: '预检拒绝',
+    empty: '选择数据源，输入 SQL 后执行',
   },
   usage: {
     title: '用量统计',

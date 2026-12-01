@@ -40,6 +40,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.datasource', hidden: true },
       },
       {
+        path: 'sql-editor',
+        name: 'sql-editor',
+        component: () => import('@/views/sql-editor/index.vue'),
+        meta: { title: 'menu.sqlEditor', icon: 'CodeOutlined' },
+      },
+      {
         path: 'mcp-tools',
         name: 'mcp-tools',
         component: () => import('@/views/mcp-tools/index.vue'),
