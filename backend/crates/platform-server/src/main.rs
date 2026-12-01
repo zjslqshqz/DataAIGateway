@@ -418,6 +418,11 @@ async fn main() -> anyhow::Result<()> {
         cfg.ai.session_enabled,
         cfg.ai.allow_data_tools,
     )
+    // §57: model client; `None` ⇒ message endpoint answers 409 ai_not_configured.
+    .with_ai_backend(
+        platform_admin::ai::AiClient::from_env()
+            .map(|client| Arc::new(client) as Arc<dyn platform_admin::ai::AiChatBackend>),
+    )
     // Lets POST/DELETE /api/v1/mcp/external refresh the federated tool list
     // before responding (§18.3).
     .with_federation(federation.clone());

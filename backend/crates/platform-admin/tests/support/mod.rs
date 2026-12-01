@@ -134,12 +134,35 @@ pub fn build_state_with_identity(
     grants: GrantStore,
     identity: Arc<dyn IdentityGuard>,
 ) -> Harness {
-    build_state_inner(pool, grants, identity, None)
+    build_state_inner(pool, grants, identity, None, None)
 }
 
 /// §57: the same harness with the AI session workspace switched on.
 pub fn build_state_with_ai(pool: PgPool, grants: GrantStore, enabled: bool) -> Harness {
-    build_state_inner(pool, grants, Arc::new(NoopIdentity), Some((enabled, false)))
+    build_state_inner(
+        pool,
+        grants,
+        Arc::new(NoopIdentity),
+        Some((enabled, false)),
+        None,
+    )
+}
+
+/// §57: harness with AI enabled and a scripted model backend attached.
+pub fn build_state_with_ai_backend(
+    pool: PgPool,
+    grants: GrantStore,
+    enabled: bool,
+    allow_data_tools: bool,
+    backend: Option<Arc<dyn platform_admin::ai::AiChatBackend>>,
+) -> Harness {
+    build_state_inner(
+        pool,
+        grants,
+        Arc::new(NoopIdentity),
+        Some((enabled, allow_data_tools)),
+        backend,
+    )
 }
 
 fn build_state_inner(
@@ -147,6 +170,7 @@ fn build_state_inner(
     grants: GrantStore,
     identity: Arc<dyn IdentityGuard>,
     ai: Option<(bool, bool)>,
+    ai_backend: Option<Arc<dyn platform_admin::ai::AiChatBackend>>,
 ) -> Harness {
     let auth = AuthService::new(JWT_SECRET, 3600);
     let registry = Arc::new(DataSourceRegistry::new());
@@ -193,11 +217,13 @@ fn build_state_inner(
     .with_support_sessions(platform_storage::SupportSessionRepo::new(pool.clone()));
 
     if let Some((enabled, allow_data_tools)) = ai {
-        state = state.with_ai_sessions(
-            platform_storage::AiSessionRepo::new(pool.clone()),
-            enabled,
-            allow_data_tools,
-        );
+        state = state
+            .with_ai_sessions(
+                platform_storage::AiSessionRepo::new(pool.clone()),
+                enabled,
+                allow_data_tools,
+            )
+            .with_ai_backend(ai_backend);
     }
 
     let app = build_router(state.clone());

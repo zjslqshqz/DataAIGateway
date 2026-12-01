@@ -98,8 +98,39 @@ pub(crate) struct AiMaskJudgement {
     pub reason: String,
 }
 
+/// One tool invocation requested by the model (§57.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiToolCallRequest {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+}
+
+/// One assistant turn: text and/or tool calls.
+#[derive(Debug, Clone, Default)]
+pub struct AiChatReply {
+    pub content: Option<String>,
+    pub tool_calls: Vec<AiToolCallRequest>,
+}
+
+/// Minimal chat backend the session orchestrator talks to. Implemented by
+/// [`AiClient`] in production; tests inject a scripted backend.
+#[async_trait::async_trait]
+pub trait AiChatBackend: Send + Sync {
+    async fn complete(
+        &self,
+        messages: Vec<Value>,
+        tools: Vec<Value>,
+    ) -> Result<AiChatReply, AiError>;
+
+    /// Per-message input ceiling (`PLATFORM_AI_MAX_INPUT_CHARS`).
+    fn max_input_chars(&self) -> usize {
+        DEFAULT_MAX_INPUT_CHARS
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AiError {
+pub enum AiError {
     #[error("AI request timed out or is unreachable")]
     Timeout,
     #[error("AI provider returned HTTP {0}")]
@@ -109,7 +140,7 @@ pub(crate) enum AiError {
 }
 
 impl AiError {
-    pub(crate) fn code(&self) -> &'static str {
+    pub fn code(&self) -> &'static str {
         match self {
             AiError::Timeout => "ai_timeout",
             AiError::Http(_) => "ai_http_error",
@@ -119,7 +150,7 @@ impl AiError {
 }
 
 #[derive(Clone)]
-pub(crate) struct AiClient {
+pub struct AiClient {
     config: AiConfig,
     http: reqwest::Client,
 }
@@ -135,6 +166,13 @@ impl AiClient {
 
     pub(crate) fn model(&self) -> &str {
         self.config.model()
+    }
+
+    /// Production constructor from `PLATFORM_AI_*`; `None` = unconfigured
+    /// (the session endpoints answer `409 ai_not_configured`).
+    pub fn from_env() -> Option<Self> {
+        let config = AiConfig::from_env()?;
+        Self::new(config).ok()
     }
 
     pub(crate) async fn enrich_docs(
@@ -242,6 +280,70 @@ impl AiClient {
     }
 }
 
+#[async_trait::async_trait]
+impl AiChatBackend for AiClient {
+    async fn complete(
+        &self,
+        messages: Vec<Value>,
+        tools: Vec<Value>,
+    ) -> Result<AiChatReply, AiError> {
+        let mut body = json!({
+            "model": self.config.model,
+            "temperature": 0,
+            "messages": messages,
+        });
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools);
+        }
+        let response = self
+            .http
+            .post(format!("{}/chat/completions", self.config.base_url))
+            .bearer_auth(&self.config.api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() {
+                    AiError::Timeout
+                } else {
+                    AiError::Http(0)
+                }
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(AiError::Http(status.as_u16()));
+        }
+        let body: ChatResponse = response
+            .json()
+            .await
+            .map_err(|_| AiError::InvalidResponse)?;
+        let choice = body
+            .choices
+            .into_iter()
+            .next()
+            .ok_or(AiError::InvalidResponse)?;
+        let tool_calls = choice
+            .message
+            .tool_calls
+            .unwrap_or_default()
+            .into_iter()
+            .map(|call| AiToolCallRequest {
+                id: call.id,
+                name: call.function.name,
+                arguments: serde_json::from_str(&call.function.arguments).unwrap_or(Value::Null),
+            })
+            .collect();
+        Ok(AiChatReply {
+            content: choice.message.content,
+            tool_calls,
+        })
+    }
+
+    fn max_input_chars(&self) -> usize {
+        self.config.max_input_chars
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatResponse {
     #[serde(default)]
@@ -257,6 +359,23 @@ struct ChatChoice {
 struct ChatMessage {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<ChatToolCall>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatToolCall {
+    #[serde(default)]
+    id: String,
+    function: ChatFunction,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatFunction {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    arguments: String,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

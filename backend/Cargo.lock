@@ -3657,6 +3657,7 @@ dependencies = [
  "chrono",
  "csv",
  "dashmap",
+ "futures-util",
  "platform-auth",
  "platform-core",
  "platform-datasource",

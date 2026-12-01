@@ -264,3 +264,468 @@ pub async fn delete_template(
     }
     Ok(StatusCode::NO_CONTENT)
 }
+
+// ---------------------------------------------------------------------------
+// §57.4: SSE message endpoint + tool orchestration
+// ---------------------------------------------------------------------------
+
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::time::Instant;
+
+use axum::response::sse::{Event, KeepAlive, Sse};
+use futures_util::Stream;
+use platform_core::PlatformError;
+use platform_gateway::{GatewayError, McpRouter, ToolDescriptor};
+use platform_storage::NewToolCall;
+use tokio::sync::mpsc;
+
+use crate::ai::AiChatBackend;
+use crate::dto_ai::AiMessageRequest;
+
+/// Metadata-only tools allowed by default (§57.5).
+const AI_METADATA_TOOLS: &[&str] = &[
+    "list_schemas",
+    "list_tables",
+    "describe_table",
+    "inspect_metadata",
+    "schema_snapshot",
+    "search_schema",
+    "search_schema_page",
+];
+/// Data tools only with `ai.allow_data_tools` (§57.5).
+const AI_DATA_TOOLS: &[&str] = &["execute_query", "sample_data"];
+const MAX_TOOL_CALLS_PER_MESSAGE: usize = 8;
+const MAX_MESSAGES_PER_SESSION: usize = 200;
+
+fn not_configured() -> ApiError {
+    ApiError {
+        status: 409,
+        code: 409,
+        message: "ai_not_configured".into(),
+        ..ApiError::default()
+    }
+}
+
+fn message_limit() -> ApiError {
+    ApiError {
+        status: 409,
+        code: 409,
+        message: "ai_message_limit_reached".into(),
+        ..ApiError::default()
+    }
+}
+
+fn builtin_prompt(id: &str) -> Option<&'static str> {
+    BUILTIN_TEMPLATES
+        .iter()
+        .find(|(template_id, _, _)| *template_id == id)
+        .map(|(_, _, prompt)| *prompt)
+}
+
+async fn resolve_prompt(
+    repo: &platform_storage::AiSessionRepo,
+    tenant_id: &str,
+    requested: Option<&str>,
+) -> Result<String, ApiError> {
+    match requested {
+        Some(id) if id.starts_with("builtin:") => builtin_prompt(id)
+            .map(str::to_string)
+            .ok_or_else(template_missing),
+        Some(id) => repo
+            .get_template(tenant_id, id)
+            .await?
+            .map(|template| template.system_prompt)
+            .ok_or_else(template_missing),
+        None => Ok(builtin_prompt("builtin:default")
+            .unwrap_or("You are a database assistant.")
+            .to_string()),
+    }
+}
+
+/// Split `<ds>_<tool>`; `search_schema_page` must win over `search_schema` and
+/// the write tool is recognised even though it is not in `BASE_TOOLS`.
+fn base_tool_of(name: &str) -> Option<(&str, &str)> {
+    let mut candidates: Vec<&str> = platform_mcp_server::BASE_TOOLS.to_vec();
+    candidates.push(platform_mcp_server::WRITE_TOOL);
+    candidates.sort_by_key(|tool| std::cmp::Reverse(tool.len()));
+    for base in candidates {
+        if let Some(prefix) = name.strip_suffix(base) {
+            if let Some(id) = prefix.strip_suffix('_') {
+                if !id.is_empty() {
+                    return Some((id, base));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Keep only the §57.5 allow-list. The write tool is never offered.
+fn select_tools(
+    descriptors: Vec<ToolDescriptor>,
+    datasource_ids: &[String],
+    allow_data_tools: bool,
+) -> Vec<ToolDescriptor> {
+    descriptors
+        .into_iter()
+        .filter(|descriptor| {
+            let Some((id, base)) = base_tool_of(&descriptor.name) else {
+                return false;
+            };
+            if base == platform_mcp_server::WRITE_TOOL {
+                return false;
+            }
+            let permitted = AI_METADATA_TOOLS.contains(&base)
+                || (allow_data_tools && AI_DATA_TOOLS.contains(&base));
+            if !permitted {
+                return false;
+            }
+            datasource_ids.is_empty() || datasource_ids.iter().any(|wanted| wanted == id)
+        })
+        .collect()
+}
+
+fn openai_tools(selected: &[ToolDescriptor]) -> Vec<serde_json::Value> {
+    selected
+        .iter()
+        .map(|descriptor| {
+            serde_json::json!({
+                "type": "function",
+                "function": {
+                    "name": descriptor.name,
+                    "description": descriptor.description,
+                    "parameters": descriptor.input_schema,
+                }
+            })
+        })
+        .collect()
+}
+
+fn truncate_text(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+fn sse(event: &str, data: serde_json::Value) -> Event {
+    Event::default().event(event).data(data.to_string())
+}
+
+struct Orchestration {
+    repo: platform_storage::AiSessionRepo,
+    backend: Arc<dyn AiChatBackend>,
+    router: Arc<McpRouter>,
+    ctx: TenantContext,
+    tenant_id: String,
+    user_id: String,
+    session_id: String,
+    user_seq: i64,
+    prompt: String,
+    content: String,
+    tools: Vec<serde_json::Value>,
+    tx: mpsc::Sender<Event>,
+}
+
+async fn run_orchestration(o: Orchestration) {
+    use serde_json::json;
+
+    let started = Instant::now();
+    let mut messages = vec![
+        json!({ "role": "system", "content": o.prompt }),
+        json!({ "role": "user", "content": o.content }),
+    ];
+    let mut calls = 0usize;
+
+    loop {
+        let reply = match o.backend.complete(messages.clone(), o.tools.clone()).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                let _ =
+                    o.tx.send(sse(
+                        "error",
+                        json!({ "code": error.code(), "message": error.to_string() }),
+                    ))
+                    .await;
+                return;
+            }
+        };
+
+        if !reply.tool_calls.is_empty() {
+            let assistant_calls: Vec<serde_json::Value> = reply
+                .tool_calls
+                .iter()
+                .map(|call| {
+                    json!({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": call.arguments.to_string(),
+                        }
+                    })
+                })
+                .collect();
+            messages.push(json!({
+                "role": "assistant",
+                "content": reply.content,
+                "tool_calls": assistant_calls,
+            }));
+
+            for call in reply.tool_calls {
+                if calls >= MAX_TOOL_CALLS_PER_MESSAGE {
+                    let _ =
+                        o.tx.send(sse(
+                            "error",
+                            json!({
+                                "code": "ai_tool_call_limit",
+                                "message": "too many tool calls in one message",
+                            }),
+                        ))
+                        .await;
+                    return;
+                }
+                let _ =
+                    o.tx.send(sse(
+                        "tool_call",
+                        json!({
+                            "call_index": calls,
+                            "tool": call.name,
+                            "arguments": call.arguments,
+                        }),
+                    ))
+                    .await;
+
+                let outcome = o
+                    .router
+                    .dispatch(&call.name, call.arguments.clone(), &o.ctx)
+                    .await;
+                let (status, excerpt, error) = match outcome {
+                    Ok(value) => {
+                        let text = serde_json::to_string(&value).unwrap_or_default();
+                        ("ok", Some(truncate_text(&text, 4096)), None)
+                    }
+                    Err(GatewayError::Platform(PlatformError::Forbidden)) => {
+                        ("denied", None, Some("forbidden".to_string()))
+                    }
+                    Err(error) => ("error", None, Some(truncate_text(&error.to_string(), 1024))),
+                };
+
+                let _ = o
+                    .repo
+                    .append_tool_call(
+                        &o.session_id,
+                        &NewToolCall {
+                            message_seq: o.user_seq,
+                            call_index: calls as i32,
+                            tool_name: &call.name,
+                            arguments: call.arguments.clone(),
+                            status,
+                            result_excerpt: excerpt.as_deref(),
+                            error: error.as_deref(),
+                        },
+                    )
+                    .await;
+                let _ =
+                    o.tx.send(sse(
+                        "tool_result",
+                        json!({ "call_index": calls, "status": status, "error": error }),
+                    ))
+                    .await;
+
+                let content_for_model = excerpt
+                    .or_else(|| error.clone())
+                    .unwrap_or_else(|| "{}".to_string());
+                messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": content_for_model,
+                }));
+                calls += 1;
+            }
+            continue;
+        }
+
+        let text = reply.content.unwrap_or_default();
+        if text.trim().is_empty() {
+            let _ =
+                o.tx.send(sse(
+                    "error",
+                    json!({
+                        "code": "ai_invalid_response",
+                        "message": "assistant returned no content",
+                    }),
+                ))
+                .await;
+            return;
+        }
+        let seq = match o
+            .repo
+            .append_message(&o.session_id, "assistant", &text)
+            .await
+        {
+            Ok(seq) => seq,
+            Err(_) => {
+                let _ =
+                    o.tx.send(sse(
+                        "error",
+                        json!({ "code": "internal_error", "message": "failed to persist reply" }),
+                    ))
+                    .await;
+                return;
+            }
+        };
+        let _ = o.tx.send(sse("delta", json!({ "text": text }))).await;
+        let _ =
+            o.tx.send(sse(
+                "done",
+                json!({
+                    "message_seq": seq,
+                    "duration_ms": started.elapsed().as_millis() as u64,
+                    "tool_calls": calls,
+                }),
+            ))
+            .await;
+        let _ = o.repo.touch(&o.tenant_id, &o.user_id, &o.session_id).await;
+        return;
+    }
+}
+
+pub async fn post_message(
+    State(state): State<AdminState>,
+    Extension(ctx): Extension<TenantContext>,
+    Path(id): Path<String>,
+    Json(req): Json<AiMessageRequest>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    state.authorize(&ctx, Permission::ToolCall)?;
+    let repo = state.ai().ok_or_else(disabled)?.clone();
+    let backend = state.ai_backend.clone().ok_or_else(not_configured)?;
+    let user = require_user(&ctx)?;
+    let Some(session) = repo.get(&ctx.tenant_id, &user, &id).await? else {
+        return Err(session_missing());
+    };
+
+    let content = req.content.trim().to_string();
+    if content.is_empty() {
+        return Err(ApiError::bad_request("content must not be empty"));
+    }
+    if content.chars().count() > backend.max_input_chars() {
+        return Err(ApiError::bad_request("message is too long"));
+    }
+    if repo.list_messages(&id).await?.len() >= MAX_MESSAGES_PER_SESSION {
+        return Err(message_limit());
+    }
+
+    let prompt = resolve_prompt(&repo, &ctx.tenant_id, req.prompt_template_id.as_deref()).await?;
+    let datasource_ids: Vec<String> = session
+        .context
+        .get("datasource_ids")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let tools = if req.use_tools.unwrap_or(true) {
+        let selected = select_tools(
+            state.mcp.list_tools(&ctx),
+            &datasource_ids,
+            state.ai_allow_data_tools,
+        );
+        openai_tools(&selected)
+    } else {
+        Vec::new()
+    };
+
+    let user_seq = repo.append_message(&id, "user", &content).await?;
+    let _ = repo.touch(&ctx.tenant_id, &user, &id).await;
+
+    let (tx, rx) = mpsc::channel::<Event>(32);
+    let orchestration = Orchestration {
+        repo: repo.clone(),
+        backend,
+        router: state.mcp.clone(),
+        ctx: ctx.clone(),
+        tenant_id: ctx.tenant_id.clone(),
+        user_id: user,
+        session_id: id,
+        user_seq,
+        prompt,
+        content,
+        tools,
+        tx,
+    };
+    tokio::spawn(run_orchestration(orchestration));
+
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv()
+            .await
+            .map(|event| (Ok::<_, Infallible>(event), rx))
+    });
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn descriptor(name: &str) -> ToolDescriptor {
+        ToolDescriptor {
+            name: name.to_string(),
+            description: String::new(),
+            input_schema: json!({ "type": "object" }),
+            output_schema: None,
+        }
+    }
+
+    #[test]
+    fn default_tool_set_is_metadata_only_and_never_write() {
+        let descriptors = vec![
+            descriptor("ds_list_tables"),
+            descriptor("ds_describe_table"),
+            descriptor("ds_search_schema_page"),
+            descriptor("ds_execute_query"),
+            descriptor("ds_sample_data"),
+            descriptor("ds_execute_statement"),
+            descriptor("other_list_tables"),
+        ];
+        let selected = select_tools(descriptors, &["ds".to_string()], false);
+        let names: Vec<&str> = selected.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "ds_list_tables",
+                "ds_describe_table",
+                "ds_search_schema_page"
+            ]
+        );
+    }
+
+    #[test]
+    fn data_tools_require_the_flag_and_write_is_always_excluded() {
+        let descriptors = vec![
+            descriptor("ds_execute_query"),
+            descriptor("ds_sample_data"),
+            descriptor("ds_execute_statement"),
+        ];
+        let selected = select_tools(descriptors, &[], true);
+        let names: Vec<&str> = selected.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["ds_execute_query", "ds_sample_data"]);
+    }
+
+    #[test]
+    fn empty_selection_means_all_datasources() {
+        let descriptors = vec![descriptor("a_list_tables"), descriptor("b_list_tables")];
+        let selected = select_tools(descriptors, &[], false);
+        assert_eq!(selected.len(), 2);
+    }
+}

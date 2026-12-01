@@ -103,6 +103,16 @@ fn validate_context(context: &Value) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// `POST /api/v1/ai/sessions/{id}/messages`.
+#[derive(Debug, Deserialize)]
+pub struct AiMessageRequest {
+    pub content: String,
+    #[serde(default)]
+    pub prompt_template_id: Option<String>,
+    #[serde(default)]
+    pub use_tools: Option<bool>,
+}
+
 /// `GET /api/v1/ai/sessions` query.
 #[derive(Debug, Deserialize)]
 pub struct AiSessionListQuery {

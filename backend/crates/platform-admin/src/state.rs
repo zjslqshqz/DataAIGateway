@@ -88,6 +88,9 @@ pub struct AdminState {
     pub ai_sessions: Option<AiSessionRepo>,
     pub ai_session_enabled: bool,
     pub ai_allow_data_tools: bool,
+    /// §57: model client. `None` = unconfigured; the message endpoint answers
+    /// `409 ai_not_configured`.
+    pub ai_backend: Option<Arc<dyn crate::ai::AiChatBackend>>,
 }
 
 impl AdminState {
@@ -162,7 +165,15 @@ impl AdminState {
             ai_sessions: None,
             ai_session_enabled: false,
             ai_allow_data_tools: false,
+            ai_backend: None,
         }
+    }
+
+    /// Attach the §57 model client (production: `AiClient::from_env`). Without
+    /// it the message endpoint answers `409 ai_not_configured`.
+    pub fn with_ai_backend(mut self, backend: Option<Arc<dyn crate::ai::AiChatBackend>>) -> Self {
+        self.ai_backend = backend;
+        self
     }
 
     /// Attach the §57 AI workspace. `session_enabled = false` keeps every

@@ -1331,6 +1331,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 658 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **5/5**（开关 404、归属隔离、上下文校验/上限、会话上限、模板 CRUD/内置/重名）；`db-tests.sh` 增加该套件。
     - **未覆盖**：SSE 消息端点与工具编排；前端工作台（下一 PR）。
 
+153. **AI 会话 SSE 消息端点与工具编排（2026-12-01，Issue #359 / §57.4–§57.5）**：新增 `POST /api/v1/ai/sessions/{id}/messages`（SSE：`delta` / `tool_call` / `tool_result` / `error` / `done`）。`AiChatBackend` 抽象（生产 `AiClient` 走 OpenAI tools 协议，测试注入脚本后端），`AiClient::from_env` 接入 `AdminState::with_ai_backend`（未配置 ⇒ 409 `ai_not_configured`）。
+    - **语义**：会话归属 / 消息数 ≤200 / 输入长度按 `PLATFORM_AI_MAX_INPUT_CHARS` 校验；默认工具集仅元数据（`execute_query` / `sample_data` 需 `ai.allow_data_tools`，`execute_statement` 永不开放）；工具以调用者身份经 `McpRouter::dispatch` 执行（租户/授权/QPS/配额/审计沿用），结果截断 4096 后记录并回填模型；单条消息最多 8 次工具调用（超限发 `error ai_tool_call_limit`）；工具被拒（403）记为 `denied` 并继续；助手回复落库后发 `delta` + `done`。
+    - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 663 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **7/7**（新增：未配置 409、SSE 流转与落库断言）；`select_tools` 单测 **3/3**（默认仅元数据、数据工具需开关、写工具恒排除）。
+    - **未覆盖**：上游模型 token 级流式（当前上游一次性返回，下游以单个 `delta` 事件下发）；§54 文档正文自动注入（当前仅会话 context 快照）；前端工作台。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

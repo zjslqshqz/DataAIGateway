@@ -229,6 +229,10 @@ pub fn build_router(state: AdminState) -> Router {
             get(handlers::ai::get_session).delete(handlers::ai::delete_session),
         )
         .route(
+            "/api/v1/ai/sessions/{id}/messages",
+            post(handlers::ai::post_message),
+        )
+        .route(
             "/api/v1/ai/prompt-templates",
             get(handlers::ai::list_templates).post(handlers::ai::create_template),
         )
@@ -342,6 +346,7 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/ai/sessions"),
     ("GET", "/api/v1/ai/sessions/{id}"),
     ("DELETE", "/api/v1/ai/sessions/{id}"),
+    ("POST", "/api/v1/ai/sessions/{id}/messages"),
     ("GET", "/api/v1/ai/prompt-templates"),
     ("POST", "/api/v1/ai/prompt-templates"),
     ("PUT", "/api/v1/ai/prompt-templates/{id}"),
@@ -385,6 +390,7 @@ mod tests {
             ("POST", "/api/v1/ai/sessions"),
             ("GET", "/api/v1/ai/sessions/{id}"),
             ("DELETE", "/api/v1/ai/sessions/{id}"),
+            ("POST", "/api/v1/ai/sessions/{id}/messages"),
             ("GET", "/api/v1/ai/prompt-templates"),
             ("POST", "/api/v1/ai/prompt-templates"),
             ("PUT", "/api/v1/ai/prompt-templates/{id}"),

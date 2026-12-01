@@ -358,3 +358,177 @@ async fn prompt_templates_crud_builtin_and_duplicate() {
     assert_eq!(status.as_u16(), 409);
     assert_eq!(body["message"], "ai_prompt_template_builtin");
 }
+
+// ---------------------------------------------------------------------------
+// §57.4 SSE message endpoint (scripted model backend)
+// ---------------------------------------------------------------------------
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use platform_admin::ai::{AiChatBackend, AiChatReply, AiError, AiToolCallRequest};
+use support::build_state_with_ai_backend;
+
+struct ScriptedBackend {
+    replies: Mutex<VecDeque<AiChatReply>>,
+}
+
+#[async_trait::async_trait]
+impl AiChatBackend for ScriptedBackend {
+    async fn complete(
+        &self,
+        _messages: Vec<Value>,
+        _tools: Vec<Value>,
+    ) -> Result<AiChatReply, AiError> {
+        Ok(self.replies.lock().unwrap().pop_front().unwrap_or_default())
+    }
+}
+
+async fn call_raw(
+    app: &Router,
+    method: &str,
+    path: &str,
+    bearer: &str,
+    body: Option<Value>,
+) -> (StatusCode, String, String) {
+    let builder = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {bearer}"));
+    let request = match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
+        None => builder.body(Body::empty()),
+    }
+    .expect("request should build");
+    let response = app
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router should respond");
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body should collect");
+    (
+        status,
+        content_type,
+        String::from_utf8_lossy(&bytes).to_string(),
+    )
+}
+
+#[tokio::test]
+async fn message_requires_a_configured_model() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
+    let token = token_for(&harness, &format!("ai-nomodel-{}", &uid()[..8]));
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "title": "s" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"].as_str().unwrap().to_string();
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/ai/sessions/{id}/messages"),
+        &token,
+        Some(json!({ "content": "hello" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 409, "{body}");
+    assert_eq!(body["message"], "ai_not_configured");
+}
+
+#[tokio::test]
+async fn sse_streams_tool_call_then_reply() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+
+    let mut replies = VecDeque::new();
+    replies.push_back(AiChatReply {
+        content: None,
+        tool_calls: vec![AiToolCallRequest {
+            id: "call-1".into(),
+            name: "ds_list_tables".into(),
+            arguments: json!({ "schema": "public" }),
+        }],
+    });
+    replies.push_back(AiChatReply {
+        content: Some("done".into()),
+        tool_calls: Vec::new(),
+    });
+    let backend: Arc<dyn AiChatBackend> = Arc::new(ScriptedBackend {
+        replies: Mutex::new(replies),
+    });
+    let harness =
+        build_state_with_ai_backend(pool.clone(), GrantStore::new(), true, false, Some(backend));
+    let token = token_for(&harness, &format!("ai-sse-{}", &uid()[..8]));
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "title": "sse" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"].as_str().unwrap().to_string();
+
+    let (status, content_type, stream) = call_raw(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/ai/sessions/{id}/messages"),
+        &token,
+        Some(json!({ "content": "list tables" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{stream}");
+    assert!(
+        content_type.starts_with("text/event-stream"),
+        "{content_type}"
+    );
+    assert!(stream.contains("event: tool_call"), "{stream}");
+    assert!(stream.contains("event: tool_result"), "{stream}");
+    assert!(stream.contains("\"status\":\"error\""), "{stream}");
+    assert!(stream.contains("event: delta"), "{stream}");
+    assert!(stream.contains("\"done\""), "{stream}");
+    assert!(stream.contains("event: done"), "{stream}");
+
+    let (status, detail) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{detail}");
+    let messages = detail["data"]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2, "{detail}");
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[1]["content"], "done");
+    let calls = detail["data"]["tool_calls"].as_array().unwrap();
+    assert_eq!(calls.len(), 1, "{detail}");
+    assert_eq!(calls[0]["tool_name"], "ds_list_tables");
+    assert_eq!(calls[0]["status"], "error");
+}
