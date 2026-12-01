@@ -38,8 +38,10 @@ export function update(id: string, data: DataSourcePayload) {
   return request<DataSource>({ url: `/datasources/${id}`, method: 'put', data })
 }
 
+// Issue #359: deployments behind proxies that reject DELETE use the POST
+// alias, which has identical semantics. The DELETE route stays for API users.
 export function remove(id: string) {
-  return request<void>({ url: `/datasources/${id}`, method: 'delete' })
+  return request<void>({ url: `/datasources/${id}/delete`, method: 'post' })
 }
 
 export function testConnection(id: string) {

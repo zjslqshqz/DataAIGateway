@@ -33,6 +33,13 @@ pub fn build_router(state: AdminState) -> Router {
                 .patch(handlers::datasource::set_status)
                 .delete(handlers::datasource::delete),
         )
+        // Issue #359: some deployments sit behind proxies that reject `DELETE`
+        // (405 before the request reaches us); this alias has identical
+        // permissions, cascade cleanup and response shape.
+        .route(
+            "/api/v1/datasources/{id}/delete",
+            post(handlers::datasource::delete),
+        )
         .route(
             "/api/v1/datasources/{id}/column-masks",
             get(handlers::column_masks::list).put(handlers::column_masks::replace),

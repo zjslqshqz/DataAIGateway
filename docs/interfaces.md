@@ -1033,6 +1033,9 @@ pub struct ForeignKeyInfo { pub name: Option<String>, pub columns: Vec<String>,
 - `role_grants` 里 `kind = 'tool'`（跨源）与 `'operation'` **不清理**。
 - 说明：上述表仍**不设外键**（§10/§11 的理由不变），改用显式清理达成同等效果。
 - 存量孤儿 `column_masks` 由一次性数据清理迁移处理（§5.4.2，`020`）；不改 wire 形状。
+- **POST 别名（2026-12-01 增补，additive，Issue #359）**：`POST /api/v1/datasources/{id}/delete` 与
+  `DELETE /api/v1/datasources/{id}` **完全等价**（同样的 `datasource:write` 校验、同一级联清理、同一响应与 404 语义），
+  供**禁用了 `DELETE` 方法**的前置代理 / 网关环境使用；原 DELETE 路由保留，既有调用方不受影响。
 - 归属：本批 `platform-storage/**` 临时划给 **be-admin**（be-storage 缺位，§14 同步注记）。
 
 ### 16.2 工具 `output_schema`（Agent 侧可靠性）

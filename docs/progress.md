@@ -1298,6 +1298,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：临时移除两处 `BigDecimal` 分支 ⇒ PG 与 MySQL 用例均 FAILED（`left: Null, right: String("399.5")`），恢复后转绿。
     - **未覆盖**：`money` / 区间 / 枚举等少见类型；SQLite 的 NUMERIC affinity 本就以 INTEGER/REAL 存储，无需改动。
 
+146. **数据源删除 POST 别名（2026-12-01，Issue #359）**：现场反馈「数据源不可达时删除报 405」。本地用当前版本复现：不可达数据源（端口 1）的 `DELETE /api/v1/datasources/{id}` 仍 **200** 删除成功（级联只依赖元数据库，不探测目标库），重复删除 404——后端没有 405 生成点，405 来自部署链路中**禁用 `DELETE` 方法**的前置代理。
+    - **修复**：新增 `POST /api/v1/datasources/{id}/delete` 别名，与 DELETE 完全等价（同 `datasource:write`、同级联清理、同 404）；前端 `dsApi.remove` 改走别名，原 DELETE 保留。契约 `interfaces.md §16.1`（additive）。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；真 PG16 `platform-admin --test datasource_http` **7/7**（新增 `post_delete_alias_removes_the_datasource`）；前端 `pnpm verify` 五项全绿。
+    - **反向**：移除别名路由 ⇒ 该用例 FAILED（`left: 404, right: 200`），恢复后转绿。
+    - **未覆盖**：代理层 405 无法在仓库内复现，别名是兼容手段。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

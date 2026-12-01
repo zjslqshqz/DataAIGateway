@@ -143,6 +143,45 @@ async fn cross_tenant_datasource_id_is_409_without_takeover() {
         .expect("cleanup tenant");
 }
 
+/// Issue #359: deployments behind proxies that reject `DELETE` use the POST
+/// alias, which must delete exactly like the original route. Removing the
+/// alias makes this request answer 405, so the assertion is not vacuous.
+#[tokio::test]
+async fn post_delete_alias_removes_the_datasource() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let admin = harness
+        .auth
+        .issue_token("b359-user", TEST_TENANT, Role::Admin, Vec::new())
+        .expect("issue admin token");
+    let id = format!(
+        "b359-ds-{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    );
+    insert_source(&pool, TEST_TENANT, &id).await;
+
+    let (status, envelope) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/datasources/{id}/delete"),
+        &admin,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "post alias: {envelope}");
+
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM datasources WHERE id = $1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .expect("count rows");
+    assert_eq!(remaining, 0, "alias must delete the row");
+}
+
 // ---------------------------------------------------------------------------
 // §46 SSH tunnel over the HTTP surface
 // ---------------------------------------------------------------------------
