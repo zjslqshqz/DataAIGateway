@@ -108,16 +108,6 @@
               <a-empty v-else :description="$t('docs.selectTable')" />
             </a-col>
           </a-row>
-
-          <a-popconfirm
-            v-if="revision.status === 'draft'"
-            :title="$t('docs.publishConfirm')"
-            @confirm="onPublish"
-          >
-            <a-button type="primary" data-testid="docs-publish" :loading="publishing">
-              {{ $t('docs.publish') }}
-            </a-button>
-          </a-popconfirm>
         </template>
 
         <a-empty v-else :description="$t('docs.empty')">
@@ -127,6 +117,16 @@
         </a-empty>
       </a-spin>
     </a-space>
+
+    <template v-if="revision?.status === 'draft'" #footer>
+      <div class="drawer-footer">
+        <a-popconfirm :title="$t('docs.publishConfirm')" @confirm="onPublish">
+          <a-button type="primary" data-testid="docs-publish" :loading="publishing">
+            {{ $t('docs.publish') }}
+          </a-button>
+        </a-popconfirm>
+      </div>
+    </template>
   </a-drawer>
 </template>
 
@@ -371,5 +371,10 @@ onBeforeUnmount(clearPoll)
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
   line-height: 1.6;
+}
+
+.drawer-footer {
+  display: flex;
+  justify-content: flex-end;
 }
 </style>

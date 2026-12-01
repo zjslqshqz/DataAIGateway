@@ -1420,6 +1420,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 全绿；e2e `28-mask-suggestions` **2 passed**（新增选中 `main` schema 的筛选路径）；`nginx -t`（allinone 与前端配置）通过；后端无变更、无契约变更。
     - **说明**：AI 侧超时仍由 `PLATFORM_AI_TIMEOUT_SECS` 控制（默认 60s，≤300），AI 失败仅降级 `ai_error`。
 
+173. **数据源文档抽屉排版（2026-12-01）**：多表时表格把「发布」按钮顶到抽屉最底部，必须滚到底才能操作。
+    - **修复**：`DatasourceDocDrawer.vue` 将「发布」移入 `a-drawer` 的 `#footer`（仅草稿态渲染，按钮常驻抽屉底部、不随内容滚走）；抽屉内容区仍是单一滚动条，表格多时在 body 内滚动。
+    - **验证**：`pnpm verify` 全绿（EXIT=0）；e2e `27-datasource-docs` **2 passed**——新增反向用例「多表文档：发布按钮常驻抽屉底部，内容区单一滚动条滚动」，修复前按钮 y≈1858 超出抽屉可视区而 FAIL，修复后 PASS 且滚动前后按钮位置不变。后端与契约无变更。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
