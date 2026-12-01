@@ -1390,6 +1390,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 668 passed**；`cargo audit` **0 漏洞**（6 allowed warnings）。
     - **未覆盖**：kube 5 / jsonwebtoken 12 的跨大版本升级（待上游解除 rsa pin）。
 
+167. **v0.0.14 本地发布（2026-12-01）**：全量本地 CI **ALL PASS** 后按 runbook 本地发布。
+    - **CI（`deploy/ci/local-all.sh`，日志 `.ci-local/20261201T043626Z/`）**：backend 65 suites / 668 passed；db-tests 真 PG16；frontend `pnpm verify`；e2e **67 passed / 9 skipped**；security `cargo audit` 0 漏洞 + `trivy fs` clean；coverage 55.50%（非阻断）；image 构建 271s。
+    - **发布**：版本对齐 v0.0.14（release PR #386，合并后自动打 tag `v0.0.14` → `1ed1918`）；本地 amd64 构建直推 `<image>:v0.0.14-amd64`（digest `sha256:3e5bd2f3…`），trivy（HIGH/CRITICAL、`--ignore-unfixed`）**0 vulnerabilities**；合成 `v0.0.14` / `latest`（digest `sha256:b07ef8ef…`，`linux/amd64`）。
+    - **沿途修复**：`cargo audit` 4 条新 advisory 收口（#384，可修两项升级、两项登记豁免）；`12-debug` Skill 断言改正则（#383）；运行镜像 `libzstd1` 安全升级 + `.dockerignore` 排除本地 CI 产物（#385，构建上下文此前达 28G）。
+    - **未覆盖**：arm64 由 `tag_push` 多架构流水线补充（本地发布按决定仅 amd64）；真集群拉取未验证。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
