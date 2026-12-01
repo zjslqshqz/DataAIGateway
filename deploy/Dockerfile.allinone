@@ -65,10 +65,11 @@ FROM debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1de
 # （--ignore-unfixed）会因「有修复版本却没升」阻断发版：
 #   - apt / libapt-pkg7.0 CVE-2026-109518（3.0.3 → 3.0.4，2026-11-05）
 #   - zlib1g CVE-2026-76844 / CVE-2026-85091（-1+b1 → -1+deb13u1，2026-11-09）
+#   - libzstd1 CVE-2026-124851（1.5.7+dfsg-1 → 1.5.7+dfsg-1+deb13u1，2026-12-01）
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl gnupg libssl3t64 nginx tini \
-    && apt-get install -y --only-upgrade apt libapt-pkg7.0 zlib1g \
+    && apt-get install -y --only-upgrade apt libapt-pkg7.0 zlib1g libzstd1 \
     && install -d /usr/share/postgresql-common/pgdg \
     && curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
         -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \

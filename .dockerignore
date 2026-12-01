@@ -10,3 +10,8 @@
 .env
 .env.*
 !.env.example
+# 本地 CI 产物（coverage 的独立 target、审计/覆盖率工具与日志）不应进入构建上下文
+**/target-cov
+.ci-cache
+.ci-local
+coverage
