@@ -1424,6 +1424,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **修复**：`DatasourceDocDrawer.vue` 将「发布」移入 `a-drawer` 的 `#footer`（仅草稿态渲染，按钮常驻抽屉底部、不随内容滚走）；抽屉内容区仍是单一滚动条，表格多时在 body 内滚动。
     - **验证**：`pnpm verify` 全绿（EXIT=0）；e2e `27-datasource-docs` **2 passed**——新增反向用例「多表文档：发布按钮常驻抽屉底部，内容区单一滚动条滚动」，修复前按钮 y≈1858 超出抽屉可视区而 FAIL，修复后 PASS 且滚动前后按钮位置不变。后端与契约无变更。
 
+174. **AI 助手空会话排版（2026-12-01）**：未选/删除会话时右侧仍显示输入框和发送设置，用户会误判「为什么发不出去」。
+    - **修复**：`frontend/src/views/ai/index.vue` 在 `!active` 时隐藏消息区、输入框、发送按钮及模板选择/工具开关，改为空状态（「选择或新建一个会话」+「新建会话」按钮）；仅选中会话后渲染完整会话区。删除当前会话后自动回到该空状态。
+    - **验证**：反向用例先在旧 UI 跑红（`ai-no-session` 不存在）→ `pnpm verify` **EXIT=0**；e2e `30-ai-sessions` **5 passed**（首例新增「未选会话无输入框、无模板选择」断言）。后端与契约无变更。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

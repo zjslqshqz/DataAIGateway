@@ -47,97 +47,109 @@
           </template>
           <template #extra>
             <a-space>
-              <a-select
-                v-model:value="templateId"
-                :options="templateOptions"
-                size="small"
-                style="width: 180px"
-                allow-clear
-                data-testid="ai-template-select"
-                :placeholder="$t('ai.promptTemplate')"
-              />
-              <a-checkbox v-model:checked="useTools" data-testid="ai-use-tools">
-                {{ $t('ai.useTools') }}
-              </a-checkbox>
-              <a-checkbox v-model:checked="allowWriteTools" data-testid="ai-allow-write-tools">
-                {{ $t('ai.allowWriteTools') }}
-              </a-checkbox>
+              <template v-if="active">
+                <a-select
+                  v-model:value="templateId"
+                  :options="templateOptions"
+                  size="small"
+                  style="width: 180px"
+                  allow-clear
+                  data-testid="ai-template-select"
+                  :placeholder="$t('ai.promptTemplate')"
+                />
+                <a-checkbox v-model:checked="useTools" data-testid="ai-use-tools">
+                  {{ $t('ai.useTools') }}
+                </a-checkbox>
+                <a-checkbox v-model:checked="allowWriteTools" data-testid="ai-allow-write-tools">
+                  {{ $t('ai.allowWriteTools') }}
+                </a-checkbox>
+              </template>
               <a-button size="small" data-testid="ai-manage-templates" @click="openTemplates">
                 {{ $t('ai.manageTemplates') }}
               </a-button>
             </a-space>
           </template>
 
-          <div class="messages" data-testid="ai-messages">
+          <template v-if="active">
+            <div class="messages" data-testid="ai-messages">
+              <a-alert
+                v-if="staleIds.length"
+                type="warning"
+                show-icon
+                :message="$t('ai.contextStale', { ids: staleIds.join(', ') })"
+                data-testid="ai-context-stale"
+              />
+              <div v-if="contextTags.length" class="context-tags">
+                <a-tag
+                  v-for="tag in contextTags"
+                  :key="tag"
+                  :color="staleIds.includes(tag) ? 'red' : undefined"
+                >
+                  {{ tag }}
+                </a-tag>
+              </div>
+              <div v-for="(msg, i) in displayMessages" :key="i" :class="['msg', msg.role]">
+                <div class="msg-role">{{ msg.role === 'user' ? $t('ai.you') : $t('ai.assistant') }}</div>
+                <pre class="msg-content">{{ msg.content }}</pre>
+              </div>
+              <div v-if="pending" class="msg assistant">
+                <div class="msg-role">{{ $t('ai.assistant') }}</div>
+                <pre class="msg-content">{{ streaming || '…' }}</pre>
+              </div>
+              <div v-if="reasoningText" class="msg reasoning" data-testid="ai-reasoning">
+                <details>
+                  <summary>{{ $t('ai.reasoning') }}</summary>
+                  <pre class="msg-content">{{ reasoningText }}</pre>
+                </details>
+              </div>
+              <div v-for="(tool, i) in toolEvents" :key="`tool-${i}`" class="tool-event">
+                <a-tag :color="tool.status === 'ok' ? 'green' : tool.status === 'running' ? 'blue' : 'red'">
+                  {{ tool.tool }}
+                </a-tag>
+                <span>{{ tool.status }}</span>
+              </div>
+              <a-empty v-if="!displayMessages.length && !pending" :description="$t('ai.emptyConversation')" />
+            </div>
+
             <a-alert
-              v-if="staleIds.length"
-              type="warning"
+              v-if="streamError"
+              type="error"
               show-icon
-              :message="$t('ai.contextStale', { ids: staleIds.join(', ') })"
-              data-testid="ai-context-stale"
+              class="error-box"
+              :message="streamError"
+              data-testid="ai-stream-error"
             />
-            <div v-if="contextTags.length" class="context-tags">
-              <a-tag
-                v-for="tag in contextTags"
-                :key="tag"
-                :color="staleIds.includes(tag) ? 'red' : undefined"
+
+            <a-textarea
+              v-model:value="draft"
+              :rows="3"
+              :placeholder="$t('ai.inputPlaceholder')"
+              data-testid="ai-input"
+            />
+            <div class="actions">
+              <span class="hint">{{ $t('ai.sendHint') }}</span>
+              <a-button
+                type="primary"
+                data-testid="ai-send"
+                :loading="pending"
+                :disabled="!draft.trim()"
+                @click="send"
               >
-                {{ tag }}
-              </a-tag>
+                {{ $t('ai.send') }}
+              </a-button>
             </div>
-            <div v-for="(msg, i) in displayMessages" :key="i" :class="['msg', msg.role]">
-              <div class="msg-role">{{ msg.role === 'user' ? $t('ai.you') : $t('ai.assistant') }}</div>
-              <pre class="msg-content">{{ msg.content }}</pre>
-            </div>
-            <div v-if="pending" class="msg assistant">
-              <div class="msg-role">{{ $t('ai.assistant') }}</div>
-              <pre class="msg-content">{{ streaming || '…' }}</pre>
-            </div>
-            <div v-if="reasoningText" class="msg reasoning" data-testid="ai-reasoning">
-              <details>
-                <summary>{{ $t('ai.reasoning') }}</summary>
-                <pre class="msg-content">{{ reasoningText }}</pre>
-              </details>
-            </div>
-            <div v-for="(tool, i) in toolEvents" :key="`tool-${i}`" class="tool-event">
-              <a-tag :color="tool.status === 'ok' ? 'green' : tool.status === 'running' ? 'blue' : 'red'">
-                {{ tool.tool }}
-              </a-tag>
-              <span>{{ tool.status }}</span>
-            </div>
-            <a-empty
-              v-if="active && !displayMessages.length && !pending"
-              :description="$t('ai.emptyConversation')"
-            />
-          </div>
+          </template>
 
-          <a-alert
-            v-if="streamError"
-            type="error"
-            show-icon
-            class="error-box"
-            :message="streamError"
-            data-testid="ai-stream-error"
-          />
-
-          <a-textarea
-            v-model:value="draft"
-            :rows="3"
-            :placeholder="$t('ai.inputPlaceholder')"
-            data-testid="ai-input"
-          />
-          <div class="actions">
-            <span class="hint">{{ $t('ai.sendHint') }}</span>
-            <a-button
-              type="primary"
-              data-testid="ai-send"
-              :loading="pending"
-              :disabled="!active || !draft.trim()"
-              @click="send"
-            >
-              {{ $t('ai.send') }}
+          <a-empty
+            v-else
+            class="session-empty"
+            data-testid="ai-no-session"
+            :description="$t('ai.selectOrCreate')"
+          >
+            <a-button type="primary" data-testid="ai-empty-new-session" @click="openCreate">
+              {{ $t('ai.newSession') }}
             </a-button>
-          </div>
+          </a-empty>
         </a-card>
       </a-col>
     </a-row>
@@ -618,6 +630,10 @@ onMounted(() => {
   overflow: auto;
   padding: 8px 4px;
   margin-bottom: 12px;
+}
+
+.session-empty {
+  padding: 48px 0;
 }
 
 .msg {

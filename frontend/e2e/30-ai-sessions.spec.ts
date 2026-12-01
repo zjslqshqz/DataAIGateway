@@ -32,6 +32,11 @@ test('AI 会话：新建 → 选中 → 删除', async ({ page }) => {
   await uiLogin(page)
   await page.goto('/ai')
 
+  // 未选会话时不显示输入区与发送设置，避免「输入了却发不出去」的误判
+  await expect(page.getByTestId('ai-no-session')).toBeVisible()
+  await expect(page.getByTestId('ai-input')).toHaveCount(0)
+  await expect(page.getByTestId('ai-template-select')).toHaveCount(0)
+
   const title = uniqueId('e2e-ai')
   await page.getByTestId('ai-new-session').click()
   await page.getByTestId('ai-new-title').fill(title)
