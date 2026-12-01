@@ -71,6 +71,92 @@ fn limit_reached() -> ApiError {
     }
 }
 
+fn datasource_missing() -> ApiError {
+    ApiError {
+        status: 404,
+        code: 404,
+        message: "datasource_not_found".into(),
+        ..ApiError::default()
+    }
+}
+
+/// §57.3: every context data source must still be visible to the caller
+/// (tenant match + principal scope). Called on create and on every message.
+async fn ensure_context_visible(
+    state: &AdminState,
+    ctx: &TenantContext,
+    context: &serde_json::Value,
+) -> Result<(), ApiError> {
+    let Some(ids) = context
+        .get("datasource_ids")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return Ok(());
+    };
+    for id in ids.iter().filter_map(serde_json::Value::as_str) {
+        if !ctx.datasource_ids.is_empty() && !ctx.datasource_ids.iter().any(|allowed| allowed == id)
+        {
+            return Err(datasource_missing());
+        }
+        match state.datasources.get(id).await? {
+            Some(record) if record.tenant_id == ctx.tenant_id => {}
+            _ => return Err(datasource_missing()),
+        }
+    }
+    Ok(())
+}
+
+/// §57.5: published documentation is injected as metadata context, capped by
+/// bytes so a long overview can never crowd out the user's message.
+async fn collect_docs_context(
+    state: &AdminState,
+    ctx: &TenantContext,
+    context: &serde_json::Value,
+) -> String {
+    const MAX_TOTAL: usize = 12 * 1024;
+    const MAX_OVERVIEW: usize = 4 * 1024;
+    const MAX_TABLES: usize = 50;
+    const MAX_TABLE_SUMMARY: usize = 300;
+
+    let Some(ids) = context
+        .get("datasource_ids")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return String::new();
+    };
+    let repo = state.datasource_docs();
+    let mut out = String::new();
+    for id in ids.iter().filter_map(serde_json::Value::as_str).take(5) {
+        if out.len() >= MAX_TOTAL {
+            break;
+        }
+        let Ok(Some(revision)) = repo.published(&ctx.tenant_id, id).await else {
+            continue;
+        };
+        let mut block = format!(
+            "### Data source `{id}`\n{}\n",
+            truncate_text(revision.overview_md.trim(), MAX_OVERVIEW)
+        );
+        if let Ok(tables) = repo.list_tables(&revision.id).await {
+            if !tables.is_empty() {
+                block.push_str("\nTables:\n");
+                for table in tables.iter().take(MAX_TABLES) {
+                    block.push_str(&format!(
+                        "- {}.{}: {}\n",
+                        table.schema_name,
+                        table.table_name,
+                        truncate_text(table.summary.trim(), MAX_TABLE_SUMMARY)
+                    ));
+                }
+            }
+        }
+        let remaining = MAX_TOTAL.saturating_sub(out.len());
+        out.push_str(&truncate_text(&block, remaining));
+        out.push('\n');
+    }
+    out
+}
+
 fn user_required() -> ApiError {
     ApiError {
         status: 403,
@@ -126,6 +212,7 @@ pub async fn create_session(
     let repo = state.ai().ok_or_else(disabled)?;
     let user = require_user(&ctx)?;
     let (title, context) = req.into_parts()?;
+    ensure_context_visible(&state, &ctx, &context).await?;
     if repo.count(&ctx.tenant_id, &user).await? >= MAX_SESSIONS_PER_USER {
         return Err(limit_reached());
     }
@@ -427,6 +514,7 @@ struct Orchestration {
     session_id: String,
     user_seq: i64,
     prompt: String,
+    docs_context: String,
     content: String,
     tools: Vec<serde_json::Value>,
     tx: mpsc::Sender<Event>,
@@ -436,8 +524,16 @@ async fn run_orchestration(o: Orchestration) {
     use serde_json::json;
 
     let started = Instant::now();
+    let system_prompt = if o.docs_context.trim().is_empty() {
+        o.prompt.clone()
+    } else {
+        format!(
+            "{}\n\nPublished documentation (metadata only):\n{}",
+            o.prompt, o.docs_context
+        )
+    };
     let mut messages = vec![
-        json!({ "role": "system", "content": o.prompt }),
+        json!({ "role": "system", "content": system_prompt }),
         json!({ "role": "user", "content": o.content }),
     ];
     let mut calls = 0usize;
@@ -609,6 +705,8 @@ pub async fn post_message(
     let Some(session) = repo.get(&ctx.tenant_id, &user, &id).await? else {
         return Err(session_missing());
     };
+    ensure_context_visible(&state, &ctx, &session.context).await?;
+    let docs_context = collect_docs_context(&state, &ctx, &session.context).await;
 
     let content = req.content.trim().to_string();
     if content.is_empty() {
@@ -659,6 +757,7 @@ pub async fn post_message(
         session_id: id,
         user_seq,
         prompt,
+        docs_context,
         content,
         tools,
         tx,

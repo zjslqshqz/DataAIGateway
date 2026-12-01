@@ -96,6 +96,8 @@ async fn sessions_are_owner_scoped_over_http() {
     let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
     let owner = token_for(&harness, &format!("ai-a-{}", &uid()[..8]));
     let other = token_for(&harness, &format!("ai-b-{}", &uid()[..8]));
+    let ds = format!("ai-ds-{}", &uid()[..8]);
+    insert_source(&pool, TEST_TENANT, &ds).await;
 
     let (status, body) = call(
         &harness.app,
@@ -105,7 +107,7 @@ async fn sessions_are_owner_scoped_over_http() {
         Some(json!({
             "title": "demo",
             "context": {
-                "datasource_ids": ["ds-1"],
+                "datasource_ids": [ds.clone()],
                 "tables": [{ "schema": "public", "table": "users" }]
             }
         })),
@@ -156,7 +158,7 @@ async fn sessions_are_owner_scoped_over_http() {
     )
     .await;
     assert_eq!(status.as_u16(), 200, "{body}");
-    assert_eq!(body["data"]["context"]["datasource_ids"][0], "ds-1");
+    assert_eq!(body["data"]["context"]["datasource_ids"][0], ds);
 
     let (status, _) = call(
         &harness.app,
@@ -172,6 +174,7 @@ async fn sessions_are_owner_scoped_over_http() {
         body["data"]["items"].as_array().unwrap().is_empty(),
         "{body}"
     );
+    cleanup_source(&pool, &ds).await;
 }
 
 #[tokio::test]
@@ -371,17 +374,79 @@ use support::build_state_with_ai_backend;
 
 struct ScriptedBackend {
     replies: Mutex<VecDeque<AiChatReply>>,
+    seen: Mutex<Vec<Vec<Value>>>,
+}
+
+impl ScriptedBackend {
+    fn new(replies: VecDeque<AiChatReply>) -> Self {
+        Self {
+            replies: Mutex::new(replies),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 #[async_trait::async_trait]
 impl AiChatBackend for ScriptedBackend {
     async fn complete(
         &self,
-        _messages: Vec<Value>,
+        messages: Vec<Value>,
         _tools: Vec<Value>,
     ) -> Result<AiChatReply, AiError> {
+        self.seen.lock().unwrap().push(messages);
         Ok(self.replies.lock().unwrap().pop_front().unwrap_or_default())
     }
+}
+
+async fn insert_source(pool: &PgPool, tenant: &str, id: &str) {
+    sqlx::query(
+        "INSERT INTO datasources (id, tenant_id, name, db_type, credential_ref, pool_config) \
+         VALUES ($1, $2, $1, 'sqlite', '{\"type\":\"env\",\"var\":\"AI_TEST_PW\"}', '{}')",
+    )
+    .bind(id)
+    .bind(tenant)
+    .execute(pool)
+    .await
+    .expect("insert datasource");
+}
+
+async fn cleanup_source(pool: &PgPool, id: &str) {
+    let _ = sqlx::query("DELETE FROM datasources WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await;
+}
+
+async fn seed_published_doc(
+    pool: &PgPool,
+    tenant: &str,
+    datasource_id: &str,
+    overview: &str,
+    summary: &str,
+) {
+    let revision = format!("rev-{}", &uid()[..10]);
+    sqlx::query(
+        "INSERT INTO datasource_doc_revisions \
+         (id, tenant_id, datasource_id, status, source_fingerprint, overview_md, table_count, truncated, generator, published_at) \
+         VALUES ($1, $2, $3, 'published', 'fp', $4, 1, FALSE, 'deterministic', NOW())",
+    )
+    .bind(&revision)
+    .bind(tenant)
+    .bind(datasource_id)
+    .bind(overview)
+    .execute(pool)
+    .await
+    .expect("insert doc revision");
+    sqlx::query(
+        "INSERT INTO datasource_doc_tables \
+         (revision_id, schema_name, table_name, table_type, summary, content_md) \
+         VALUES ($1, 'public', 'users', 'BASE TABLE', $2, '# users')",
+    )
+    .bind(&revision)
+    .bind(summary)
+    .execute(pool)
+    .await
+    .expect("insert doc table");
 }
 
 async fn call_raw(
@@ -476,9 +541,7 @@ async fn sse_streams_tool_call_then_reply() {
         content: Some("done".into()),
         tool_calls: Vec::new(),
     });
-    let backend: Arc<dyn AiChatBackend> = Arc::new(ScriptedBackend {
-        replies: Mutex::new(replies),
-    });
+    let backend: Arc<dyn AiChatBackend> = Arc::new(ScriptedBackend::new(replies));
     let harness =
         build_state_with_ai_backend(pool.clone(), GrantStore::new(), true, false, Some(backend));
     let token = token_for(&harness, &format!("ai-sse-{}", &uid()[..8]));
@@ -531,4 +594,123 @@ async fn sse_streams_tool_call_then_reply() {
     assert_eq!(calls.len(), 1, "{detail}");
     assert_eq!(calls[0]["tool_name"], "ds_list_tables");
     assert_eq!(calls[0]["status"], "error");
+}
+
+#[tokio::test]
+async fn context_datasources_must_be_visible_and_owned() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
+    let token = token_for(&harness, &format!("ai-vis-{}", &uid()[..8]));
+
+    // Unknown id.
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "context": { "datasource_ids": ["no-such-ai-ds"] } })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404, "{body}");
+    assert_eq!(body["message"], "datasource_not_found");
+
+    // Another tenant's source is 404 too.
+    let tenants = TenantRepo::new(pool.clone());
+    let foreign_tenant = format!("ai-t-{}", &uid()[..8]);
+    tenants
+        .create(NewTenant::new(&foreign_tenant, "ai other"))
+        .await
+        .expect("foreign tenant");
+    let foreign = format!("ai-foreign-{}", &uid()[..8]);
+    insert_source(&pool, &foreign_tenant, &foreign).await;
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "context": { "datasource_ids": [foreign.clone()] } })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404, "{body}");
+    assert_eq!(body["message"], "datasource_not_found");
+
+    cleanup_source(&pool, &foreign).await;
+    tenants
+        .delete_cascade(&foreign_tenant)
+        .await
+        .expect("cleanup tenant");
+}
+
+#[tokio::test]
+async fn published_docs_are_injected_into_the_system_prompt() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let ds = format!("ai-doc-ds-{}", &uid()[..8]);
+    insert_source(&pool, TEST_TENANT, &ds).await;
+    seed_published_doc(&pool, TEST_TENANT, &ds, "OVERVIEW-MARKER", "SUMMARY-MARKER").await;
+
+    let mut replies = VecDeque::new();
+    replies.push_back(AiChatReply {
+        content: Some("ok".into()),
+        tool_calls: Vec::new(),
+    });
+    let backend = Arc::new(ScriptedBackend::new(replies));
+    let backend_trait: Arc<dyn AiChatBackend> = backend.clone();
+    let harness = build_state_with_ai_backend(
+        pool.clone(),
+        GrantStore::new(),
+        true,
+        false,
+        Some(backend_trait),
+    );
+    let token = token_for(&harness, &format!("ai-doc-{}", &uid()[..8]));
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "title": "docs", "context": { "datasource_ids": [ds.clone()] } })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"].as_str().unwrap().to_string();
+
+    let (status, _content_type, stream) = call_raw(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/ai/sessions/{id}/messages"),
+        &token,
+        Some(json!({ "content": "summarize" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{stream}");
+
+    let system = {
+        let seen = backend.seen.lock().unwrap();
+        seen.first()
+            .and_then(|messages| messages.first())
+            .and_then(|message| message["content"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(system.contains("Published documentation"), "{system}");
+    assert!(system.contains("OVERVIEW-MARKER"), "{system}");
+    assert!(system.contains("SUMMARY-MARKER"), "{system}");
+
+    let _ = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &token,
+        None,
+    )
+    .await;
+    cleanup_source(&pool, &ds).await;
 }

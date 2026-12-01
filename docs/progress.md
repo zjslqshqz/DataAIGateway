@@ -1347,6 +1347,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿；e2e `30-ai-sessions` **2 passed（7.2s）**（会话 CRUD + 模板 CRUD；AI 未启用环境自动 skip）。
     - **未覆盖**：浏览器流式对话 e2e（需模型桩）；模板变量/预览；会话内修改上下文（§57 无 PATCH）。
 
+157. **AI 上下文可见性校验 + §54 文档正文注入（2026-12-01，Issue #359 / §57.3、§57.5）**：会话创建与每次消息前校验 `context.datasource_ids` 仍属调用者（不存在 / 他租户 / 超出授权 ⇒ 404 `datasource_not_found`）；组装 system prompt 时注入所选数据源的**已发布文档**（每源概览 ≤4 KiB、表摘要每条 ≤300 字符、单次总量 ≤12 KiB、最多 5 源），只含元数据、不读行。
+    - **验证**：fmt/clippy 全绿；`cargo test --workspace` **65 suites / 665 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **9/9**（新增：上下文不存在 / 他租户 404；已发布文档 OVERVIEW/SUMMARY 进入 system prompt）。
+    - **未覆盖**：表级文档正文（仅摘要）；文档注入的 token 预算细化（按字节封顶）；浏览器流式 e2e。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
