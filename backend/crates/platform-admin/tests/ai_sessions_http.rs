@@ -714,3 +714,90 @@ async fn published_docs_are_injected_into_the_system_prompt() {
     .await;
     cleanup_source(&pool, &ds).await;
 }
+
+struct StreamingBackend {
+    chunks: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl AiChatBackend for StreamingBackend {
+    async fn complete(
+        &self,
+        _messages: Vec<Value>,
+        _tools: Vec<Value>,
+    ) -> Result<AiChatReply, AiError> {
+        Ok(AiChatReply::default())
+    }
+
+    async fn complete_stream(
+        &self,
+        _messages: Vec<Value>,
+        _tools: Vec<Value>,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<AiChatReply, AiError> {
+        for chunk in &self.chunks {
+            on_delta(chunk);
+        }
+        Ok(AiChatReply {
+            content: Some(self.chunks.concat()),
+            tool_calls: Vec::new(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn sse_forwards_provider_token_deltas() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let backend: Arc<dyn AiChatBackend> = Arc::new(StreamingBackend {
+        chunks: vec!["he".into(), "llo".into()],
+    });
+    let harness =
+        build_state_with_ai_backend(pool.clone(), GrantStore::new(), true, false, Some(backend));
+    let token = token_for(&harness, &format!("ai-token-{}", &uid()[..8]));
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "title": "stream" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"].as_str().unwrap().to_string();
+
+    let (status, _ct, stream) = call_raw(
+        &harness.app,
+        "POST",
+        &format!("/api/v1/ai/sessions/{id}/messages"),
+        &token,
+        Some(json!({ "content": "hi" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{stream}");
+    assert!(stream.contains("\"text\":\"he\""), "{stream}");
+    assert!(stream.contains("\"text\":\"llo\""), "{stream}");
+
+    let (status, detail) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{detail}");
+    assert_eq!(detail["data"]["messages"][1]["content"], "hello");
+
+    let _ = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &token,
+        None,
+    )
+    .await;
+}

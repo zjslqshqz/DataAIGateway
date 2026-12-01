@@ -539,7 +539,16 @@ async fn run_orchestration(o: Orchestration) {
     let mut calls = 0usize;
 
     loop {
-        let reply = match o.backend.complete(messages.clone(), o.tools.clone()).await {
+        let outcome = {
+            let tx = o.tx.clone();
+            let mut on_delta = move |text: &str| {
+                let _ = tx.try_send(sse("delta", json!({ "text": text })));
+            };
+            o.backend
+                .complete_stream(messages.clone(), o.tools.clone(), &mut on_delta)
+                .await
+        };
+        let reply = match outcome {
             Ok(reply) => reply,
             Err(error) => {
                 let _ =
@@ -676,7 +685,6 @@ async fn run_orchestration(o: Orchestration) {
                 return;
             }
         };
-        let _ = o.tx.send(sse("delta", json!({ "text": text }))).await;
         let _ =
             o.tx.send(sse(
                 "done",

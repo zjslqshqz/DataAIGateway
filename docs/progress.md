@@ -1351,6 +1351,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy 全绿；`cargo test --workspace` **65 suites / 665 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **9/9**（新增：上下文不存在 / 他租户 404；已发布文档 OVERVIEW/SUMMARY 进入 system prompt）。
     - **未覆盖**：表级文档正文（仅摘要）；文档注入的 token 预算细化（按字节封顶）；浏览器流式 e2e。
 
+158. **上游 token 级流式（2026-12-01，Issue #359 / §57.4）**：`AiChatBackend::complete_stream`（默认实现回退为「整段单 delta」，脚本后端无需改动）；`AiClient` 以 `stream:true` 调 provider，解析 SSE：文本增量实时经 `delta` 事件下发，`tool_calls` 按 `index` 分片聚合为完整调用；`reqwest` 增加 `stream` 特性；编排层去掉末尾整段 delta（改为真实增量）。
+    - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 666 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **10/10**（新增 StreamingBackend：两段 delta 顺序下发、最终消息拼接为 `hello`）。
+    - **未覆盖**：provider 非 SSE/异常帧的容错（未知字段忽略，解析失败按 `ai_invalid_response`）；浏览器流式 e2e。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

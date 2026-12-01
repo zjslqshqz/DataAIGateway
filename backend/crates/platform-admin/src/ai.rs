@@ -123,6 +123,24 @@ pub trait AiChatBackend: Send + Sync {
         tools: Vec<Value>,
     ) -> Result<AiChatReply, AiError>;
 
+    /// Streaming variant: forwards text increments through `on_delta` and
+    /// returns the assembled reply (content + tool calls). The default
+    /// implementation falls back to a single delta with the full content.
+    async fn complete_stream(
+        &self,
+        messages: Vec<Value>,
+        tools: Vec<Value>,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<AiChatReply, AiError> {
+        let reply = self.complete(messages, tools).await?;
+        if let Some(content) = reply.content.as_deref() {
+            if !content.is_empty() {
+                on_delta(content);
+            }
+        }
+        Ok(reply)
+    }
+
     /// Per-message input ceiling (`PLATFORM_AI_MAX_INPUT_CHARS`).
     fn max_input_chars(&self) -> usize {
         DEFAULT_MAX_INPUT_CHARS
@@ -342,6 +360,149 @@ impl AiChatBackend for AiClient {
     fn max_input_chars(&self) -> usize {
         self.config.max_input_chars
     }
+
+    /// Real token streaming via `stream: true` (SSE from the provider).
+    async fn complete_stream(
+        &self,
+        messages: Vec<Value>,
+        tools: Vec<Value>,
+        on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+    ) -> Result<AiChatReply, AiError> {
+        use futures_util::StreamExt;
+
+        let mut body = json!({
+            "model": self.config.model,
+            "temperature": 0,
+            "messages": messages,
+            "stream": true,
+        });
+        if !tools.is_empty() {
+            body["tools"] = Value::Array(tools);
+        }
+        let response = self
+            .http
+            .post(format!("{}/chat/completions", self.config.base_url))
+            .bearer_auth(&self.config.api_key)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| {
+                if error.is_timeout() {
+                    AiError::Timeout
+                } else {
+                    AiError::Http(0)
+                }
+            })?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(AiError::Http(status.as_u16()));
+        }
+
+        let mut content = String::new();
+        let mut calls: std::collections::BTreeMap<usize, (Option<String>, String, String)> =
+            std::collections::BTreeMap::new();
+        let mut buffer = String::new();
+        let mut stream = response.bytes_stream();
+        'outer: while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|_| AiError::Http(0))?;
+            buffer.push_str(&String::from_utf8_lossy(&bytes));
+            while let Some(index) = buffer.find('\n') {
+                let line = buffer[..index].trim_end_matches('\r').to_string();
+                buffer.drain(..=index);
+                let Some(data) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let data = data.trim();
+                if data.is_empty() {
+                    continue;
+                }
+                if data == "[DONE]" {
+                    break 'outer;
+                }
+                let chunk: StreamChunk =
+                    serde_json::from_str(data).map_err(|_| AiError::InvalidResponse)?;
+                for choice in chunk.choices {
+                    if let Some(text) = choice.delta.content {
+                        if !text.is_empty() {
+                            content.push_str(&text);
+                            on_delta(&text);
+                        }
+                    }
+                    for call in choice.delta.tool_calls.unwrap_or_default() {
+                        let entry = calls
+                            .entry(call.index)
+                            .or_insert_with(|| (None, String::new(), String::new()));
+                        if let Some(id) = call.id {
+                            entry.0 = Some(id);
+                        }
+                        if let Some(function) = call.function {
+                            if let Some(name) = function.name {
+                                entry.1.push_str(&name);
+                            }
+                            if let Some(arguments) = function.arguments {
+                                entry.2.push_str(&arguments);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let tool_calls = calls
+            .into_values()
+            .map(|(id, name, arguments)| AiToolCallRequest {
+                id: id.unwrap_or_default(),
+                name,
+                arguments: serde_json::from_str(&arguments).unwrap_or(Value::Null),
+            })
+            .collect();
+        Ok(AiChatReply {
+            content: if content.is_empty() {
+                None
+            } else {
+                Some(content)
+            },
+            tool_calls,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamChunk {
+    #[serde(default)]
+    choices: Vec<StreamChoice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamChoice {
+    #[serde(default)]
+    delta: StreamDelta,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StreamDelta {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<StreamToolCall>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StreamToolCall {
+    #[serde(default)]
+    index: usize,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    function: Option<StreamFunction>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StreamFunction {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
