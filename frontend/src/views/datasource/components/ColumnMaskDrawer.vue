@@ -11,6 +11,32 @@
         {{ $t('masks.suggest') }}
       </a-button>
 
+      <a-collapse v-model:active-key="scopeActive" ghost class="scope-collapse">
+        <a-collapse-panel key="scope" :header="$t('masks.scope')">
+          <a-space direction="vertical" style="width: 100%" :size="8">
+            <a-select
+              v-model:value="scopeSchemas"
+              mode="multiple"
+              allow-clear
+              :options="schemaOptions"
+              style="width: 100%"
+              :placeholder="$t('masks.scopeSchemas')"
+              data-testid="mask-scope-schemas"
+            />
+            <a-select
+              v-model:value="scopeTables"
+              mode="multiple"
+              allow-clear
+              :options="tableOptions"
+              style="width: 100%"
+              :placeholder="$t('masks.scopeTables')"
+              data-testid="mask-scope-tables"
+            />
+            <span class="more">{{ $t('masks.scopeHint') }}</span>
+          </a-space>
+        </a-collapse-panel>
+      </a-collapse>
+
       <div class="binding-row">
         <span class="binding-label">{{ $t('masks.policy') }}</span>
         <a-select
@@ -246,6 +272,7 @@ import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import * as maskApi from '@/api/columnMasks'
 import * as suggestionApi from '@/api/maskSuggestions'
+import * as datasourceApi from '@/api/datasource'
 import type { ColumnMask, MaskStrategy } from '@/api/columnMasks'
 import type { MaskSuggestion } from '@/api/maskSuggestions'
 import {
@@ -290,6 +317,12 @@ const suggestLoading = ref(false)
 const applying = ref(false)
 const suggestions = ref<MaskSuggestion[]>([])
 const selectedSuggestionKeys = ref<string[]>([])
+// §55 扫描范围：大库可只扫部分 schema/表，显著缩短耗时与超时风险。
+const scopeActive = ref<string[]>(['scope'])
+const scopeSchemas = ref<string[]>([])
+const scopeTables = ref<string[]>([])
+const schemaOptions = ref<{ label: string; value: string }[]>([])
+const tableOptions = ref<{ label: string; value: string }[]>([])
 const strategyDraft = ref<Record<string, MaskStrategy>>({})
 const useAi = ref(false)
 const suggestAiError = ref('')
@@ -361,14 +394,31 @@ async function onBind(value: unknown) {
   }
 }
 
+async function loadScopeOptions() {
+  try {
+    const catalog = await datasourceApi.getTables(props.sourceId)
+    schemaOptions.value = catalog.schemas.map((schema) => ({ label: schema, value: schema }))
+    tableOptions.value = catalog.tables.map((table) => ({
+      label: `${table.schema}.${table.name}`,
+      value: `${table.schema}::${table.name}`,
+    }))
+  } catch {
+    schemaOptions.value = []
+    tableOptions.value = []
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
     if (!open) return
     draft.value = ''
     rows.value = []
+    scopeSchemas.value = []
+    scopeTables.value = []
     void load()
     void loadBinding()
+    void loadScopeOptions()
   },
   { immediate: true },
 )
@@ -421,7 +471,12 @@ function toggleSuggestion(column: string) {
 async function openSuggestions() {
   suggestLoading.value = true
   try {
-    const result = await suggestionApi.suggest(props.sourceId, { use_ai: useAi.value })
+    const tables = Array.from(new Set(scopeTables.value.map((key) => key.split('::')[1])))
+    const result = await suggestionApi.suggest(props.sourceId, {
+      use_ai: useAi.value,
+      schemas: scopeSchemas.value,
+      tables,
+    })
     suggestions.value = result.items
     selectedSuggestionKeys.value = []
     strategyDraft.value = Object.fromEntries(

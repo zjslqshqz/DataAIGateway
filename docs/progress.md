@@ -1415,6 +1415,11 @@ docker compose up -d          # 界面 http://<host>:8080
 171. **`.env.example` AI 变量去重（2026-12-01）**：核实 §56「可选 AI 增强」与 §57「AI 助手」共用同一 `AiConfig`（`platform-admin/src/ai.rs` 读取模型连接变量；`platform-server/src/config.rs` 仅补会话/工具开关），原文两段重复列了 `PLATFORM_AI_ENABLED/BASE_URL/MODEL/API_KEY`。合并为单一「AI 模型连接（§56/§57 共用）」块（含推理参数），§57 段仅保留会话开关与工具白名单。
     - **验证**：`grep` 确认每个 `PLATFORM_AI_*` 在示例中仅出现一次；`git diff --check` 通过。
 
+172. **智能脱敏超时根治（2026-12-01）**：核实三层限制——前端 axios **30s** 硬编码、AI 调用默认 **60s**、nginx `/api` 默认 **60s**；大库扫描（≤2,000 表 / 20,000 列）叠加 `use_ai` 时最先撞前端 30s。
+    - **修复**：`mask-suggestions` 请求超时独立放宽到 **120s**（`VITE_MASK_SUGGEST_TIMEOUT_MS` 可覆盖）；`deploy/nginx.allinone.conf` 与 `frontend/nginx.conf` 的 `/api/` 显式 `proxy_read_timeout/proxy_send_timeout 120s`；建议面板新增「扫描范围」（schema / 表多选，留空=全部）。
+    - **验证**：`pnpm verify` 全绿；e2e `28-mask-suggestions` **2 passed**（新增选中 `main` schema 的筛选路径）；`nginx -t`（allinone 与前端配置）通过；后端无变更、无契约变更。
+    - **说明**：AI 侧超时仍由 `PLATFORM_AI_TIMEOUT_SECS` 控制（默认 60s，≤300），AI 失败仅降级 `ai_error`。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

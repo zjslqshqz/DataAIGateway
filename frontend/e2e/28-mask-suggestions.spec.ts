@@ -56,6 +56,18 @@ test('智能建议：勾选 email/password 后应用并落库', async ({ page, r
     const row = page.getByText(id, { exact: false }).first().locator('xpath=ancestor::tr')
     await row.getByTestId('ds-mask').click()
 
+    // §55 扫描范围：SQLite 只有 main，选中后仍能命中 email/password。
+    await page.getByTestId('mask-scope-schemas').click()
+    await page
+      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+      .filter({ hasText: 'main' })
+      .first()
+      .click()
+    // 点标题收起下拉（Escape 会连抽屉一起关掉）。
+    await page.locator('.ant-drawer-title').click()
+    // 等 collapse / 下拉动画结束，避免按钮“不稳定”导致点击重试超时。
+    await page.waitForTimeout(500)
+
     await page.getByTestId('mask-suggest').click()
     const table = page.getByTestId('mask-suggestion-table')
     await expect(table).toBeVisible({ timeout: 15_000 })
