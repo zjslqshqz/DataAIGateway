@@ -1412,6 +1412,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`release-check` OK；#389 矩阵（workspace 65/669、真 PG16 11/11、前端 verify、e2e 30 5/5）；本地链路复测 mock：`tool_call → tool_result → reasoning → delta`，`gateway_status.build_version=0.0.15`。
     - **未覆盖**：arm64 多架构（本次按决定仅 amd64）；真集群拉取。
 
+171. **`.env.example` AI 变量去重（2026-12-01）**：核实 §56「可选 AI 增强」与 §57「AI 助手」共用同一 `AiConfig`（`platform-admin/src/ai.rs` 读取模型连接变量；`platform-server/src/config.rs` 仅补会话/工具开关），原文两段重复列了 `PLATFORM_AI_ENABLED/BASE_URL/MODEL/API_KEY`。合并为单一「AI 模型连接（§56/§57 共用）」块（含推理参数），§57 段仅保留会话开关与工具白名单。
+    - **验证**：`grep` 确认每个 `PLATFORM_AI_*` 在示例中仅出现一次；`git diff --check` 通过。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
