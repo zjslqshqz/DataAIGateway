@@ -46,6 +46,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'menu.sqlEditor', icon: 'CodeOutlined' },
       },
       {
+        path: 'ai',
+        name: 'ai-assistant',
+        component: () => import('@/views/ai/index.vue'),
+        meta: { title: 'menu.aiAssistant', icon: 'RobotOutlined' },
+      },
+      {
         path: 'mcp-tools',
         name: 'mcp-tools',
         component: () => import('@/views/mcp-tools/index.vue'),

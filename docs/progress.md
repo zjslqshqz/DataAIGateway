@@ -1336,6 +1336,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 663 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **7/7**（新增：未配置 409、SSE 流转与落库断言）；`select_tools` 单测 **3/3**（默认仅元数据、数据工具需开关、写工具恒排除）。
     - **未覆盖**：上游模型 token 级流式（当前上游一次性返回，下游以单个 `delta` 事件下发）；§54 文档正文自动注入（当前仅会话 context 快照）；前端工作台。
 
+154. **AI 会话前端工作台 P1（2026-12-01，Issue #359 / §57）**：左侧菜单「AI 助手」→ `/ai`：会话列表（新建/删除）、上下文数据源多选、提示词模板选择（内置 + 租户）、消息区（用户/AI 气泡）、工具调用事件行、SSE 流式渲染（fetch + `ReadableStream` 解析 `delta` / `tool_call` / `tool_result` / `error` / `done`）、错误展示；`api/ai.ts` 封装会话/模板与流式请求。
+    - **验证**：`pnpm verify` 五项全绿；e2e `30-ai-sessions` **1 passed（3.3s）**（新建 → 选中 → 删除；AI 关闭环境自动 skip）；SSE 语义由后端真库 `ai_sessions_http` **7/7** 覆盖。
+    - **未覆盖**：浏览器侧流式对话 e2e（需可控模型桩）；提示词模板管理页；上下文表级选择；上游 token 级流式。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
