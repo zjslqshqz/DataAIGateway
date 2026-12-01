@@ -59,6 +59,9 @@
               <a-checkbox v-model:checked="useTools" data-testid="ai-use-tools">
                 {{ $t('ai.useTools') }}
               </a-checkbox>
+              <a-checkbox v-model:checked="allowWriteTools" data-testid="ai-allow-write-tools">
+                {{ $t('ai.allowWriteTools') }}
+              </a-checkbox>
               <a-button size="small" data-testid="ai-manage-templates" @click="openTemplates">
                 {{ $t('ai.manageTemplates') }}
               </a-button>
@@ -224,7 +227,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
+import { Modal, message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
 import * as aiApi from '@/api/ai'
@@ -240,6 +243,7 @@ const active = ref<AiSessionDetail | null>(null)
 const templates = ref<aiApi.AiPromptTemplate[]>([])
 const templateId = ref<string | undefined>(undefined)
 const useTools = ref(true)
+const allowWriteTools = ref(false)
 const draft = ref('')
 const pending = ref(false)
 const streaming = ref('')
@@ -461,10 +465,26 @@ function upsertToolEvent(payload: {
   }
 }
 
+/** §57.5.1: the write tool is never sent without an explicit danger confirm. */
+function confirmWrite(): Promise<boolean> {
+  return new Promise((resolve) => {
+    Modal.confirm({
+      title: t('ai.writeConfirmTitle'),
+      content: t('ai.writeConfirmBody'),
+      okText: t('ai.writeConfirmOk'),
+      cancelText: t('common.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => resolve(true),
+      onCancel: () => resolve(false),
+    })
+  })
+}
+
 async function send() {
   const session = active.value
   const content = draft.value.trim()
   if (!session || !content || pending.value) return
+  if (allowWriteTools.value && !(await confirmWrite())) return
   pending.value = true
   streamError.value = ''
   streaming.value = ''
@@ -484,6 +504,7 @@ async function send() {
         content,
         prompt_template_id: templateId.value || undefined,
         use_tools: useTools.value,
+        approve_write_tools: allowWriteTools.value || undefined,
       },
       {
         onDelta: (text) => {

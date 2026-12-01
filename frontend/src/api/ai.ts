@@ -125,7 +125,12 @@ export interface AiStreamHandlers {
  */
 export async function streamMessage(
   sessionId: string,
-  body: { content: string; prompt_template_id?: string; use_tools?: boolean },
+  body: {
+    content: string
+    prompt_template_id?: string
+    use_tools?: boolean
+    approve_write_tools?: boolean
+  },
   handlers: AiStreamHandlers,
   signal?: AbortSignal,
 ): Promise<void> {

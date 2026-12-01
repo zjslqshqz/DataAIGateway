@@ -68,6 +68,11 @@ export default {
     selectOrCreate: '选择或新建一个会话',
     promptTemplate: '提示词模板',
     useTools: '允许工具',
+    allowWriteTools: '允许写操作（危险）',
+    writeConfirmTitle: '确认允许 AI 执行写操作？',
+    writeConfirmBody:
+      '写工具仍受全局开关、数据源写权限、db:write 授权与工具策略四重门限制；确认后本次消息可能执行 INSERT / UPDATE / DDL 等写入。',
+    writeConfirmOk: '确认执行',
     you: '你',
     assistant: 'AI',
     emptyConversation: '开始提问吧',

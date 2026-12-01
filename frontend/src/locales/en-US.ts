@@ -68,6 +68,11 @@ export default {
     selectOrCreate: 'Select or create a session',
     promptTemplate: 'Prompt template',
     useTools: 'Allow tools',
+    allowWriteTools: 'Allow write tools (danger)',
+    writeConfirmTitle: 'Allow the AI to run write statements?',
+    writeConfirmBody:
+      'The write tool still needs the global switch, a writable data source, db:write and an explicit tool policy. Confirming may run INSERT / UPDATE / DDL for this message.',
+    writeConfirmOk: 'Confirm',
     you: 'You',
     assistant: 'AI',
     emptyConversation: 'Ask something to get started',

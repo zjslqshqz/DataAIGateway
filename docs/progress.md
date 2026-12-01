@@ -1367,6 +1367,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 668 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **11/11**（新增：部署开 + 审批关 ⇒ 工具不可见；两者开 ⇒ 出现；部署关 + 审批开 ⇒ 仍不可见）；`select_tools` 单测新增双层门用例。
     - **未覆盖**：真实写执行端到端（需全局写开关 + 可写数据源 + 策略，留给部署侧演练）。
 
+162. **AI 写工具前端审批（2026-12-01，Issue #359 / §57.5.1）**：`/ai` 新增「允许写操作（危险）」勾选（默认关）；发送前必须通过 `Modal.confirm` 危险确认，取消则不发请求；确认后请求携带 `approve_write_tools=true`。`api/ai.ts::streamMessage` 支持该字段。
+    - **验证**：`pnpm verify` 五项全绿；e2e `30-ai-sessions` **4 passed（13.6s）**——新增：勾选后取消确认 ⇒ 零请求；再次发送并确认 ⇒ 请求体 `approve_write_tools=true`。
+    - **未覆盖**：真实写执行端到端（部署侧四重门演练）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

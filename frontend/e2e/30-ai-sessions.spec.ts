@@ -119,3 +119,71 @@ test('AI 对话：SSE 增量在浏览器解析并渲染', async ({ page, request
     await request.delete(`/api/v1/ai/sessions/${id}`, { headers })
   }
 })
+
+test('AI 写工具：必须经危险确认后才携带审批字段', async ({ page, request }) => {
+  const token = await apiLogin(request)
+  expect(token, 'admin 登录必须成功').toBeTruthy()
+  const headers = { authorization: `Bearer ${token}` }
+  const created = await request.post('/api/v1/ai/sessions', {
+    headers,
+    data: { title: 'e2e-write' },
+  })
+  const body = (await created.json()) as { data: { id: string } }
+  const id = body.data.id
+  const now = new Date().toISOString()
+  const sent: Array<Record<string, unknown>> = []
+
+  await page.route(`**/api/v1/ai/sessions/${id}/messages`, async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>)
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: 'event: done\ndata: {"message_seq":2,"duration_ms":1,"tool_calls":0}\n\n',
+    })
+  })
+  await page.route(`**/api/v1/ai/sessions/${id}`, async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 0,
+        message: 'ok',
+        data: {
+          id,
+          title: 'e2e-write',
+          context: {},
+          created_at: now,
+          updated_at: now,
+          messages: [],
+          tool_calls: [],
+        },
+      }),
+    })
+  })
+
+  try {
+    await uiLogin(page)
+    await page.goto('/ai')
+    await page.getByTestId('ai-session-list').getByText('e2e-write').click()
+    await page.getByTestId('ai-allow-write-tools').click()
+    await page.getByTestId('ai-input').fill('update something')
+    await page.getByTestId('ai-send').click()
+
+    const confirm = page.locator('.ant-modal-confirm')
+    await expect(confirm).toBeVisible({ timeout: 10_000 })
+    await confirm.locator('.ant-modal-confirm-btns .ant-btn', { hasNotText: '确认执行' }).first().click()
+    await expect.poll(() => sent.length).toBe(0)
+
+    await page.getByTestId('ai-send').click()
+    await expect(confirm).toBeVisible({ timeout: 10_000 })
+    await confirm.locator('.ant-modal-confirm-btns .ant-btn-dangerous').click()
+    await expect.poll(() => sent.length).toBe(1)
+    expect(sent[0].approve_write_tools).toBe(true)
+  } finally {
+    await request.delete(`/api/v1/ai/sessions/${id}`, { headers })
+  }
+})
