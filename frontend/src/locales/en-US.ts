@@ -59,6 +59,11 @@ export default {
     precheckPassed: 'Precheck passed',
     precheckRejected: 'Rejected by read-only guard',
     empty: 'Pick a data source and type SQL to run',
+    write: 'Write',
+    read: 'Read',
+    writeMode: 'Write mode',
+    writeModeAlert:
+      'Write mode sends statements to execute_statement, still gated by the global switch, a writable source, db:write and an explicit tool policy. Writes cannot be rolled back here.',
   },
   ai: {
     sessions: 'Sessions',

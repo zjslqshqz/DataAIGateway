@@ -59,6 +59,11 @@ export default {
     precheckPassed: '预检通过',
     precheckRejected: '预检拒绝',
     empty: '选择数据源，输入 SQL 后执行',
+    write: '写',
+    read: '读',
+    writeMode: '写模式',
+    writeModeAlert:
+      '写模式：语句将发送至 execute_statement，并受全局写开关、数据源写权限、db:write 与工具策略四重门限制；执行不可回滚。',
   },
   ai: {
     sessions: '会话',

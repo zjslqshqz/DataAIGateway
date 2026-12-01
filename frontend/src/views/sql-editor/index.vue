@@ -66,12 +66,33 @@
             :placeholder="$t('sqlEditor.empty')"
             @statement="currentStatement = $event"
           />
+          <a-alert
+            v-if="writeMode"
+            class="error-box"
+            type="error"
+            show-icon
+            :message="$t('sqlEditor.writeModeAlert')"
+            data-testid="sql-editor-write-alert"
+          />
           <div class="actions">
-            <a-tag v-if="precheck.allowed === true" color="green" data-testid="sql-editor-precheck-ok">
+            <a-switch
+              v-if="canWrite"
+              v-model:checked="writeMode"
+              data-testid="sql-editor-write-mode"
+              :checked-children="$t('sqlEditor.write')"
+              :un-checked-children="$t('sqlEditor.read')"
+              @change="onWriteModeChange"
+            />
+            <a-tag v-if="writeMode" color="red">{{ $t('sqlEditor.writeMode') }}</a-tag>
+            <a-tag
+              v-if="!writeMode && precheck.allowed === true"
+              color="green"
+              data-testid="sql-editor-precheck-ok"
+            >
               {{ $t('sqlEditor.precheckPassed') }}
             </a-tag>
             <a-tag
-              v-else-if="precheck.allowed === false"
+              v-else-if="!writeMode && precheck.allowed === false"
               color="red"
               data-testid="sql-editor-precheck-rejected"
             >
@@ -205,6 +226,7 @@ const running = ref(false)
 const error = ref('')
 const result = ref<ToolCallResult | null>(null)
 const copied = ref(false)
+const writeMode = ref(false)
 const precheck = reactive<{ allowed: boolean | null; reason: string }>({
   allowed: null,
   reason: '',
@@ -222,6 +244,21 @@ let saveTabsTimer: ReturnType<typeof setTimeout> | undefined
 const themeMode = computed(() => appStore.themeMode)
 const current = computed(() => sources.value.find((s) => s.id === dsId.value) ?? null)
 const dbType = computed<DataSourceType>(() => current.value?.db_type ?? 'postgres')
+const canWrite = computed(
+  () => Boolean(current.value) && current.value!.readonly === false && current.value!.write_enabled,
+)
+
+watch(current, () => {
+  if (!canWrite.value) writeMode.value = false
+})
+
+function onWriteModeChange(value: boolean | string | number) {
+  const on = typeof value === 'boolean' ? value : Boolean(value)
+  if (precheckTimer) clearTimeout(precheckTimer)
+  precheck.allowed = null
+  precheck.reason = ''
+  if (!on) schedulePrecheck()
+}
 const dsOptions = computed(() =>
   sources.value
     .filter((s) => s.status === 'enabled')
@@ -427,7 +464,7 @@ watch(sql, (value) => {
     activeTab.sql = value
     schedulePersistTabs()
   }
-  schedulePrecheck()
+  if (!writeMode.value) schedulePrecheck()
   if (dsId.value) requestColumns(value)
 })
 
@@ -435,22 +472,16 @@ async function execute() {
   const id = dsId.value
   const text = sql.value
   if (!id || !text.trim()) return
+  const tool = writeMode.value ? `${id}_execute_statement` : `${id}_execute_query`
+  const args = writeMode.value ? { sql: text, confirm: true } : { sql: text }
   running.value = true
   error.value = ''
   try {
-    result.value = (await mcpApi.callTool(`${id}_execute_query`, { sql: text })) as ToolCallResult
-    recordSqlHistory(historyScope.value, id, {
-      sql: text,
-      tool: `${id}_execute_query`,
-      ok: true,
-    })
+    result.value = (await mcpApi.callTool(tool, args)) as ToolCallResult
+    recordSqlHistory(historyScope.value, id, { sql: text, tool, ok: true })
   } catch (e) {
     error.value = errorMessage(e)
-    recordSqlHistory(historyScope.value, id, {
-      sql: text,
-      tool: `${id}_execute_query`,
-      ok: false,
-    })
+    recordSqlHistory(historyScope.value, id, { sql: text, tool, ok: false })
   } finally {
     running.value = false
     refreshHistory()

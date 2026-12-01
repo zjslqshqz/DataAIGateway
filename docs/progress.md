@@ -1371,6 +1371,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿；e2e `30-ai-sessions` **4 passed（13.6s）**——新增：勾选后取消确认 ⇒ 零请求；再次发送并确认 ⇒ 请求体 `approve_write_tools=true`。
     - **未覆盖**：真实写执行端到端（部署侧四重门演练）。
 
+163. **独立 SQL 编辑器写模式（2026-12-01，Issue #359 / 计划 §5 可选项）**：数据源 `write_enabled && !readonly` 时显示「写」开关；开启后隐藏只读预检并显示危险提示，执行改走 `<ds>_execute_statement`（`confirm: true`），历史记录同步工具名；写结果以 JSON 展示。仍受 §20 四重门与服务端授权约束。
+    - **验证**：`pnpm verify` 五项全绿；e2e `29-sql-editor` **1 passed（5.2s）**（只读源无开关；可写源显示开关，开启后危险提示出现且预检标签消失）。
+    - **未覆盖**：真实写执行端到端（本地全局写开关关闭时工具不存在）；写结果表格化（当前 JSON）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
