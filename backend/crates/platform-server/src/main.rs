@@ -412,6 +412,12 @@ async fn main() -> anyhow::Result<()> {
     )
     // §30: time-boxed read-only cross-tenant support windows.
     .with_support_sessions(storage.support_sessions())
+    // §57: AI session workspace (disabled by default; routes answer 404).
+    .with_ai_sessions(
+        storage.ai_sessions(),
+        cfg.ai.session_enabled,
+        cfg.ai.allow_data_tools,
+    )
     // Lets POST/DELETE /api/v1/mcp/external refresh the federated tool list
     // before responding (§18.3).
     .with_federation(federation.clone());

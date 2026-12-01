@@ -16,9 +16,9 @@ use platform_datasource::{CredentialCipher, CredentialResolver, DataSourceRegist
 use platform_gateway::{FederationBackend, McpRouter};
 use platform_mcp_server::McpCatalog;
 use platform_storage::{
-    AdminChangeRepo, ApiKeyRepo, AuditRepo, ColumnMaskRepo, DataSourceRepo, ExternalTargetRepo,
-    QuotaRepo, RoleGrantRepo, SettingsRepo, SupportSessionRepo, TenantRepo, ToolPolicyRepo,
-    UserRepo,
+    AdminChangeRepo, AiSessionRepo, ApiKeyRepo, AuditRepo, ColumnMaskRepo, DataSourceRepo,
+    ExternalTargetRepo, QuotaRepo, RoleGrantRepo, SettingsRepo, SupportSessionRepo, TenantRepo,
+    ToolPolicyRepo, UserRepo,
 };
 
 use crate::response::ApiError;
@@ -82,6 +82,12 @@ pub struct AdminState {
     /// working; without it the external-target write paths simply skip the
     /// post-write refresh.
     pub federation: Option<Arc<FederationBackend>>,
+    /// §57: AI session workspace. Optional so constructors keep their
+    /// signature; handlers answer 404 until [`Self::with_ai_sessions`] turns it
+    /// on (the contract default).
+    pub ai_sessions: Option<AiSessionRepo>,
+    pub ai_session_enabled: bool,
+    pub ai_allow_data_tools: bool,
 }
 
 impl AdminState {
@@ -153,6 +159,32 @@ impl AdminState {
             identity,
             support_sessions: None,
             federation: None,
+            ai_sessions: None,
+            ai_session_enabled: false,
+            ai_allow_data_tools: false,
+        }
+    }
+
+    /// Attach the §57 AI workspace. `session_enabled = false` keeps every
+    /// `/api/v1/ai/*` route at 404 (contract default).
+    pub fn with_ai_sessions(
+        mut self,
+        repo: AiSessionRepo,
+        session_enabled: bool,
+        allow_data_tools: bool,
+    ) -> Self {
+        self.ai_sessions = Some(repo);
+        self.ai_session_enabled = session_enabled;
+        self.ai_allow_data_tools = allow_data_tools;
+        self
+    }
+
+    /// The AI repo when the feature is enabled, else `None` (handlers → 404).
+    pub fn ai(&self) -> Option<&AiSessionRepo> {
+        if self.ai_session_enabled {
+            self.ai_sessions.as_ref()
+        } else {
+            None
         }
     }
 

@@ -6,6 +6,7 @@
 //! (`docs/interfaces.md` §11). Do **not** read `Role::can_*` directly here.
 
 pub mod admin_changes;
+pub mod ai;
 pub mod api_keys;
 pub mod audit;
 pub mod auth;

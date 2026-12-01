@@ -1326,6 +1326,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **反向**：去掉 `get` 的 `user_id` 过滤 ⇒ 归属用例 FAILED（他人可见），恢复后通过。
     - **未覆盖**：HTTP 端点、SSE、工具编排、前端工作台（后续 PR）。
 
+152. **AI 会话 HTTP 切片：会话 CRUD + 提示词模板（2026-12-01，Issue #359 / §57）**：`platform-admin` 新增 `/api/v1/ai/sessions`（GET/POST、GET/DELETE `{id}`）与 `/api/v1/ai/prompt-templates`（GET/POST、PUT/DELETE `{id}`），路由表与注册测试同步；`AdminState::with_ai_sessions` 接线 `ai.session_enabled` / `ai.allow_data_tools`。
+    - **语义**：开关关闭或无 repo ⇒ 404 `ai_session_disabled`；会话按 `tenant + user` 隔离（他人 / 跨租户 404 `ai_session_not_found`）；上限 50 个会话（409 `ai_session_limit_reached`）；上下文表 ≤50 且 ≤64 KiB（400 `ai_context_too_large`）、标题 ≤200；内置模板 `builtin:default` / `builtin:schema-review` 只读（改/删 409 `ai_prompt_template_builtin`），租户模板同名 409、更新 `version+1`；权限：会话 `tool:call`、模板 `settings:manage`。
+    - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 658 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **5/5**（开关 404、归属隔离、上下文校验/上限、会话上限、模板 CRUD/内置/重名）；`db-tests.sh` 增加该套件。
+    - **未覆盖**：SSE 消息端点与工具编排；前端工作台（下一 PR）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

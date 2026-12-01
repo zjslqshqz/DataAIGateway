@@ -103,6 +103,7 @@ fn is_unique_violation(error: &sqlx::Error) -> bool {
 }
 
 /// Repository over the four `024_ai_sessions.sql` tables.
+#[derive(Clone)]
 pub struct AiSessionRepo {
     pool: PgPool,
 }

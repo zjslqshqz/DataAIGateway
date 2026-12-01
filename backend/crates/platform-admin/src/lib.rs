@@ -16,6 +16,7 @@ pub mod ai;
 pub mod audit_sink;
 pub mod csv;
 pub mod dto;
+pub mod dto_ai;
 pub mod handlers;
 pub mod mask_suggestions;
 pub mod response;

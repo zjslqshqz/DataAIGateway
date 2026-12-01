@@ -134,6 +134,20 @@ pub fn build_state_with_identity(
     grants: GrantStore,
     identity: Arc<dyn IdentityGuard>,
 ) -> Harness {
+    build_state_inner(pool, grants, identity, None)
+}
+
+/// §57: the same harness with the AI session workspace switched on.
+pub fn build_state_with_ai(pool: PgPool, grants: GrantStore, enabled: bool) -> Harness {
+    build_state_inner(pool, grants, Arc::new(NoopIdentity), Some((enabled, false)))
+}
+
+fn build_state_inner(
+    pool: PgPool,
+    grants: GrantStore,
+    identity: Arc<dyn IdentityGuard>,
+    ai: Option<(bool, bool)>,
+) -> Harness {
     let auth = AuthService::new(JWT_SECRET, 3600);
     let registry = Arc::new(DataSourceRegistry::new());
     let cipher = Arc::new(CredentialCipher::new(
@@ -148,7 +162,7 @@ pub fn build_state_with_identity(
         platform_storage::DatasourceDocRepo::new(pool.clone()),
     ));
 
-    let state = AdminState::new(
+    let mut state = AdminState::new(
         DataSourceRepo::new(pool.clone()),
         AuditRepo::new(pool.clone()),
         SettingsRepo::new(pool.clone()),
@@ -177,6 +191,14 @@ pub fn build_state_with_identity(
     // §30: every harness gets the support-session repo so the header path is
     // exercised for real (the pool may be lazy on tests that never read).
     .with_support_sessions(platform_storage::SupportSessionRepo::new(pool.clone()));
+
+    if let Some((enabled, allow_data_tools)) = ai {
+        state = state.with_ai_sessions(
+            platform_storage::AiSessionRepo::new(pool.clone()),
+            enabled,
+            allow_data_tools,
+        );
+    }
 
     let app = build_router(state.clone());
     Harness { state, app, auth }

@@ -219,6 +219,23 @@ pub fn build_router(state: AdminState) -> Router {
             "/api/v1/platform/support-sessions/{id}",
             delete(handlers::support::close),
         )
+        // §57: AI session workspace (404 unless `ai.session_enabled`).
+        .route(
+            "/api/v1/ai/sessions",
+            get(handlers::ai::list_sessions).post(handlers::ai::create_session),
+        )
+        .route(
+            "/api/v1/ai/sessions/{id}",
+            get(handlers::ai::get_session).delete(handlers::ai::delete_session),
+        )
+        .route(
+            "/api/v1/ai/prompt-templates",
+            get(handlers::ai::list_templates).post(handlers::ai::create_template),
+        )
+        .route(
+            "/api/v1/ai/prompt-templates/{id}",
+            axum::routing::put(handlers::ai::update_template).delete(handlers::ai::delete_template),
+        )
         .route(
             "/api/v1/tenants/{id}",
             get(handlers::tenants::get)
@@ -321,6 +338,14 @@ pub const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/platform/support-sessions"),
     ("POST", "/api/v1/platform/support-sessions"),
     ("DELETE", "/api/v1/platform/support-sessions/{id}"),
+    ("GET", "/api/v1/ai/sessions"),
+    ("POST", "/api/v1/ai/sessions"),
+    ("GET", "/api/v1/ai/sessions/{id}"),
+    ("DELETE", "/api/v1/ai/sessions/{id}"),
+    ("GET", "/api/v1/ai/prompt-templates"),
+    ("POST", "/api/v1/ai/prompt-templates"),
+    ("PUT", "/api/v1/ai/prompt-templates/{id}"),
+    ("DELETE", "/api/v1/ai/prompt-templates/{id}"),
     ("GET", "/api/v1/tenants"),
     ("POST", "/api/v1/tenants"),
     ("GET", "/api/v1/tenants/{id}"),
@@ -350,6 +375,23 @@ mod tests {
     #[test]
     fn sql_precheck_route_is_registered() {
         assert!(ADMIN_ROUTES.contains(&("POST", "/api/v1/mcp/sql/precheck")));
+    }
+
+    /// §57: AI session workspace routes (sessions + prompt templates).
+    #[test]
+    fn ai_session_routes_are_registered() {
+        for route in [
+            ("GET", "/api/v1/ai/sessions"),
+            ("POST", "/api/v1/ai/sessions"),
+            ("GET", "/api/v1/ai/sessions/{id}"),
+            ("DELETE", "/api/v1/ai/sessions/{id}"),
+            ("GET", "/api/v1/ai/prompt-templates"),
+            ("POST", "/api/v1/ai/prompt-templates"),
+            ("PUT", "/api/v1/ai/prompt-templates/{id}"),
+            ("DELETE", "/api/v1/ai/prompt-templates/{id}"),
+        ] {
+            assert!(ADMIN_ROUTES.contains(&route), "missing route {route:?}");
+        }
     }
 
     /// §54: documentation CRUD, publish/archive and live drift check.

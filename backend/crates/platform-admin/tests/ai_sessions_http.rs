@@ -1,0 +1,360 @@
+//! HTTP regression for the AI session workspace (`interfaces.md §57`) — the
+//! session CRUD and prompt-template slice. Real router + real PostgreSQL;
+//! returns early when `TEST_DATABASE_URL` is unset.
+
+mod support;
+
+use axum::body::Body;
+use axum::http::StatusCode;
+use axum::Router;
+use platform_core::{GrantStore, Role};
+use platform_storage::{NewTenant, TenantRepo};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+use support::{build_state, build_state_with_ai, live_pool, TEST_TENANT};
+
+async fn call(
+    app: &Router,
+    method: &str,
+    path: &str,
+    bearer: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let builder = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", format!("Bearer {bearer}"));
+    let request = match body {
+        Some(body) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())),
+        None => builder.body(Body::empty()),
+    }
+    .expect("request should build");
+    let response = app
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("router should respond");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("body should collect");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+async fn ensure_tenant(pool: &PgPool) {
+    let tenants = TenantRepo::new(pool.clone());
+    if tenants.get(TEST_TENANT).await.unwrap().is_none() {
+        let _ = tenants.create(NewTenant::new(TEST_TENANT, "Default")).await;
+    }
+}
+
+fn uid() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+fn token_for(harness: &support::Harness, subject: &str) -> String {
+    harness
+        .auth
+        .issue_token(subject, TEST_TENANT, Role::Admin, Vec::new())
+        .expect("issue token")
+}
+
+#[tokio::test]
+async fn disabled_feature_answers_404() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    // Default harness has no AI repo at all (contract default: disabled).
+    let harness = build_state(pool.clone(), GrantStore::new());
+    let token = token_for(&harness, "ai-disabled");
+
+    let (status, body) = call(&harness.app, "GET", "/api/v1/ai/sessions", &token, None).await;
+    assert_eq!(status.as_u16(), 404, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("ai_session_disabled"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn sessions_are_owner_scoped_over_http() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
+    let owner = token_for(&harness, &format!("ai-a-{}", &uid()[..8]));
+    let other = token_for(&harness, &format!("ai-b-{}", &uid()[..8]));
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &owner,
+        Some(json!({
+            "title": "demo",
+            "context": {
+                "datasource_ids": ["ds-1"],
+                "tables": [{ "schema": "public", "table": "users" }]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"].as_str().expect("session id").to_string();
+
+    let (status, body) = call(&harness.app, "GET", "/api/v1/ai/sessions", &owner, None).await;
+    assert_eq!(status.as_u16(), 200, "{body}");
+    assert_eq!(body["data"]["items"].as_array().unwrap().len(), 1);
+
+    let (status, _) = call(&harness.app, "GET", "/api/v1/ai/sessions", &other, None).await;
+    assert_eq!(status.as_u16(), 200);
+    let (_, body) = call(&harness.app, "GET", "/api/v1/ai/sessions", &other, None).await;
+    assert!(
+        body["data"]["items"].as_array().unwrap().is_empty(),
+        "{body}"
+    );
+
+    let (status, body) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &other,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404, "{body}");
+    assert_eq!(body["message"], "ai_session_not_found");
+
+    let (status, _) = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &other,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 404);
+
+    let (status, body) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &owner,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{body}");
+    assert_eq!(body["data"]["context"]["datasource_ids"][0], "ds-1");
+
+    let (status, _) = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/ai/sessions/{id}"),
+        &owner,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 204);
+    let (_, body) = call(&harness.app, "GET", "/api/v1/ai/sessions", &owner, None).await;
+    assert!(
+        body["data"]["items"].as_array().unwrap().is_empty(),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn context_is_validated_and_capped() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
+    let token = token_for(&harness, &format!("ai-c-{}", &uid()[..8]));
+
+    // Not an object.
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "context": "nope" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 400, "{body}");
+    assert!(body["message"].as_str().unwrap().contains("context"));
+
+    // Too many tables (> 50).
+    let tables: Vec<Value> = (0..51)
+        .map(|i| json!({ "schema": "public", "table": format!("t{i}") }))
+        .collect();
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "context": { "tables": tables } })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 400, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("ai_context_too_large"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn session_limit_is_enforced() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
+    let subject = format!("ai-limit-{}", &uid()[..8]);
+    let token = token_for(&harness, &subject);
+
+    let repo = harness
+        .state
+        .ai_sessions
+        .as_ref()
+        .expect("ai repo attached");
+    let mut ids = Vec::new();
+    for index in 0..50 {
+        let row = repo
+            .create(&platform_storage::NewAiSession {
+                id: format!("seed-{}-{index}", &uid()[..8]),
+                tenant_id: TEST_TENANT.to_string(),
+                user_id: subject.clone(),
+                title: "seed".into(),
+                context: json!({}),
+            })
+            .await
+            .expect("seed session");
+        ids.push(row.id);
+    }
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "title": "one-too-many" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 409, "{body}");
+    assert_eq!(body["message"], "ai_session_limit_reached");
+
+    for id in ids {
+        repo.delete(TEST_TENANT, &subject, &id)
+            .await
+            .expect("cleanup");
+    }
+}
+
+#[tokio::test]
+async fn prompt_templates_crud_builtin_and_duplicate() {
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+    let harness = build_state_with_ai(pool.clone(), GrantStore::new(), true);
+    let token = token_for(&harness, "ai-tpl");
+
+    let (status, body) = call(
+        &harness.app,
+        "GET",
+        "/api/v1/ai/prompt-templates",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{body}");
+    let items = body["data"]["items"].as_array().expect("items");
+    assert!(items
+        .iter()
+        .any(|item| item["id"] == "builtin:default" && item["builtin"] == true));
+
+    let name = format!("tpl-{}", &uid()[..8]);
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/prompt-templates",
+        &token,
+        Some(json!({ "name": name, "system_prompt": "be brief" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"]
+        .as_str()
+        .expect("template id")
+        .to_string();
+    assert_eq!(body["data"]["version"], 1);
+
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/prompt-templates",
+        &token,
+        Some(json!({ "name": name, "system_prompt": "dup" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 409, "{body}");
+
+    let new_name = format!("{name}-v2");
+    let (status, body) = call(
+        &harness.app,
+        "PUT",
+        &format!("/api/v1/ai/prompt-templates/{id}"),
+        &token,
+        Some(json!({ "name": new_name, "system_prompt": "be precise" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{body}");
+    assert_eq!(body["data"]["version"], 2);
+    assert_eq!(body["data"]["name"], new_name);
+
+    let (status, body) = call(
+        &harness.app,
+        "PUT",
+        "/api/v1/ai/prompt-templates/builtin%3Adefault",
+        &token,
+        Some(json!({ "name": "x", "system_prompt": "x" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 409, "{body}");
+    assert_eq!(body["message"], "ai_prompt_template_builtin");
+
+    let (status, _) = call(
+        &harness.app,
+        "DELETE",
+        &format!("/api/v1/ai/prompt-templates/{id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 204);
+    let (status, body) = call(
+        &harness.app,
+        "DELETE",
+        "/api/v1/ai/prompt-templates/builtin%3Adefault",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(status.as_u16(), 409);
+    assert_eq!(body["message"], "ai_prompt_template_builtin");
+}
