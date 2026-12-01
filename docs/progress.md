@@ -1382,6 +1382,14 @@ docker compose up -d          # 界面 http://<host>:8080
 165. **MCP Skill 1.1.3（2026-12-01）**：`frontend/src/assets/mcp-skill.md` 升级至 1.1.3——新增「结果值类型」说明（**精确十进制为字符串**，需后端含 2026-12-01 修复）；资源列表补 `db://<ds>/docs`（已发布索引）与 `db://<ds>/table/<schema>/<table>/doc`（v0.0.13+）；版本要求逐条标注。
     - **验证**：随全量本地 CI 的 frontend `pnpm verify`（`?raw` 资产参与构建）；无契约/接口变更。
 
+166. **发布前依赖安全修复（2026-12-01）**：`cargo audit` 新出现 4 个漏洞，发布前收口：
+    - `url 2.5.8 → 2.5.9`（RUSTSEC-2026-0592，dev 链 bollard/testcontainers）；
+    - `curve25519-dalek 5.0.0 → 5.1.0`（RUSTSEC-2026-0620，russh/ed25519-dalek 3 链）；
+    - `curve25519-dalek 4.1.3`（jsonwebtoken 11 链）**无法修复**：jsonwebtoken 12 需 `rsa ^0.10` 稳定版，与 russh `=0.10.0-rc.18` 冲突；本仓令牌只用 HS256、EdDSA 不可达 → `audit.toml` 登记并注明复核条件；
+    - `kube-client 4.2.0`（RUSTSEC-2026-0600，仅 `openssl-tls` 特性）：4.x 无 4.2.1，升 5.x 属大版本；本仓 `kube` 仅启用 client/runtime（rustls 路径）→ `audit.toml` 登记。
+    - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 668 passed**；`cargo audit` **0 漏洞**（6 allowed warnings）。
+    - **未覆盖**：kube 5 / jsonwebtoken 12 的跨大版本升级（待上游解除 rsa pin）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

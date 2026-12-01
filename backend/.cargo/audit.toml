@@ -31,4 +31,13 @@ ignore = [
   # 暴露面：仅 db_type=sqlite 数据源（本地文件），PG/MySQL 路径不经此 crate。
   # 复核条件：sqlx 发布 >0.9.0 后立即升级并删除本条（届时重跑 cargo audit 验证）。
   "RUSTSEC-2026-0459", # libsqlite3-sys 0.37.0: CVE-2026-119375，需 >=0.39.0（sqlx 锁死）
+  # ── 2026-12-01 新增（发布前 audit 全量）──
+  # curve25519-dalek 4.1.3 <- ed25519-dalek 2.2 <- jsonwebtoken 11：jsonwebtoken 12
+  # 需要 rsa ^0.10 稳定版，与 russh 0.65.1 固定的 rsa =0.10.0-rc.18 冲突，无法在本仓解析；
+  # 且本仓令牌只用 HS256（未走 EdDSA/curve25519 运算），暴露面不可达。
+  # 复核条件：russh 升级到使用 rsa 0.10 稳定版的版本后，升 jsonwebtoken 12 并删除本条。
+  "RUSTSEC-2026-0620", # curve25519-dalek: AVX-512 标量乘；本仓未使用 EdDSA
+  # kube-client 4.2.0：公告仅影响 `openssl-tls` 特性；本仓 kube 仅启用 client/runtime
+  # （rustls 路径），且 4.x 无 4.2.1、升 5.x 属大版本改造，随下一次依赖升级处理。
+  "RUSTSEC-2026-0600", # kube-client openssl-tls 默认 CA；未启用该特性
 ]
