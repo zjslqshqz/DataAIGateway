@@ -1428,6 +1428,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **修复**：`frontend/src/views/ai/index.vue` 在 `!active` 时隐藏消息区、输入框、发送按钮及模板选择/工具开关，改为空状态（「选择或新建一个会话」+「新建会话」按钮）；仅选中会话后渲染完整会话区。删除当前会话后自动回到该空状态。
     - **验证**：反向用例先在旧 UI 跑红（`ai-no-session` 不存在）→ `pnpm verify` **EXIT=0**；e2e `30-ai-sessions` **5 passed**（首例新增「未选会话无输入框、无模板选择」断言）。后端与契约无变更。
 
+175. **SQL 编辑器 Schema 浏览器滚动与表结构弹窗（2026-12-01）**：左侧 Schema 浏览器表多时把整页撑长，表结构又在窄列内展开，页面高度不可控。
+    - **修复**：`SchemaBrowser` 新增可选属性 `tree-max-height`（树/搜索结果区域内部滚动）与 `table-modal`（表结构改弹窗查看），默认行为不变（MCP 工具页保持卡片内展开）；结构区抽为 `SchemaBrowser/TableStructure.vue` 复用。SQL 编辑器传入 `table-modal` + `tree-max-height="calc(100vh - 360px)"`；弹窗 `body` `maxHeight: 60vh; overflow: auto`，列多时在弹窗内滚动。
+    - **验证**：反向用例临时去掉两个属性即 FAIL（内部滚动高度 `0`，弹窗不出现）；恢复后 e2e `29-sql-editor` **2 passed**；`pnpm verify` **EXIT=0**；截图确认 40 表时树内滚动、40 列时弹窗内滚动。后端与契约无变更。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

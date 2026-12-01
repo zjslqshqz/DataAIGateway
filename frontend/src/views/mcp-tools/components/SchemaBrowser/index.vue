@@ -11,106 +11,83 @@
       <a-button size="small" :loading="searching" :disabled="!datasourceId" @click="onSearch">
         {{ $t('common.search') }}
       </a-button>
-      <a-button size="small" :loading="loading" :disabled="!datasourceId" @click="loadSchemas">
+      <a-button
+        size="small"
+        :loading="loading"
+        :disabled="!datasourceId"
+        data-testid="catalog-load"
+        @click="loadSchemas"
+      >
         {{ $t('mcp.loadSchema') }}
       </a-button>
     </div>
 
-    <template v-if="searchResults.length">
-      <a-divider>{{ $t('mcp.searchResults') }}</a-divider>
-      <div
-        v-for="(hit, i) in searchResults"
-        :key="i"
-        class="hit"
-        data-testid="catalog-hit"
-        role="button"
-        tabindex="0"
-        @click="openTable(hit.schema ?? undefined, hit.table)"
-        @keydown.enter.prevent="openTable(hit.schema ?? undefined, hit.table)"
-        @keydown.space.prevent="openTable(hit.schema ?? undefined, hit.table)"
-      >
-        <span class="hit-table">{{ hit.schema ? `${hit.schema}.` : '' }}{{ hit.table }}</span>
-        <a-tag v-if="hit.column" size="small">{{ hit.column }}</a-tag>
-      </div>
-    </template>
+    <div class="browser-scroll" data-testid="schema-tree-scroll" :style="scrollStyle">
+      <template v-if="searchResults.length">
+        <a-divider>{{ $t('mcp.searchResults') }}</a-divider>
+        <div
+          v-for="(hit, i) in searchResults"
+          :key="i"
+          class="hit"
+          data-testid="catalog-hit"
+          role="button"
+          tabindex="0"
+          @click="openTable(hit.schema ?? undefined, hit.table)"
+          @keydown.enter.prevent="openTable(hit.schema ?? undefined, hit.table)"
+          @keydown.space.prevent="openTable(hit.schema ?? undefined, hit.table)"
+        >
+          <span class="hit-table">{{ hit.schema ? `${hit.schema}.` : '' }}{{ hit.table }}</span>
+          <a-tag v-if="hit.column" size="small">{{ hit.column }}</a-tag>
+        </div>
+      </template>
 
-    <a-tree
-      v-if="treeData.length"
-      class="tree"
-      :tree-data="treeData"
-      :load-data="onLoadData"
-      @select="onSelect"
-    />
-    <a-empty v-else :description="$t('mcp.noSchema')" />
+      <a-tree
+        v-if="treeData.length"
+        class="tree"
+        :tree-data="treeData"
+        :load-data="onLoadData"
+        @select="onSelect"
+      />
+      <a-empty v-else :description="$t('mcp.noSchema')" />
+    </div>
 
-    <template v-if="table">
+    <template v-if="table && !tableModal">
       <a-divider>
-        {{ table.schema ? `${table.schema}.` : '' }}{{ table.name }}
+        {{ qualifiedName }}
         <a-tag v-if="table.estimated_rows != null" class="estimate-tag">
           {{ $t('mcp.estimatedRows') }}: ~{{ table.estimated_rows }}
         </a-tag>
       </a-divider>
-
-      <a-table
-        size="small"
-        :columns="columnDefs"
-        :data-source="columnRows"
-        :pagination="false"
-        :scroll="{ x: 'max-content' }"
-        data-testid="catalog-columns"
-      >
-        <template #bodyCell="{ column, record }">
-          <template v-if="column.dataIndex === 'primary_key'">
-            <a-tag v-if="record.primary_key" color="blue">PK</a-tag>
-          </template>
-          <template v-else-if="column.dataIndex === 'nullable'">
-            {{ record.nullable ? $t('common.yes') : $t('common.no') }}
-          </template>
-          <template v-else>{{ record[String(column.dataIndex)] ?? '—' }}</template>
-        </template>
-      </a-table>
-
-      <a-descriptions v-if="table.indexes?.length" size="small" :column="1" class="block">
-        <a-descriptions-item :label="$t('mcp.indexes')">
-          <div v-for="idx in table.indexes" :key="idx.name">
-            <a-tag v-if="idx.unique" color="purple">UNIQUE</a-tag>
-            {{ idx.name }} ({{ (idx.columns ?? []).join(', ') }})
-          </div>
-        </a-descriptions-item>
-      </a-descriptions>
-
-      <a-descriptions v-if="table.foreign_keys?.length" size="small" :column="1" class="block">
-        <a-descriptions-item :label="$t('mcp.foreignKeys')">
-          <div v-for="(fk, i) in table.foreign_keys" :key="i">
-            {{ (fk.columns ?? []).join(', ') }} → {{ fk.referenced_table }}({{
-              (fk.referenced_columns ?? []).join(', ')
-            }})
-          </div>
-        </a-descriptions-item>
-      </a-descriptions>
-
-      <a-button size="small" class="block" :loading="sampling" @click="onSample">
-        {{ $t('mcp.sample') }}
-      </a-button>
-      <a-table
-        v-if="sampleCols.length"
-        size="small"
-        class="block"
-        :columns="sampleColumns"
-        :data-source="sampleData"
-        :pagination="false"
-        :scroll="{ x: 'max-content' }"
-        data-testid="catalog-sample"
-      />
+      <TableStructure :table="table" :schema="schema" :datasource-id="datasourceId" />
     </template>
+
+    <a-modal
+      v-if="tableModal && table"
+      :open="true"
+      :footer="null"
+      width="760"
+      :body-style="{ maxHeight: '60vh', overflow: 'auto' }"
+      @cancel="table = null"
+    >
+      <template #title>
+        <span>{{ qualifiedName }}</span>
+        <a-tag v-if="table.estimated_rows != null" class="estimate-tag">
+          {{ $t('mcp.estimatedRows') }}: ~{{ table.estimated_rows }}
+        </a-tag>
+      </template>
+      <div data-testid="catalog-table-modal">
+        <TableStructure :table="table" :schema="schema" :datasource-id="datasourceId" />
+      </div>
+    </a-modal>
   </a-card>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import * as mcpApi from '@/api/mcp'
 import type { CatalogTableSchema } from '@/types/mcp'
 import type { TreeProps } from 'ant-design-vue/es/tree'
+import TableStructure from './TableStructure.vue'
 
 interface TreeNode {
   title: string
@@ -125,17 +102,42 @@ interface SearchHit {
   column?: string | null
 }
 
-const props = defineProps<{ datasourceId?: string; schema?: string }>()
+const props = defineProps<{
+  datasourceId?: string
+  schema?: string
+  /** 表结构改为弹窗展示（SQL 编辑器窄列使用）；默认仍在卡片内展开。 */
+  tableModal?: boolean
+  /** 树/搜索结果区域的最大高度，超出时内部滚动；不传则不限制。 */
+  treeMaxHeight?: string | number
+}>()
 
 const loading = ref(false)
 const searching = ref(false)
-const sampling = ref(false)
 const keyword = ref('')
 const treeData = ref<TreeNode[]>([])
 const searchResults = ref<SearchHit[]>([])
 const table = ref<CatalogTableSchema | null>(null)
-const sampleCols = ref<string[]>([])
-const sampleRows = ref<unknown[]>([])
+
+const qualifiedName = computed(() => {
+  const current = table.value
+  if (!current) return ''
+  return current.schema ? `${current.schema}.${current.name}` : current.name
+})
+
+const scrollStyle = computed(() => {
+  if (props.treeMaxHeight == null || props.treeMaxHeight === '') return undefined
+  const maxHeight = typeof props.treeMaxHeight === 'number' ? `${props.treeMaxHeight}px` : props.treeMaxHeight
+  return { maxHeight, overflow: 'auto' }
+})
+
+watch(
+  () => props.datasourceId,
+  () => {
+    table.value = null
+    searchResults.value = []
+    keyword.value = ''
+  },
+)
 
 function toolName(tool: string): string {
   return props.datasourceId ? `${props.datasourceId}_${tool}` : tool
@@ -196,8 +198,6 @@ async function onSelect(keys: Array<string | number>) {
 }
 
 async function openTable(schema: string | undefined, name: string) {
-  sampleCols.value = []
-  sampleRows.value = []
   const data = await call('describe_table', { schema, table: name })
   table.value = data as CatalogTableSchema
 }
@@ -215,52 +215,6 @@ async function onSearch() {
     searching.value = false
   }
 }
-
-async function onSample() {
-  if (!table.value) return
-  sampling.value = true
-  try {
-    const data = await call('sample_data', {
-      schema: table.value.schema ?? props.schema,
-      table: table.value.name,
-      limit: 5,
-    })
-    const obj = data as { columns?: unknown[]; rows?: unknown[] }
-    sampleCols.value = Array.isArray(obj?.columns)
-      ? (obj.columns as unknown[]).map((c) =>
-          typeof c === 'string' ? c : String((c as { name?: unknown })?.name ?? c),
-        )
-      : []
-    sampleRows.value = Array.isArray(obj?.rows) ? (obj.rows as unknown[]) : []
-  } finally {
-    sampling.value = false
-  }
-}
-
-const columnDefs = computed(() => [
-  { title: 'Name', dataIndex: 'name', key: 'name' },
-  { title: 'Type', dataIndex: 'data_type', key: 'data_type' },
-  { title: 'Nullable', dataIndex: 'nullable', key: 'nullable' },
-  { title: 'Default', dataIndex: 'default', key: 'default' },
-  { title: 'Comment', dataIndex: 'comment', key: 'comment' },
-  { title: 'Key', dataIndex: 'primary_key', key: 'primary_key' },
-])
-
-const columnRows = computed(() => table.value?.columns ?? [])
-
-const sampleColumns = computed(() =>
-  sampleCols.value.map((name, i) => ({ title: name, dataIndex: `c${i}`, key: `c${i}` })),
-)
-
-const sampleData = computed(() =>
-  sampleRows.value.map((r, i) => {
-    const obj: Record<string, unknown> = { __key: i }
-    sampleCols.value.forEach((_, ci) => {
-      obj[`c${ci}`] = Array.isArray(r) ? r[ci] : (r as Record<string, unknown>)?.[sampleCols.value[ci]]
-    })
-    return obj
-  }),
-)
 </script>
 
 <style scoped>
@@ -293,10 +247,6 @@ const sampleData = computed(() =>
 
 .hit-table {
   font-size: 13px;
-}
-
-.block {
-  margin-top: 12px;
 }
 
 .estimate-tag {

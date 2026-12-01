@@ -14,7 +14,7 @@
             @change="onDsChange"
           />
         </div>
-        <SchemaBrowser v-if="dsId" :datasource-id="dsId" />
+        <SchemaBrowser v-if="dsId" :datasource-id="dsId" table-modal tree-max-height="calc(100vh - 360px)" />
         <a-empty v-else :description="$t('sqlEditor.pick')" />
       </a-col>
 
