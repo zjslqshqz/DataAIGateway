@@ -1407,6 +1407,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 669 passed**；真 PG16 `ai_sessions_http` **11/11**（SSE 用例新增 `reasoning` 事件断言）；前端 `pnpm verify` 全绿；e2e `30-ai-sessions` **5 passed**（含思考过程折叠展示）。
     - **未覆盖**：真实推理模型联调（以脚本/mock 桩验证字段透传）；推理内容按契约不入库、历史回放不出现。
 
+170. **v0.0.15 本地发布（2026-12-01）**：在 v0.0.14 基础上纳入 #388（AI 助手部署开关）与 #389（推理/思考模型兼容）。
+    - **发布**：版本对齐 v0.0.15（release PR #390，合并后自动 tag `v0.0.15`）；本地 amd64 构建直推 `app:v0.0.15-amd64`（digest `sha256:2160f644…`），trivy（HIGH/CRITICAL）**0 vulnerabilities**；合成 `v0.0.15` / `latest`（digest `sha256:f0a5d0a0…`，`linux/amd64`）。
+    - **验证**：`release-check` OK；#389 矩阵（workspace 65/669、真 PG16 11/11、前端 verify、e2e 30 5/5）；本地链路复测 mock：`tool_call → tool_result → reasoning → delta`，`gateway_status.build_version=0.0.15`。
+    - **未覆盖**：arm64 多架构（本次按决定仅 amd64）；真集群拉取。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
