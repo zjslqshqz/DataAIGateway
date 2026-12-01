@@ -4,7 +4,7 @@ description: DataAIGateway — 单镜像（nginx + platform-server）数据库�
 type: application
 # chart 版本：模板/默认值有变时递增；appVersion 仅作默认镜像 tag 的兜底。
 version: 0.1.1
-appVersion: "0.0.13"
+appVersion: "0.0.14"
 # namespaceSelector 依赖 kubernetes.io/metadata.name（1.21+ 自动打标，见 networkpolicy.yaml 注释）。
 kubeVersion: ">=1.21.0-0"
 home: https://cnb.cool/scduan/DataAIGateway
