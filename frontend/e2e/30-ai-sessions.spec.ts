@@ -87,6 +87,7 @@ test('AI 对话：SSE 增量在浏览器解析并渲染', async ({ page, request
       status: 200,
       headers: { 'content-type': 'text/event-stream' },
       body: [
+        'event: reasoning\ndata: {"text":"思考中"}\n\n',
         'event: delta\ndata: {"text":"he"}\n\n',
         'event: delta\ndata: {"text":"llo"}\n\n',
         'event: done\ndata: {"message_seq":2,"duration_ms":5,"tool_calls":0}\n\n',
@@ -129,6 +130,9 @@ test('AI 对话：SSE 增量在浏览器解析并渲染', async ({ page, request
     await expect(page.getByTestId('ai-messages').getByText('hello')).toBeVisible({
       timeout: 10_000,
     })
+    const reasoning = page.getByTestId('ai-reasoning')
+    await expect(reasoning).toBeVisible()
+    await expect(reasoning).toContainText('思考中')
   } finally {
     await request.delete(`/api/v1/ai/sessions/${id}`, { headers })
   }

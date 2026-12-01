@@ -1403,6 +1403,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`git diff --check`；`docker compose config` 通过；`helm template`（带 extraEnv 覆盖）渲染出 `PLATFORM_AI_SESSION_ENABLED`/`PLATFORM_AI_ENABLED`。
     - **未覆盖**：真集群 rollout；仅开启会话时对话仍返回 409 `ai_not_configured`（需配置模型）。
 
+169. **推理 / 思考模型兼容（2026-12-01，现场需求 / §57 增补）**：provider 的 `delta.reasoning_content`（DeepSeek）与 `delta.reasoning`（OpenRouter 等）以新增 **`reasoning`** SSE 事件透传（仅展示、**不落库**）；前端在助手消息区折叠展示「思考过程」。请求参数化：`PLATFORM_AI_REASONING_EFFORT`（`low|medium|high|minimal`）透传 `reasoning_effort`；`PLATFORM_AI_SEND_TEMPERATURE=false` 时省略 `temperature`（部分推理模型拒绝该参数）。契约 §57.1 / §57.4 增补。
+    - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 669 passed**；真 PG16 `ai_sessions_http` **11/11**（SSE 用例新增 `reasoning` 事件断言）；前端 `pnpm verify` 全绿；e2e `30-ai-sessions` **5 passed**（含思考过程折叠展示）。
+    - **未覆盖**：真实推理模型联调（以脚本/mock 桩验证字段透传）；推理内容按契约不入库、历史回放不出现。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

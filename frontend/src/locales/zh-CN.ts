@@ -80,6 +80,7 @@ export default {
     writeConfirmOk: '确认执行',
     you: '你',
     assistant: 'AI',
+    reasoning: '思考过程',
     emptyConversation: '开始提问吧',
     inputPlaceholder: '描述你的问题，或让 AI 查询已选数据源的元数据',
     sendHint: 'Ctrl/⌘ + Enter 也可发送',

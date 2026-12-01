@@ -4117,6 +4117,8 @@ CREATE TABLE datasource_doc_tables (
 - 复用 §56 的模型配置；模型未配置 ⇒ **409**，消息以 `ai_not_configured` 开头。
 - `ai.allow_data_tools`（/ `PLATFORM_AI_ALLOW_DATA_TOOLS`）缺省 **false**：默认只允许元数据类工具进入 AI 工具集（§57.5）。
 - `ai.allow_write_tools`（/ `PLATFORM_AI_ALLOW_WRITE_TOOLS`）缺省 **false**：仅在与消息 `approve_write_tools=true` 同时成立时才向模型暴露写工具（§57.5.1）。
+- `ai.reasoning_effort`（/ `PLATFORM_AI_REASONING_EFFORT`，可选 `low|medium|high|minimal`）：透传为请求体 `reasoning_effort`，供推理模型使用（2026-12-01 增补）。
+- `ai.send_temperature`（/ `PLATFORM_AI_SEND_TEMPERATURE`，缺省 **true**）：false 时**不发送** `temperature`，供拒绝该参数 / 只接受默认温度的推理模型使用（2026-12-01 增补）。
 - **不新增 §45.2 业务码**：本节错误沿用 §56 的「HTTP 状态 + 稳定消息前缀」口径（`ai_session_disabled` / `ai_session_not_found` / `ai_session_limit_reached` / `ai_context_too_large` / `ai_data_tools_disabled` / `ai_prompt_template_builtin`），待结构化错误码统一迁移时再登记。
 - §56 的 `use_ai=true` 单次增强**逐字节不变**；本特性纯新增。
 
@@ -4198,6 +4200,7 @@ CREATE TABLE ai_prompt_templates (
 | event | data |
 |---|---|
 | `delta` | `{text}`（增量文本） |
+| `reasoning` | `{text}`（推理模型的思维链增量；**仅展示、不落库**；未返回思考字段的模型不会出现该事件） |
 | `tool_call` | `{call_index, tool, arguments}` |
 | `tool_result` | `{call_index, status: ok\|error\|denied, error?}` |
 | `error` | `{code, message}` |
@@ -4205,6 +4208,7 @@ CREATE TABLE ai_prompt_templates (
 
 - 流程：写用户消息 → 组装上下文 + system prompt → 调模型（OpenAI tools 协议）→ 工具调用由服务端执行 → 结果回填 → 继续生成；单轮最多 **8** 次工具调用，总时长受 `PLATFORM_AI_TIMEOUT_SECS` 约束。
 - 失败语义：流中断 / 超时 / 模型错误 ⇒ 发送 `error` 并结束；**保留用户消息，不写助手消息**（客户端可重试）；工具被拒（403）以 `tool_result(status=denied)` 呈现给模型并计数，不中断会话。
+- **推理内容（2026-12-01 增补，additive）**：provider 的 `delta.reasoning_content`（DeepSeek）或 `delta.reasoning`（OpenRouter 等）以 `reasoning` 事件透传，仅用于 UI 展示；**不写入 `ai_messages`**，历史回放时不会出现。旧客户端忽略该事件即可。
 
 ### 57.5 工具集与安全
 

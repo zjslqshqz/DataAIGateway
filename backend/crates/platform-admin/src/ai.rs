@@ -29,6 +29,8 @@ pub(crate) struct AiConfig {
     timeout: Duration,
     max_tables: usize,
     max_input_chars: usize,
+    reasoning_effort: Option<String>,
+    send_temperature: bool,
 }
 
 impl AiConfig {
@@ -47,6 +49,12 @@ impl AiConfig {
             env_number("PLATFORM_AI_MAX_TABLES_PER_RUN", DEFAULT_MAX_TABLES).clamp(1, 200);
         let max_input_chars = env_number("PLATFORM_AI_MAX_INPUT_CHARS", DEFAULT_MAX_INPUT_CHARS)
             .clamp(1_000, 2_000_000);
+        // 2026-12-01：推理模型兼容（§57.1）。
+        let reasoning_effort = non_empty("PLATFORM_AI_REASONING_EFFORT").and_then(|value| {
+            let value = value.to_ascii_lowercase();
+            matches!(value.as_str(), "low" | "medium" | "high" | "minimal").then_some(value)
+        });
+        let send_temperature = env_bool_default("PLATFORM_AI_SEND_TEMPERATURE", true);
         Some(Self {
             base_url: base_url.trim_end_matches('/').to_string(),
             model,
@@ -54,6 +62,8 @@ impl AiConfig {
             timeout: Duration::from_secs(timeout_secs as u64),
             max_tables,
             max_input_chars,
+            reasoning_effort,
+            send_temperature,
         })
     }
 
@@ -70,6 +80,8 @@ impl AiConfig {
             timeout: Duration::from_secs(5),
             max_tables: 10,
             max_input_chars: 100_000,
+            reasoning_effort: None,
+            send_temperature: true,
         }
     }
 }
@@ -110,6 +122,7 @@ pub struct AiToolCallRequest {
 #[derive(Debug, Clone, Default)]
 pub struct AiChatReply {
     pub content: Option<String>,
+    pub reasoning: Option<String>,
     pub tool_calls: Vec<AiToolCallRequest>,
 }
 
@@ -131,8 +144,14 @@ pub trait AiChatBackend: Send + Sync {
         messages: Vec<Value>,
         tools: Vec<Value>,
         on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+        on_reasoning: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<AiChatReply, AiError> {
         let reply = self.complete(messages, tools).await?;
+        if let Some(reasoning) = reply.reasoning.as_deref() {
+            if !reasoning.is_empty() {
+                on_reasoning(reasoning);
+            }
+        }
         if let Some(content) = reply.content.as_deref() {
             if !content.is_empty() {
                 on_delta(content);
@@ -269,11 +288,14 @@ impl AiClient {
             .http
             .post(format!("{}/chat/completions", self.config.base_url))
             .bearer_auth(&self.config.api_key)
-            .json(&json!({
-                "model": self.config.model,
-                "temperature": 0,
-                "messages": [{"role": "user", "content": prompt}],
-            }))
+            .json(&chat_request_body(
+                &self.config.model,
+                vec![json!({"role": "user", "content": prompt})],
+                &[],
+                false,
+                self.config.send_temperature,
+                self.config.reasoning_effort.as_deref(),
+            ))
             .send()
             .await
             .map_err(|error| {
@@ -305,14 +327,14 @@ impl AiChatBackend for AiClient {
         messages: Vec<Value>,
         tools: Vec<Value>,
     ) -> Result<AiChatReply, AiError> {
-        let mut body = json!({
-            "model": self.config.model,
-            "temperature": 0,
-            "messages": messages,
-        });
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools);
-        }
+        let body = chat_request_body(
+            &self.config.model,
+            messages,
+            &tools,
+            false,
+            self.config.send_temperature,
+            self.config.reasoning_effort.as_deref(),
+        );
         let response = self
             .http
             .post(format!("{}/chat/completions", self.config.base_url))
@@ -340,6 +362,11 @@ impl AiChatBackend for AiClient {
             .into_iter()
             .next()
             .ok_or(AiError::InvalidResponse)?;
+        let reasoning = choice
+            .message
+            .reasoning_content
+            .clone()
+            .or_else(|| choice.message.reasoning.clone());
         let tool_calls = choice
             .message
             .tool_calls
@@ -353,6 +380,7 @@ impl AiChatBackend for AiClient {
             .collect();
         Ok(AiChatReply {
             content: choice.message.content,
+            reasoning,
             tool_calls,
         })
     }
@@ -367,18 +395,18 @@ impl AiChatBackend for AiClient {
         messages: Vec<Value>,
         tools: Vec<Value>,
         on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+        on_reasoning: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<AiChatReply, AiError> {
         use futures_util::StreamExt;
 
-        let mut body = json!({
-            "model": self.config.model,
-            "temperature": 0,
-            "messages": messages,
-            "stream": true,
-        });
-        if !tools.is_empty() {
-            body["tools"] = Value::Array(tools);
-        }
+        let body = chat_request_body(
+            &self.config.model,
+            messages,
+            &tools,
+            true,
+            self.config.send_temperature,
+            self.config.reasoning_effort.as_deref(),
+        );
         let response = self
             .http
             .post(format!("{}/chat/completions", self.config.base_url))
@@ -399,6 +427,7 @@ impl AiChatBackend for AiClient {
         }
 
         let mut content = String::new();
+        let mut reasoning = String::new();
         let mut calls: std::collections::BTreeMap<usize, (Option<String>, String, String)> =
             std::collections::BTreeMap::new();
         let mut buffer = String::new();
@@ -422,6 +451,17 @@ impl AiChatBackend for AiClient {
                 let chunk: StreamChunk =
                     serde_json::from_str(data).map_err(|_| AiError::InvalidResponse)?;
                 for choice in chunk.choices {
+                    if let Some(text) = choice
+                        .delta
+                        .reasoning_content
+                        .clone()
+                        .or_else(|| choice.delta.reasoning.clone())
+                    {
+                        if !text.is_empty() {
+                            reasoning.push_str(&text);
+                            on_reasoning(&text);
+                        }
+                    }
                     if let Some(text) = choice.delta.content {
                         if !text.is_empty() {
                             content.push_str(&text);
@@ -462,9 +502,42 @@ impl AiChatBackend for AiClient {
             } else {
                 Some(content)
             },
+            reasoning: if reasoning.is_empty() {
+                None
+            } else {
+                Some(reasoning)
+            },
             tool_calls,
         })
     }
+}
+
+/// 组装 OpenAI 兼容请求体（§57.1 / §57.4）。
+///
+/// `send_temperature=false` 时省略 `temperature`（部分推理模型拒绝该参数）；
+/// `reasoning_effort` 仅在配置后透传。
+fn chat_request_body(
+    model: &str,
+    messages: Vec<Value>,
+    tools: &[Value],
+    stream: bool,
+    send_temperature: bool,
+    reasoning_effort: Option<&str>,
+) -> Value {
+    let mut body = json!({ "model": model, "messages": messages });
+    if send_temperature {
+        body["temperature"] = json!(0);
+    }
+    if stream {
+        body["stream"] = json!(true);
+    }
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools.to_vec());
+    }
+    if let Some(effort) = reasoning_effort {
+        body["reasoning_effort"] = json!(effort);
+    }
+    body
 }
 
 #[derive(Debug, Deserialize)]
@@ -483,6 +556,12 @@ struct StreamChoice {
 struct StreamDelta {
     #[serde(default)]
     content: Option<String>,
+    /// DeepSeek-style chain-of-thought delta.
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    /// OpenRouter-style reasoning delta.
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<StreamToolCall>>,
 }
@@ -520,6 +599,10 @@ struct ChatChoice {
 struct ChatMessage {
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
+    #[serde(default)]
+    reasoning: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<ChatToolCall>>,
 }
@@ -662,6 +745,13 @@ fn env_bool(key: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn env_bool_default(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(value) => matches!(value.trim(), "1" | "true" | "TRUE" | "yes" | "YES"),
+        Err(_) => default,
+    }
+}
+
 fn non_empty(key: &str) -> Option<String> {
     std::env::var(key)
         .ok()
@@ -790,5 +880,24 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].column, "email");
         assert_eq!(items[0].strategy, MaskStrategy::Partial);
+    }
+
+    #[test]
+    fn reasoning_models_can_omit_temperature_and_set_effort() {
+        let body = chat_request_body(
+            "o3-mini",
+            vec![json!({"role": "user", "content": "hi"})],
+            &[],
+            true,
+            false,
+            Some("high"),
+        );
+        assert!(body.get("temperature").is_none(), "{body}");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["reasoning_effort"], "high");
+
+        let body = chat_request_body("gpt-4o", vec![], &[], false, true, None);
+        assert_eq!(body["temperature"], 0);
+        assert!(body.get("reasoning_effort").is_none());
     }
 }

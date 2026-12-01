@@ -157,6 +157,8 @@ pnpm dev
 | `PLATFORM_AI_ENABLED` + `PLATFORM_AI_BASE_URL` / `MODEL` / `API_KEY` | OpenAI 兼容模型；未配置时会话可创建/管理，但发送消息返回 **409 `ai_not_configured`** |
 | `PLATFORM_AI_ALLOW_DATA_TOOLS` | 允许 AI 调用 `execute_query` / `sample_data`（默认 `false`） |
 | `PLATFORM_AI_ALLOW_WRITE_TOOLS` | 允许 AI 写工具（还需消息级确认与 §20 四重门，默认 `false`） |
+| `PLATFORM_AI_REASONING_EFFORT` | 推理模型思考强度 `low\|medium\|high\|minimal`（可选，透传 `reasoning_effort`） |
+| `PLATFORM_AI_SEND_TEMPERATURE` | 是否发送 `temperature=0`（默认 `true`；推理模型拒绝该参数时设 `false`） |
 
 > **AI 助手默认关闭**：compose 部署在 `.env` 设置 `PLATFORM_AI_SESSION_ENABLED=true`（及模型四项）后 `docker compose up -d` 重建容器；
 > Helm 部署在 `values.yaml` 的 `config` 中加 `ai: { session_enabled: true }`，模型相关变量用 `extraEnv` 注入。

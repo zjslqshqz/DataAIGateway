@@ -536,6 +536,7 @@ async fn sse_streams_tool_call_then_reply() {
     let mut replies = VecDeque::new();
     replies.push_back(AiChatReply {
         content: None,
+        reasoning: None,
         tool_calls: vec![AiToolCallRequest {
             id: "call-1".into(),
             name: "ds_list_tables".into(),
@@ -544,6 +545,7 @@ async fn sse_streams_tool_call_then_reply() {
     });
     replies.push_back(AiChatReply {
         content: Some("done".into()),
+        reasoning: None,
         tool_calls: Vec::new(),
     });
     let backend: Arc<dyn AiChatBackend> = Arc::new(ScriptedBackend::new(replies));
@@ -671,6 +673,7 @@ async fn published_docs_are_injected_into_the_system_prompt() {
     let mut replies = VecDeque::new();
     replies.push_back(AiChatReply {
         content: Some("ok".into()),
+        reasoning: None,
         tool_calls: Vec::new(),
     });
     let backend = Arc::new(ScriptedBackend::new(replies));
@@ -754,12 +757,17 @@ impl AiChatBackend for StreamingBackend {
         _messages: Vec<Value>,
         _tools: Vec<Value>,
         on_delta: &mut (dyn for<'a> FnMut(&'a str) + Send),
+        on_reasoning: &mut (dyn for<'a> FnMut(&'a str) + Send),
     ) -> Result<AiChatReply, AiError> {
+        for chunk in ["推理", "步骤"] {
+            on_reasoning(chunk);
+        }
         for chunk in &self.chunks {
             on_delta(chunk);
         }
         Ok(AiChatReply {
             content: Some(self.chunks.concat()),
+            reasoning: Some("推理步骤".into()),
             tool_calls: Vec::new(),
         })
     }
@@ -800,6 +808,8 @@ async fn sse_forwards_provider_token_deltas() {
     assert_eq!(status.as_u16(), 200, "{stream}");
     assert!(stream.contains("\"text\":\"he\""), "{stream}");
     assert!(stream.contains("\"text\":\"llo\""), "{stream}");
+    assert!(stream.contains("event: reasoning"), "{stream}");
+    assert!(stream.contains("\"text\":\"推理\""), "{stream}");
 
     let (status, detail) = call(
         &harness.app,
@@ -844,6 +854,7 @@ async fn write_tool_requires_deployment_switch_and_message_approval() {
     for _ in 0..4 {
         replies.push_back(AiChatReply {
             content: Some("ok".into()),
+            reasoning: None,
             tool_calls: Vec::new(),
         });
     }
@@ -898,6 +909,7 @@ async fn write_tool_requires_deployment_switch_and_message_approval() {
     // Deployment switch OFF: approval cannot expose the write tool.
     let model2 = Arc::new(ScriptedBackend::new(VecDeque::from(vec![AiChatReply {
         content: Some("ok".into()),
+        reasoning: None,
         tool_calls: Vec::new(),
     }])));
     let model2_trait: Arc<dyn AiChatBackend> = model2.clone();

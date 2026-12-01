@@ -93,6 +93,12 @@
               <div class="msg-role">{{ $t('ai.assistant') }}</div>
               <pre class="msg-content">{{ streaming || '…' }}</pre>
             </div>
+            <div v-if="reasoningText" class="msg reasoning" data-testid="ai-reasoning">
+              <details>
+                <summary>{{ $t('ai.reasoning') }}</summary>
+                <pre class="msg-content">{{ reasoningText }}</pre>
+              </details>
+            </div>
             <div v-for="(tool, i) in toolEvents" :key="`tool-${i}`" class="tool-event">
               <a-tag :color="tool.status === 'ok' ? 'green' : tool.status === 'running' ? 'blue' : 'red'">
                 {{ tool.tool }}
@@ -260,6 +266,7 @@ const allowWriteTools = ref(false)
 const draft = ref('')
 const pending = ref(false)
 const streaming = ref('')
+const reasoningText = ref('')
 const streamError = ref('')
 const toolEvents = ref<{ tool: string; status: string; call_index: number }[]>([])
 
@@ -348,6 +355,7 @@ async function checkStaleContext() {
 async function selectSession(id: string) {
   activeId.value = id
   streamError.value = ''
+  reasoningText.value = ''
   toolEvents.value = []
   await refreshActive()
   await checkStaleContext()
@@ -511,6 +519,7 @@ async function send() {
   pending.value = true
   streamError.value = ''
   streaming.value = ''
+  reasoningText.value = ''
   toolEvents.value = []
   draft.value = ''
   active.value = {
@@ -532,6 +541,9 @@ async function send() {
       {
         onDelta: (text) => {
           streaming.value += text
+        },
+        onReasoning: (text) => {
+          reasoningText.value += text
         },
         onToolCall: (payload) => upsertToolEvent({ ...payload, status: 'running' }),
         onToolResult: (payload) => upsertToolEvent({ ...payload }),

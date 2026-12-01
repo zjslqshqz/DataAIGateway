@@ -80,6 +80,7 @@ export default {
     writeConfirmOk: 'Confirm',
     you: 'You',
     assistant: 'AI',
+    reasoning: 'Reasoning',
     emptyConversation: 'Ask something to get started',
     inputPlaceholder: 'Describe your question, or ask the AI about the selected data sources',
     sendHint: 'Ctrl/⌘ + Enter also sends',

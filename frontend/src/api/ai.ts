@@ -109,6 +109,7 @@ export function deleteTemplate(id: string) {
 
 export interface AiStreamHandlers {
   onDelta?: (text: string) => void
+  onReasoning?: (text: string) => void
   onToolCall?: (payload: { call_index: number; tool: string; arguments: Record<string, unknown> }) => void
   onToolResult?: (payload: {
     call_index: number
@@ -163,6 +164,7 @@ export async function streamMessage(
   const dispatch = (event: string, data: unknown) => {
     const payload = data as Record<string, unknown>
     if (event === 'delta') handlers.onDelta?.(String(payload.text ?? ''))
+    else if (event === 'reasoning') handlers.onReasoning?.(String(payload.text ?? ''))
     else if (event === 'tool_call') handlers.onToolCall?.(payload as never)
     else if (event === 'tool_result') handlers.onToolResult?.(payload as never)
     else if (event === 'error') handlers.onError?.(payload as never)
