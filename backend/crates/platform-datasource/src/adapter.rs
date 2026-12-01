@@ -617,6 +617,14 @@ macro_rules! try_value {
 }
 
 fn pg_value(row: &sqlx::postgres::PgRow, idx: usize) -> serde_json::Value {
+    // `numeric` has no lossless JSON number form; emit an exact, canonical
+    // decimal string (normalized: no insignificant trailing zeros, dialect
+    // independent) instead of falling through to null (interfaces §19.1.2).
+    if let Ok(v) = row.try_get::<Option<bigdecimal::BigDecimal>, _>(idx) {
+        return v
+            .map(|d| serde_json::Value::String(d.normalized().to_string()))
+            .unwrap_or(serde_json::Value::Null);
+    }
     try_value!(row, idx, i16, i32, i64, f32, f64, bool, String);
     if let Ok(v) = row.try_get::<Option<serde_json::Value>, _>(idx) {
         return v.unwrap_or(serde_json::Value::Null);
@@ -640,6 +648,12 @@ fn pg_value(row: &sqlx::postgres::PgRow, idx: usize) -> serde_json::Value {
 }
 
 fn mysql_value(row: &sqlx::mysql::MySqlRow, idx: usize) -> serde_json::Value {
+    // Same exact-decimal rule as `pg_value` for `DECIMAL` columns (interfaces §19.1.2).
+    if let Ok(v) = row.try_get::<Option<bigdecimal::BigDecimal>, _>(idx) {
+        return v
+            .map(|d| serde_json::Value::String(d.normalized().to_string()))
+            .unwrap_or(serde_json::Value::Null);
+    }
     try_value!(row, idx, i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, bool, String);
     if let Ok(v) = row.try_get::<Option<chrono::NaiveDateTime>, _>(idx) {
         return v

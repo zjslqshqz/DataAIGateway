@@ -1378,6 +1378,21 @@ pub async fn purge_tenant_once(repo: &AuditRepo, audit: &AuditConfig, tenant_id:
    `OFFSET` 越深代价越高，本能力面向人工排障，**不面向一致性报告或大批量导出**。
 8. **兼容性**：不传 `cursor` 时，除上述新增字段外，其余字段与行为不变；`next_cursor` / `truncation_reason` 仅在截断时出现，旧客户端忽略即可。无 DTO 必填字段、无迁移。
 
+#### 19.1.2 结果值类型映射（2026-12-01 增补，缺陷修复，additive）
+
+三方言 `execute_query` / `sample_data` / 写工具结果集的行值按以下映射转 JSON：
+
+| 数据库类型 | JSON 值 |
+|---|---|
+| 整数（`int2/4/8` 等） | number |
+| 浮点（`float4/8`） | number |
+| 精确十进制（PG `numeric`、MySQL `DECIMAL`/`NUMERIC`） | **十进制字符串**，去掉多余的尾零（`normalized`，如 `"399.5"`），避免 f64 精度损失；跨方言一致 |
+| 布尔 | boolean |
+| 文本 / UUID / 日期时间 | string（UUID 为规范文本；时间戳为 RFC 3339 或数据库原生文本） |
+| SQL NULL | null |
+
+**兼容性**：此前 PG `numeric` / MySQL `DECIMAL` 未命中解码分支而返回 `null`，属缺陷；修复后返回十进制字符串。字段、返回形状与其它类型映射不变。
+
 ### 19.2 C2 迁移回滚守卫 + `db status`
 
 **现状**：`Storage::pending_migrations()` 只算「库落后于二进制」；库**比二进制新**（回滚部署）时返回空 → 静默启动，写不存在的列才报错（`progress §7` #11 所述 v4 §1 #8）。

@@ -1292,6 +1292,12 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `check --workspace --all-targets` 全绿；`cargo test --workspace` **63 suites / 647 passed / 0 failed**（客户端 mock/重试/非法输出 3 + AI HTTP 3 + P3 641）；真 PG16 `db-tests.sh` **29 suites / 163 passed / 0 failed**（`ai_enhancement` 3/3：AI 成功增强、AI 失败仍 draft、未配置 409、AI 建议只补新列且不写库）；前端 `pnpm verify` 五项全绿；完整 `local-all` e2e **65 passed / 4 skipped（3.2m）**。
     - **未覆盖 / 已知限制**：仅平台级 env 配置，无租户级 provider/Key；无真实外部模型 e2e（CI 只打本地 mock）；AI 输出仍可能误判，必须人工审核/应用；不做 prompt/response 留档；文档 AI 失败会在修订 `error` 显示稳定错误码。
 
+145. **结果集精确十进制解码修复（2026-12-01，本地演示时发现）**：PG `numeric` / MySQL `DECIMAL` 列此前在查询结果中恒为 `null`——`pg_value` / `mysql_value` 只尝试整数 / 浮点 / 文本等类型，sqlx 的精确十进制无匹配分支，最终落到 `Null`。
+    - **修复**：sqlx 启用 `bigdecimal` 特性；两方言优先按 `BigDecimal` 解码，输出 `normalized()` 的十进制字符串（去多余尾零，跨方言一致：`399.50` → `"399.5"`）。整数 / 浮点 / 布尔 / 文本等既有映射不变。契约见 `interfaces.md §19.1.2`。
+    - **验证**：`cargo fmt --all --check` / `clippy --workspace --all-targets -D warnings` / `cargo check --workspace --all-targets` 全绿；`cargo test --workspace` **63 suites / 647 passed / 0 failed / 20 ignored**；真容器 PG16 + MySQL 8 各 **1/1**（新增 `numeric_probe` 断言 `399.50`→`"399.5"`、`0.1000`→`"0.1"`）；浏览器 e2e 串行 **65 passed / 4 skipped**。
+    - **反向**：临时移除两处 `BigDecimal` 分支 ⇒ PG 与 MySQL 用例均 FAILED（`left: Null, right: String("399.5")`），恢复后转绿。
+    - **未覆盖**：`money` / 区间 / 枚举等少见类型；SQLite 的 NUMERIC affinity 本就以 INTEGER/REAL 存储，无需改动。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

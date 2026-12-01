@@ -18,6 +18,7 @@ thiserror = { workspace = true }
 secrecy = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }
+bigdecimal = { workspace = true }
 hashicorp_vault = { workspace = true }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }

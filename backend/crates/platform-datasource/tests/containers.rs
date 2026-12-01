@@ -105,6 +105,9 @@ async fn postgres_builds_pool_and_lists_tables() {
         "CREATE TABLE public.\"函数说明\" (id INT)",
         "CREATE TABLE public.\"a\"\"b\" (id INT)",
         "INSERT INTO public.\"a\"\"b\" (id) VALUES (1)",
+        // §19.1.2: exact decimals (scale must survive, no float rounding).
+        "CREATE TABLE public.numeric_probe (id INT PRIMARY KEY, amount NUMERIC(12,2), ratio NUMERIC)",
+        "INSERT INTO public.numeric_probe (id, amount, ratio) VALUES (1, 399.50, 0.1000)",
     ] {
         sqlx::query(stmt).execute(&pool).await.expect("seed schema");
     }
@@ -385,6 +388,22 @@ async fn postgres_builds_pool_and_lists_tables() {
         .len();
     assert!(serialized <= 300, "{serialized} > 300");
 
+    // §19.1.2: `numeric` must decode to the exact decimal string, not null.
+    let decimals = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT amount, ratio FROM numeric_probe WHERE id = 1",
+            QueryLimits {
+                max_rows: 10,
+                max_bytes: 5 * 1024 * 1024,
+            },
+        )
+        .await
+        .expect("numeric read");
+    assert_eq!(decimals.row_count, 1);
+    assert_eq!(decimals.rows[0][0], serde_json::json!("399.5"));
+    assert_eq!(decimals.rows[0][1], serde_json::json!("0.1"));
+
     // M12 P1 (`docs/interfaces.md` §20.2 #3 / §20.9): a write-enabled data
     // source gets its **own** non-read-only pool, while the read-only pool
     // keeps refusing writes at the database level.
@@ -589,6 +608,9 @@ async fn mysql_builds_pool_and_lists_tables() {
         "CREATE TABLE `函数说明` (id INT)",
         "CREATE TABLE `a``b` (id INT)",
         "INSERT INTO `a``b` (id) VALUES (1)",
+        // §19.1.2: exact decimals (scale must survive, no float rounding).
+        "CREATE TABLE numeric_probe (id INT PRIMARY KEY, amount DECIMAL(12,2), ratio DECIMAL(20,4))",
+        "INSERT INTO numeric_probe (id, amount, ratio) VALUES (1, 399.50, 0.1000)",
     ] {
         sqlx::query(stmt)
             .execute(&pool)
@@ -720,6 +742,22 @@ async fn mysql_builds_pool_and_lists_tables() {
         .expect("capped read");
     assert_eq!(capped.row_count, 3);
     assert!(capped.truncated, "capped read was not flagged");
+
+    // §19.1.2: `DECIMAL` must decode to the exact decimal string, not null.
+    let decimals = handle
+        .adapter()
+        .execute_readonly(
+            "SELECT amount, ratio FROM numeric_probe WHERE id = 1",
+            QueryLimits {
+                max_rows: 10,
+                max_bytes: 5 * 1024 * 1024,
+            },
+        )
+        .await
+        .expect("decimal read");
+    assert_eq!(decimals.row_count, 1);
+    assert_eq!(decimals.rows[0][0], serde_json::json!("399.5"));
+    assert_eq!(decimals.rows[0][1], serde_json::json!("0.1"));
 
     // M12 P1 (`docs/interfaces.md` §20.2 #3 / §20.9): same shape on MySQL — a
     // write-enabled source gets a writable pool, the read-only pool still
