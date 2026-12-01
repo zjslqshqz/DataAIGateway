@@ -113,6 +113,24 @@ persistence:
     size: 5Gi
     storageClassName: ""
 
+# 额外环境变量（原样注入 app 容器）。示例（AI 助手，interfaces §57）：
+#   extraEnv:
+#     - name: PLATFORM_AI_SESSION_ENABLED
+#       value: "true"
+#     - name: PLATFORM_AI_ENABLED
+#       value: "true"
+#     - name: PLATFORM_AI_BASE_URL
+#       value: "https://api.example.com/v1"
+#     - name: PLATFORM_AI_MODEL
+#       value: "gpt-4o-mini"
+#     - name: PLATFORM_AI_API_KEY
+#       valueFrom:
+#         secretKeyRef:
+#           name: dataaigateway-secrets
+#           key: ai-api-key
+# 会话开关也可放进 config：ai.session_enabled: true（见下方 config）。
+extraEnv: []
+
 secrets:
   # 引用现成 Secret（推荐：kubectl create secret / SealedSecret / External Secrets）
   existingSecret: dataaigateway-secrets

@@ -99,6 +99,9 @@ spec:
                   name: {{ include "dataaigateway.secretName" . }}
                   key: bootstrap-admin-password
                   optional: true
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           volumeMounts:
             - name: config
               mountPath: /etc/platform

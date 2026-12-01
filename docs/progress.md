@@ -1396,6 +1396,13 @@ docker compose up -d          # 界面 http://<host>:8080
     - **沿途修复**：`cargo audit` 4 条新 advisory 收口（#384，可修两项升级、两项登记豁免）；`12-debug` Skill 断言改正则（#383）；运行镜像 `libzstd1` 安全升级 + `.dockerignore` 排除本地 CI 产物（#385，构建上下文此前达 28G）。
     - **未覆盖**：arm64 由 `tag_push` 多架构流水线补充（本地发布按决定仅 amd64）；真集群拉取未验证。
 
+168. **AI 助手部署开关（2026-12-01）**：现场升级 v0.0.14 后打开 AI 助手报 **404 `ai_session_disabled`**——按 §57.1 默认关闭且部署未注入开关。补齐部署入口：
+    - `.env.example`：新增 `PLATFORM_AI_SESSION_ENABLED`（默认 false）与模型/数据工具/写工具变量注释；
+    - `README`：环境变量表补 AI 四项，并注明 compose（`.env` + `docker compose up -d` 重建）与 Helm（`config.ai.session_enabled` + `extraEnv`）的启用方式；
+    - Helm：`values.yaml` 新增 `extraEnv`（示例含 `PLATFORM_AI_*` 与 `secretKeyRef`），`deployment.yaml` 原样渲染。
+    - **验证**：`git diff --check`；`docker compose config` 通过；`helm template`（带 extraEnv 覆盖）渲染出 `PLATFORM_AI_SESSION_ENABLED`/`PLATFORM_AI_ENABLED`。
+    - **未覆盖**：真集群 rollout；仅开启会话时对话仍返回 409 `ai_not_configured`（需配置模型）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

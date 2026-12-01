@@ -153,6 +153,13 @@ pnpm dev
 | `PLATFORM_MCP_HTTP_ADDR` | MCP 监听地址（默认 `0.0.0.0:3001`） |
 | `PLATFORM_MCP_ALLOWED_HOSTS` | MCP 入口 `Host` 白名单（逗号分隔；默认 `localhost,127.0.0.1,::1`）。**自定义域名/反向代理必须加入实际域名，否则 MCP 返回 403（与令牌无关）** |
 | `PLATFORM_STATS_ADDR` | 指标监听地址（默认 `127.0.0.1:15020`） |
+| `PLATFORM_AI_SESSION_ENABLED` | **AI 助手总开关**（默认 `false`）；关闭时 `/api/v1/ai/*` 返回 **404 `ai_session_disabled`** |
+| `PLATFORM_AI_ENABLED` + `PLATFORM_AI_BASE_URL` / `MODEL` / `API_KEY` | OpenAI 兼容模型；未配置时会话可创建/管理，但发送消息返回 **409 `ai_not_configured`** |
+| `PLATFORM_AI_ALLOW_DATA_TOOLS` | 允许 AI 调用 `execute_query` / `sample_data`（默认 `false`） |
+| `PLATFORM_AI_ALLOW_WRITE_TOOLS` | 允许 AI 写工具（还需消息级确认与 §20 四重门，默认 `false`） |
+
+> **AI 助手默认关闭**：compose 部署在 `.env` 设置 `PLATFORM_AI_SESSION_ENABLED=true`（及模型四项）后 `docker compose up -d` 重建容器；
+> Helm 部署在 `values.yaml` 的 `config` 中加 `ai: { session_enabled: true }`，模型相关变量用 `extraEnv` 注入。
 
 #### 主密钥 `PLATFORM_MASTER_KEY`（数据源凭证加密）
 
