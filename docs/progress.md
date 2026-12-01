@@ -1379,6 +1379,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿；e2e `30-ai-sessions` **5 passed（16.3s）**——新增：创建引用某数据源的会话后删除该源，重开会话出现失效提示并包含该 id。
     - **未覆盖**：表级上下文失效检测（服务端以数据源可见性为主；表不存在时 AI 工具调用会自然报错）。
 
+165. **MCP Skill 1.1.3（2026-12-01）**：`frontend/src/assets/mcp-skill.md` 升级至 1.1.3——新增「结果值类型」说明（**精确十进制为字符串**，需后端含 2026-12-01 修复）；资源列表补 `db://<ds>/docs`（已发布索引）与 `db://<ds>/table/<schema>/<table>/doc`（v0.0.13+）；版本要求逐条标注。
+    - **验证**：随全量本地 CI 的 frontend `pnpm verify`（`?raw` 资产参与构建）；无契约/接口变更。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

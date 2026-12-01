@@ -1,14 +1,14 @@
 ---
 name: dataaigateway-mcp
 description: 通过 DataAIGateway MCP 网关读取数据库元数据并执行只读 SQL（列 schema、表、表结构、示例数据、schema 搜索）。适用于需要真实数据库读数的查询与分析；调用受租户隔离、只读守卫、结果上限、限流配额与审计约束。
-version: 1.1.2
+version: 1.1.3
 backend: "DataAIGateway >= 0.0.6"
 ---
 
 # DataAIGateway MCP
 
-> **Skill 版本 1.1.2**（2026-11-06）
-> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（v0.0.7 起）；「显式传入不存在的 schema 也报 `missing_schema`」要求 **v0.0.8 及以上**；「`gateway_status` 按凭据作用域裁剪并返回 `scope`」要求 **v0.0.9 及以上**。
+> **Skill 版本 1.1.3**（2026-12-01）
+> **对应后端**：DataAIGateway **v0.0.6 及以上**。其中 `gateway_status`、`search_schema_page`、`execute_query` 的 `cursor` / `max_bytes` / 截断元数据要求后端包含 **2026-11-06 批次**（v0.0.7 起）；「显式传入不存在的 schema 也报 `missing_schema`」要求 **v0.0.8 及以上**；「`gateway_status` 按凭据作用域裁剪并返回 `scope`」要求 **v0.0.9 及以上**；已发布数据源文档资源（`db://<ds>/docs` 与表文档）要求 **v0.0.13 及以上**；**`numeric` / `DECIMAL` 返回十进制字符串**要求后端包含 **2026-12-01 修复**（v0.0.13 之后的构建）；旧构建该类型会返回 `null`。
 > 旧构建没有 `gateway_status` 时：按原有 6 个工具使用，不要传 `cursor` / `max_bytes`；`truncated: true` 仅表示被截断，没有 `next_cursor`。
 
 DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数据源id>_<工具名>`**（例如数据源 id 为 `orders_db` 时是 `orders_db_list_tables`）。外部联邦目标为 `<目标名>_<远端工具>`。`tools/list` 只返回当前租户可见、且未被策略禁用的工具。
@@ -63,6 +63,7 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
   - 无游标时 `no_cursor_reason`：`statement_not_paginable`（SHOW/EXPLAIN）、`byte_budget_zero_rows`、`cursor_disabled`；
   - `effective_max_bytes` / `response_bytes` / `largest_row_bytes` 用于控制输出大小。
 - `max_bytes` 必须在 `[1024, 策略上限]` 内；超过策略上限报 `max_bytes_exceeds_limit`，不会静默截断到上限。工具参数 schema 也声明了 `minimum: 1024`，客户端会先拦，服务端仍会兜底。
+- **结果值类型**：整数 / 浮点为 JSON number，布尔为 boolean，文本 / UUID / 时间戳为 string，SQL NULL 为 `null`；**精确十进制（PG `numeric`、MySQL `DECIMAL`）为十进制字符串**（去掉多余尾零，如 `"399.5"`），避免浮点精度损失——需要数值运算时请自行解析，不要假定它是 number。
 - `search_schema` 返回数组；`search_schema_page` 返回对象并支持 `cursor`。
 - 工具策略要求确认时，首次调用返回 `409`，带 `{"confirm": true}`（与业务参数同层）重试即可。
 
@@ -72,6 +73,8 @@ DataAIGateway 把每个数据源暴露为一组 MCP 工具，**工具名 = `<数
   - `db://<数据源id>/schemas`
   - `db://<数据源id>/tables`
   - `db://<数据源id>/table/<schema>/<table>/ddl`
+  - `db://<数据源id>/docs`：**已发布**数据文档索引（JSON，含概览与表摘要；未发布 / 草稿永不出现，无文档返回 404）
+  - `db://<数据源id>/table/<schema>/<table>/doc`：已发布的单表文档（`text/markdown`）
 - 提示词（`prompts/get` 的 `arguments`）：
   - `analyze_table`：**必填 `datasource_id`、`table`**；可选 `schema`。
   - `explain_query`：**必填 `datasource_id`、`sql`**。
