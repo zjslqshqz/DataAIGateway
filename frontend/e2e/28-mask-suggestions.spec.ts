@@ -59,6 +59,8 @@ test('智能建议：勾选 email/password 后应用并落库', async ({ page, r
     await page.getByTestId('mask-suggest').click()
     const table = page.getByTestId('mask-suggestion-table')
     await expect(table).toBeVisible({ timeout: 15_000 })
+    // Issue #359: the result list keeps a fixed height and scrolls in the modal.
+    await expect(table.locator('.ant-table-body')).toHaveCSS('max-height', '360px')
     await expect(table.getByText('email', { exact: true })).toBeVisible()
     await expect(table.getByText('password', { exact: true })).toBeVisible()
     await expect(table.getByText('token_count', { exact: true })).toHaveCount(0)

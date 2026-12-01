@@ -126,11 +126,14 @@
         show-icon
         :message="$t('masks.suggestAiError', { code: suggestAiError })"
       />
+      <!-- Issue #359: fixed width/height — the body scrolls inside the modal
+           instead of growing with the suggestion count. -->
       <a-table
         :data-source="suggestions"
         row-key="column"
         size="small"
         :pagination="false"
+        :scroll="{ x: 820, y: 360 }"
         data-testid="mask-suggestion-table"
         :locale="{ emptyText: $t('masks.suggestEmpty') }"
       >
