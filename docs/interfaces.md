@@ -4116,6 +4116,7 @@ CREATE TABLE datasource_doc_tables (
 - 部署开关 `ai.session_enabled`（YAML）/ `PLATFORM_AI_SESSION_ENABLED`，缺省 **false**；关闭时 `/api/v1/ai/*` 一律 **404**（不暴露存在性）。
 - 复用 §56 的模型配置；模型未配置 ⇒ **409**，消息以 `ai_not_configured` 开头。
 - `ai.allow_data_tools`（/ `PLATFORM_AI_ALLOW_DATA_TOOLS`）缺省 **false**：默认只允许元数据类工具进入 AI 工具集（§57.5）。
+- `ai.allow_write_tools`（/ `PLATFORM_AI_ALLOW_WRITE_TOOLS`）缺省 **false**：仅在与消息 `approve_write_tools=true` 同时成立时才向模型暴露写工具（§57.5.1）。
 - **不新增 §45.2 业务码**：本节错误沿用 §56 的「HTTP 状态 + 稳定消息前缀」口径（`ai_session_disabled` / `ai_session_not_found` / `ai_session_limit_reached` / `ai_context_too_large` / `ai_data_tools_disabled` / `ai_prompt_template_builtin`），待结构化错误码统一迁移时再登记。
 - §56 的 `use_ai=true` 单次增强**逐字节不变**；本特性纯新增。
 
@@ -4191,6 +4192,7 @@ CREATE TABLE ai_prompt_templates (
 
 ### 57.4 消息与 SSE
 
+- 入参：`{content, prompt_template_id?, use_tools?, approve_write_tools?}`；`approve_write_tools` 语义见 §57.5.1（缺省 false）。
 - 事件流 `text/event-stream`；每 15s 发送 `: ping` 注释心跳。事件：
 
 | event | data |
@@ -4207,7 +4209,16 @@ CREATE TABLE ai_prompt_templates (
 ### 57.5 工具集与安全
 
 - **默认（`allow_data_tools=false`）工具集**：`<ds>_list_schemas`、`list_tables`、`describe_table`、`inspect_metadata`、`schema_snapshot`、`search_schema`（仅元数据）；`db://<ds>/docs` 作为上下文资源注入，不作为工具。
-- 开启 `ai.allow_data_tools=true` 且会话请求 `use_tools` 时，额外开放 `execute_query` / `sample_data`；**`execute_statement` 永不开放**。
+- 开启 `ai.allow_data_tools=true` 且会话请求 `use_tools` 时，额外开放 `execute_query` / `sample_data`。
+- **写工具（`execute_statement`）默认永不开放**；仅当部署开启 `ai.allow_write_tools=true` **且**本次消息显式 `approve_write_tools=true` 时才可能进入工具集，且执行前仍受 §20 四重门复核——见 §57.5.1。
+
+#### 57.5.1 写工具审批（2026-12-01 增补，additive）
+
+1. **两层开关 + 运行时四重门**：`ai.allow_write_tools`（部署，缺省 false）与消息体 `approve_write_tools`（缺省 false）**同时为 true** 才把 `<ds>_execute_statement` 加入工具集；执行时仍逐一复核 §20 四重门（`mcp.privileged_write_enabled` → 数据源 `write_enabled && !readonly` → 调用者 `db:write` → 该工具策略显式 `enabled`）。任一门不满足 ⇒ 工具不出现在列表（直调按既有 404/403 语义失败）。
+2. **前端审批**：勾选「允许写操作（危险）」后，前端必须在发送前弹出**危险确认**；用户确认后才携带 `approve_write_tools=true`。取消则不发请求。前端不得默认勾选。
+3. **审计与上限**：写工具调用与只读工具走同一条 `McpRouter` 审计（逐语句）；`result_excerpt` 截断规则不变；单条消息工具调用总数仍 ≤8（含写）。
+4. **兼容性**：默认全关，行为与 §57 冻结版逐字节一致；新字段为可选加法。
+5. **反向用例**：只开部署开关不传 `approve_write_tools` ⇒ 工具不可见；只传消息开关但部署关闭 ⇒ 工具不可见；四重门任一关闭 ⇒ 工具不可见/直调失败；前端取消确认仍发请求 ⇒ 用例变红。
 - 工具执行一律走 `McpRouter`（§18.1 授权顺序）：租户硬边界、grant、QPS、daily_quota、审计全部沿用；**禁止服务账号或权限提升**。
 - 工具结果喂回模型前：按 §25/§37 生效掩码处理、按 §19.1 截断；`result_excerpt` 仅前 4096 字符。
 - 模型输入默认只含元数据（表/列/类型/注释/已发布文档正文）；不读行、不采样（除非显式 data tools）；凭证、密钥、SQL 全文（若含敏感值）不得进入 prompt / 日志。
@@ -4228,3 +4239,4 @@ CREATE TABLE ai_prompt_templates (
 - 默认工具集**不含** `execute_query` / `sample_data` / `execute_statement`；`allow_data_tools=false` 时模型不可见数据工具。
 - viewer 调用未授权数据源工具 ⇒ 403 + 审计 `denied`；AI 不获得额外权限。
 - 反向：把工具执行改走服务账号 ⇒ 越权用例变红；默认工具集加入 `execute_query` ⇒ 禁止用例变红；关闭开关仍可访问 ⇒ 404 用例变红。
+- 写工具（§57.5.1）：仅开部署开关不传 `approve_write_tools` ⇒ 不可见；仅传消息开关但部署关闭 ⇒ 不可见；四重门任一关闭 ⇒ 不可见/直调失败；前端取消确认仍发请求 ⇒ e2e 变红。
