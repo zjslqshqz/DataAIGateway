@@ -1359,6 +1359,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：fmt/clippy 全绿；`cargo test --workspace` **65 suites / 666 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **10/10**（文档用例新增 `TABLE-BODY-MARKER` 断言）。
     - **未覆盖**：表文档正文的 token 预算细化（按字节封顶）；浏览器流式 e2e。
 
+160. **AI 浏览器侧 SSE 渲染 e2e（2026-12-01，Issue #359 / §57.4）**：`30-ai-sessions` 新增用例，用 Playwright `page.route` 拦截消息 POST 返回 `text/event-stream`（两段 `delta` + `done`）与会话 GET，断言前端 `fetch + ReadableStream` 解析后渲染出 `hello`；无需真实模型或后端改动。
+    - **验证**：`30-ai-sessions` **3 passed（10.0s）**（会话 CRUD、模板 CRUD、SSE 渲染）。
+    - **说明**：该用例覆盖浏览器解析与渲染；真实上游 token 流式由后端真库用例（#374）覆盖。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

@@ -54,3 +54,68 @@ test('AI 提示词模板：新建 → 列表可见 → 删除', async ({ page })
   await page.locator('.ant-popconfirm .ant-btn-primary').click()
   await expect(list.getByText(name)).toHaveCount(0, { timeout: 10_000 })
 })
+
+test('AI 对话：SSE 增量在浏览器解析并渲染', async ({ page, request }) => {
+  const token = await apiLogin(request)
+  expect(token, 'admin 登录必须成功').toBeTruthy()
+  const headers = { authorization: `Bearer ${token}` }
+
+  const created = await request.post('/api/v1/ai/sessions', {
+    headers,
+    data: { title: 'e2e-sse' },
+  })
+  const createdBody = (await created.json()) as { data: { id: string } }
+  const id = createdBody.data.id
+  const now = new Date().toISOString()
+
+  await page.route(`**/api/v1/ai/sessions/${id}/messages`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: [
+        'event: delta\ndata: {"text":"he"}\n\n',
+        'event: delta\ndata: {"text":"llo"}\n\n',
+        'event: done\ndata: {"message_seq":2,"duration_ms":5,"tool_calls":0}\n\n',
+      ].join(''),
+    })
+  })
+  await page.route(`**/api/v1/ai/sessions/${id}`, async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.continue()
+      return
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 0,
+        message: 'ok',
+        data: {
+          id,
+          title: 'e2e-sse',
+          context: {},
+          created_at: now,
+          updated_at: now,
+          messages: [
+            { seq: 1, role: 'user', content: 'hi', created_at: now },
+            { seq: 2, role: 'assistant', content: 'hello', created_at: now },
+          ],
+          tool_calls: [],
+        },
+      }),
+    })
+  })
+
+  try {
+    await uiLogin(page)
+    await page.goto('/ai')
+    await page.getByTestId('ai-session-list').getByText('e2e-sse').click()
+    await page.getByTestId('ai-input').fill('hi')
+    await page.getByTestId('ai-send').click()
+    await expect(page.getByTestId('ai-messages').getByText('hello')).toBeVisible({
+      timeout: 10_000,
+    })
+  } finally {
+    await request.delete(`/api/v1/ai/sessions/${id}`, { headers })
+  }
+})
