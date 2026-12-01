@@ -1,4 +1,18 @@
-import { apiLogin, expect, hasStack, STACK_HINT, test, uiLogin, uniqueId } from './helpers'
+import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  apiLogin,
+  createDatasource,
+  deleteDatasource,
+  expect,
+  hasStack,
+  STACK_HINT,
+  test,
+  uiLogin,
+  uniqueId,
+} from './helpers'
 
 /**
  * Issue #359 / 计划 §3：AI 会话工作台（P1：会话 CRUD 与上下文）。
@@ -185,5 +199,47 @@ test('AI 写工具：必须经危险确认后才携带审批字段', async ({ pa
     expect(sent[0].approve_write_tools).toBe(true)
   } finally {
     await request.delete(`/api/v1/ai/sessions/${id}`, { headers })
+  }
+})
+
+test('AI 会话：上下文数据源失效时给出提示', async ({ page, request }) => {
+  const token = await apiLogin(request)
+  expect(token, 'admin 登录必须成功').toBeTruthy()
+  const headers = { authorization: `Bearer ${token}` }
+
+  const dir = mkdtempSync(join(tmpdir(), 'dai-stale-'))
+  const file = join(dir, 'stale.db')
+  const db = new DatabaseSync(file)
+  db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY)')
+  db.close()
+  const dsId = uniqueId('e2e-stale-ds')
+  const status = await createDatasource(request, token!, {
+    id: dsId,
+    name: dsId,
+    db_type: 'sqlite',
+    database: file,
+    credential_ref: { type: 'env', var: 'E2E_UNUSED' },
+    readonly: true,
+  })
+  expect(status, '创建 SQLite 数据源').toBe(200)
+
+  const created = await request.post('/api/v1/ai/sessions', {
+    headers,
+    data: { title: 'e2e-stale', context: { datasource_ids: [dsId] } },
+  })
+  const createdBody = (await created.json()) as { data: { id: string } }
+  const sessionId = createdBody.data.id
+  await deleteDatasource(request, token!, dsId)
+
+  try {
+    await uiLogin(page)
+    await page.goto('/ai')
+    await page.getByTestId('ai-session-list').getByText('e2e-stale').click()
+    const alert = page.getByTestId('ai-context-stale')
+    await expect(alert).toBeVisible({ timeout: 10_000 })
+    await expect(alert).toContainText(dsId)
+  } finally {
+    await request.delete(`/api/v1/ai/sessions/${sessionId}`, { headers })
+    rmSync(dir, { recursive: true, force: true })
   }
 })

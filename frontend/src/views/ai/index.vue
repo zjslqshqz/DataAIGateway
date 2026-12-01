@@ -69,8 +69,21 @@
           </template>
 
           <div class="messages" data-testid="ai-messages">
+            <a-alert
+              v-if="staleIds.length"
+              type="warning"
+              show-icon
+              :message="$t('ai.contextStale', { ids: staleIds.join(', ') })"
+              data-testid="ai-context-stale"
+            />
             <div v-if="contextTags.length" class="context-tags">
-              <a-tag v-for="tag in contextTags" :key="tag">{{ tag }}</a-tag>
+              <a-tag
+                v-for="tag in contextTags"
+                :key="tag"
+                :color="staleIds.includes(tag) ? 'red' : undefined"
+              >
+                {{ tag }}
+              </a-tag>
             </div>
             <div v-for="(msg, i) in displayMessages" :key="i" :class="['msg', msg.role]">
               <div class="msg-role">{{ msg.role === 'user' ? $t('ai.you') : $t('ai.assistant') }}</div>
@@ -274,6 +287,7 @@ const templateOptions = computed(() =>
     value: template.id,
   })),
 )
+const staleIds = ref<string[]>([])
 const contextTags = computed(() => {
   const context = active.value?.context
   if (!context) return []
@@ -323,11 +337,20 @@ async function refreshActive() {
   }
 }
 
+async function checkStaleContext() {
+  staleIds.value = []
+  const ids = active.value?.context.datasource_ids ?? []
+  if (!ids.length) return
+  const checks = await Promise.allSettled(ids.map((dsId) => dsApi.getDetail(dsId)))
+  staleIds.value = ids.filter((_, index) => checks[index].status === 'rejected')
+}
+
 async function selectSession(id: string) {
   activeId.value = id
   streamError.value = ''
   toolEvents.value = []
   await refreshActive()
+  await checkStaleContext()
 }
 
 async function loadTablesFor(ids: string[]) {

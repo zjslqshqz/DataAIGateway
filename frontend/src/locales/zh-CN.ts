@@ -89,6 +89,7 @@ export default {
     pickDatasources: '选择上下文数据源（可选）',
     pickTables: '选择上下文表（可选）',
     contextHint: 'AI 只能看到所选数据源/表的元数据；默认不读取行数据。',
+    contextStale: '上下文包含已不可见的数据源：{ids}；发送消息时服务端会拒绝，请新建会话或更新上下文。',
     manageTemplates: '模板管理',
     templates: '提示词模板',
     noTemplates: '暂无租户模板',

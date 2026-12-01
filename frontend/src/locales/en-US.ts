@@ -89,6 +89,8 @@ export default {
     pickDatasources: 'Context data sources (optional)',
     pickTables: 'Context tables (optional)',
     contextHint: 'The AI only sees metadata of the selected sources/tables; no row data by default.',
+    contextStale:
+      'The context references data sources that are no longer visible: {ids}. Sending will be rejected; create a new session or update the context.',
     manageTemplates: 'Templates',
     templates: 'Prompt templates',
     noTemplates: 'No tenant templates yet',
