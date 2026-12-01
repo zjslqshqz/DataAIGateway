@@ -89,6 +89,8 @@
 
 ### 3.3 需新建的契约小节：**§57 AI 会话工作台（wire，additive）**
 
+> **已冻结（2026-12-01）**：正文见 `interfaces.md §57`（存储/端点/SSE/工具集/安全/限额）。以下为设计摘要，冲突时以 §57 为准。
+
 拟冻结内容：
 
 1. **存储**（迁移 `024_ai_sessions.sql`）：`ai_sessions(id, tenant_id, user_id, title, context_json, created_at, updated_at)`、`ai_messages(session_id, seq, role, content, prompt_template_id, created_at)`、`ai_tool_calls(session_id, message_seq, tool_name, arguments_json, status, result_excerpt, created_at)`。按租户隔离；删除会话级联。

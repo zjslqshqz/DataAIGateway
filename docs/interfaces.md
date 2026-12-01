@@ -4106,3 +4106,125 @@ CREATE TABLE datasource_doc_tables (
   - AI 覆盖规则建议或自动应用 ⇒ “规则优先 / 不自动写库”用例变红。
   - 未配置时静默成功 ⇒ `use_ai=true` 的 409 用例变红。
   - 接受非法策略/非 JSON ⇒ “非法输出被丢弃”用例变红。
+
+## 57. AI 会话工作台（2026-12-01 冻结，additive）
+
+> 来源：Issue #359 第 2 条 / `docs/issue-359-new-features-plan.md §3`。目标：多轮会话、上下文可见可编辑、提示词可复用、工具调用透明；**AI 不持有权限**，所有工具调用以调用者身份走既有授权与租户边界。
+
+### 57.1 开关与兼容
+
+- 部署开关 `ai.session_enabled`（YAML）/ `PLATFORM_AI_SESSION_ENABLED`，缺省 **false**；关闭时 `/api/v1/ai/*` 一律 **404**（不暴露存在性）。
+- 复用 §56 的模型配置；模型未配置 ⇒ **409**，消息以 `ai_not_configured` 开头。
+- `ai.allow_data_tools`（/ `PLATFORM_AI_ALLOW_DATA_TOOLS`）缺省 **false**：默认只允许元数据类工具进入 AI 工具集（§57.5）。
+- **不新增 §45.2 业务码**：本节错误沿用 §56 的「HTTP 状态 + 稳定消息前缀」口径（`ai_session_disabled` / `ai_session_not_found` / `ai_session_limit_reached` / `ai_context_too_large` / `ai_data_tools_disabled` / `ai_prompt_template_builtin`），待结构化错误码统一迁移时再登记。
+- §56 的 `use_ai=true` 单次增强**逐字节不变**；本特性纯新增。
+
+### 57.2 存储（迁移 `024_ai_sessions.sql`）
+
+```sql
+CREATE TABLE ai_sessions (
+    id         TEXT PRIMARY KEY,
+    tenant_id  TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    user_id    TEXT NOT NULL,
+    title      TEXT NOT NULL DEFAULT '',
+    context    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX ai_sessions_tenant_user ON ai_sessions(tenant_id, user_id, updated_at DESC);
+
+CREATE TABLE ai_messages (
+    session_id   TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+    seq          BIGINT NOT NULL,
+    role         TEXT NOT NULL CHECK (role IN ('user','assistant')),
+    content      TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_id, seq)
+);
+
+CREATE TABLE ai_tool_calls (
+    session_id   TEXT NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
+    message_seq  BIGINT NOT NULL,
+    call_index   INT NOT NULL,
+    tool_name    TEXT NOT NULL,
+    arguments    JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status       TEXT NOT NULL CHECK (status IN ('ok','error','denied')),
+    result_excerpt TEXT,
+    error        TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (session_id, message_seq, call_index)
+);
+
+CREATE TABLE ai_prompt_templates (
+    id            TEXT PRIMARY KEY,
+    tenant_id     TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    system_prompt TEXT NOT NULL,
+    version       INT NOT NULL DEFAULT 1,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, name)
+);
+```
+
+- **会话归属**：`user_id` = 创建者；同租户其他用户与管理员**不可见**（404）。租户删除级联。
+- **正文口径**：只存用户输入与助手最终回复；模型请求体、工具原始结果**不落库**；`ai_tool_calls` 存参数与 ≤4096 字符摘要。
+- `context` 保存最近一次上下文选择（元数据范围），供 UI 回显与复现。
+
+### 57.3 端点
+
+| 方法 | 路径 | 权限 | 语义 |
+|---|---|---|---|
+| GET | `/api/v1/ai/sessions` | `tool:call` | 仅本人会话；`{items:[{id,title,created_at,updated_at}]}`，最多 100 条 |
+| POST | `/api/v1/ai/sessions` | `tool:call` | `{title?, context}` → `201 {id}` |
+| GET | `/api/v1/ai/sessions/{id}` | `tool:call` | 含 `context` 与 `messages`（工具调用摘要内联） |
+| DELETE | `/api/v1/ai/sessions/{id}` | `tool:call` | `204`；不存在 / 他人 / 跨租户 **404** |
+| POST | `/api/v1/ai/sessions/{id}/messages` | `tool:call` | `{content, prompt_template_id?, use_tools?}`；返回 **SSE**（§57.4） |
+| GET | `/api/v1/ai/prompt-templates` | `settings:manage` | 内置模板 + 本租户模板 |
+| POST | `/api/v1/ai/prompt-templates` | `settings:manage` | `{name, system_prompt}` → `201` |
+| PUT | `/api/v1/ai/prompt-templates/{id}` | `settings:manage` | 整体替换（`version+1`）；内置模板 **409 `ai_prompt_template_builtin`** |
+| DELETE | `/api/v1/ai/prompt-templates/{id}` | `settings:manage` | `204`；内置模板 **409** |
+
+- `context` 形状：`{datasource_ids: string[], tables: [{schema, table}], doc_revision_ids?: string[]}`；每次请求前校验调用者仍可见（跨租户 / 无授权 ⇒ 404 / 403）。
+- 限额：每用户 50 个会话（超限 409 `ai_session_limit_reached`）；每会话 200 条消息（409）；上下文表 ≤ 50（400 `ai_context_too_large`）；单条输入 ≤ `PLATFORM_AI_MAX_INPUT_CHARS`。
+- 提示词模板：内置（代码内置、只读）`default` / `schema-review`；租户模板同租户唯一（409 `conflict`）；模板**只影响 system prompt**，不能覆盖上下文注入与工具策略。
+
+### 57.4 消息与 SSE
+
+- 事件流 `text/event-stream`；每 15s 发送 `: ping` 注释心跳。事件：
+
+| event | data |
+|---|---|
+| `delta` | `{text}`（增量文本） |
+| `tool_call` | `{call_index, tool, arguments}` |
+| `tool_result` | `{call_index, status: ok\|error\|denied, error?}` |
+| `error` | `{code, message}` |
+| `done` | `{message_seq, duration_ms, tool_calls}` |
+
+- 流程：写用户消息 → 组装上下文 + system prompt → 调模型（OpenAI tools 协议）→ 工具调用由服务端执行 → 结果回填 → 继续生成；单轮最多 **8** 次工具调用，总时长受 `PLATFORM_AI_TIMEOUT_SECS` 约束。
+- 失败语义：流中断 / 超时 / 模型错误 ⇒ 发送 `error` 并结束；**保留用户消息，不写助手消息**（客户端可重试）；工具被拒（403）以 `tool_result(status=denied)` 呈现给模型并计数，不中断会话。
+
+### 57.5 工具集与安全
+
+- **默认（`allow_data_tools=false`）工具集**：`<ds>_list_schemas`、`list_tables`、`describe_table`、`inspect_metadata`、`schema_snapshot`、`search_schema`（仅元数据）；`db://<ds>/docs` 作为上下文资源注入，不作为工具。
+- 开启 `ai.allow_data_tools=true` 且会话请求 `use_tools` 时，额外开放 `execute_query` / `sample_data`；**`execute_statement` 永不开放**。
+- 工具执行一律走 `McpRouter`（§18.1 授权顺序）：租户硬边界、grant、QPS、daily_quota、审计全部沿用；**禁止服务账号或权限提升**。
+- 工具结果喂回模型前：按 §25/§37 生效掩码处理、按 §19.1 截断；`result_excerpt` 仅前 4096 字符。
+- 模型输入默认只含元数据（表/列/类型/注释/已发布文档正文）；不读行、不采样（除非显式 data tools）；凭证、密钥、SQL 全文（若含敏感值）不得进入 prompt / 日志。
+
+### 57.6 可观测
+
+- 指标：`platform_ai_messages_total{outcome}`、`platform_ai_tool_calls_total{tool,outcome}`、`platform_ai_message_seconds`。
+- 工具调用沿用 `audit_logs` 审计（含 denied）；会话创建 / 删除**不写** `admin_changes`（避免污染可回滚语义）。
+
+### 57.7 非目标
+
+- 会话分享 / 跨用户协作、RAG 向量检索、多模型路由、语音、模型请求与响应正文留档（后续可加配置）。
+
+### 57.8 验收与反向
+
+- 开关关闭 ⇒ `/api/v1/ai/*` 全 404；打开但模型未配置 ⇒ 409 `ai_not_configured`。
+- 他人 / 跨租户会话 ⇒ 404；超会话/消息/上下文上限 ⇒ 409/409/400。
+- 默认工具集**不含** `execute_query` / `sample_data` / `execute_statement`；`allow_data_tools=false` 时模型不可见数据工具。
+- viewer 调用未授权数据源工具 ⇒ 403 + 审计 `denied`；AI 不获得额外权限。
+- 反向：把工具执行改走服务账号 ⇒ 越权用例变红；默认工具集加入 `execute_query` ⇒ 禁止用例变红；关闭开关仍可访问 ⇒ 404 用例变红。

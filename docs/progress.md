@@ -1317,6 +1317,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿；e2e `28-mask-suggestions` **2 passed（9.2s）**：UI 顺序与 API 期望排序一致；email 改为「置空」后策略集规则为 `null`；策略集创建成功并完成绑定；原有「勾选应用」用例不回归。
     - **未覆盖**：策略集独立管理页（沿用 §37 API，现有绑定下拉）；同名策略集 409 仅由后端返回提示。
 
+150. **AI 会话工作台契约冻结（2026-12-01，Issue #359 / 计划 §3，docs-only）**：`interfaces.md §57` 冻结——开关（`ai.session_enabled` 缺省 false、`ai.allow_data_tools` 缺省 false）、存储（迁移 `024_ai_sessions.sql`：sessions/messages/tool_calls/prompt_templates）、端点（会话 CRUD + SSE 消息 + 提示词模板）、SSE 事件（delta/tool_call/tool_result/error/done）、默认仅元数据工具集（`execute_statement` 永不开放）、以调用者身份执行并沿用审计/配额、会话归属与限额、非目标。错误沿用 §56 的 HTTP+消息前缀口径，**不新增 §45.2 业务码**。
+    - **验证（文档 PR）**：`git diff --check` 无空白错误；新增小节 `§57.1–§57.8` 齐全；§56 `use_ai` 契约未改；引用路径（计划书 §3）存在。
+    - **下一步**：迁移 + 后端骨架（会话存储 / SSE / 工具编排）→ 前端会话工作台。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
