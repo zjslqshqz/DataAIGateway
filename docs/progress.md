@@ -1340,6 +1340,9 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿；e2e `30-ai-sessions` **1 passed（3.3s）**（新建 → 选中 → 删除；AI 关闭环境自动 skip）；SSE 语义由后端真库 `ai_sessions_http` **7/7** 覆盖。
     - **未覆盖**：浏览器侧流式对话 e2e（需可控模型桩）；提示词模板管理页；上下文表级选择；上游 token 级流式。
 
+155. **独立 SQL 编辑器 P1b：多标签草稿与执行当前语句（2026-12-01，Issue #359 / 计划 §2）**：编辑器新增本地多标签（新建/切换/关闭/重命名，复用 `utils/sqlTabs` 按 tenant/user/ds 持久化，刷新恢复，上限 10）；新增「执行当前语句」（编辑器 `statement` 事件，选区优先、否则光标所在语句，执行前同步到编辑器）；e2e `29-sql-editor` 扩展（新增标签 → 刷新仍 2 个 → run-current 可用）。
+    - **验证**：`pnpm verify` 五项全绿；e2e `29-sql-editor` **1 passed（4.2s）**。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

@@ -66,6 +66,14 @@ test('SQL 编辑器：选源 → 预检通过 → 执行 → 结果与历史', a
     const history = page.getByTestId('sql-editor-history')
     await expect(history).toBeVisible()
     await expect(history.getByText('SELECT name FROM products ORDER BY id')).toBeVisible()
+
+    // P1b: multi-tab drafts survive a reload; run-current tracks the statement.
+    await page.getByTestId('sql-editor-tab-add').click()
+    await expect(page.getByTestId('sql-editor-tab')).toHaveCount(2)
+    await page.reload()
+    await expect(page.getByTestId('sql-editor-tab')).toHaveCount(2, { timeout: 15_000 })
+    await fillSqlEditor(page, 'SELECT 1')
+    await expect(page.getByTestId('sql-editor-run-current')).toBeEnabled()
   } finally {
     await deleteDatasource(request, token!, id)
     rmSync(dir, { recursive: true, force: true })

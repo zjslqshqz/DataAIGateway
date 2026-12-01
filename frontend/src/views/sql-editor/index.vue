@@ -20,6 +20,42 @@
 
       <a-col :xs="24" :md="17">
         <a-card :bordered="false" class="surface-card">
+          <div v-if="tabs.length" class="sql-tabs" data-testid="sql-editor-tabs">
+            <div
+              v-for="tab in tabs"
+              :key="tab.id"
+              class="sql-tab"
+              :class="{ active: tab.id === activeTabId }"
+              data-testid="sql-editor-tab"
+              @click="activateTab(tab.id)"
+              @dblclick="startRename(tab)"
+            >
+              <a-input
+                v-if="renamingId === tab.id"
+                v-model:value="renameDraft"
+                size="small"
+                data-testid="sql-editor-tab-rename"
+                @press-enter="commitRename(tab)"
+                @blur="commitRename(tab)"
+                @click.stop
+                @keydown.esc.stop.prevent="cancelRename"
+              />
+              <template v-else>
+                <span class="sql-tab-title">{{ tab.title }}</span>
+                <span class="sql-tab-close" data-testid="sql-editor-tab-close" @click.stop="closeTab(tab.id)"
+                  >×</span
+                >
+              </template>
+            </div>
+            <a-button
+              size="small"
+              data-testid="sql-editor-tab-add"
+              :disabled="tabs.length >= SQL_TABS_LIMIT"
+              @click="addTab"
+            >
+              +
+            </a-button>
+          </div>
           <SqlEditor
             v-model="sql"
             :db-type="dbType"
@@ -28,6 +64,7 @@
             :theme="themeMode"
             :diagnostic="diagnostic"
             :placeholder="$t('sqlEditor.empty')"
+            @statement="currentStatement = $event"
           />
           <div class="actions">
             <a-tag v-if="precheck.allowed === true" color="green" data-testid="sql-editor-precheck-ok">
@@ -40,6 +77,13 @@
             >
               {{ $t('sqlEditor.precheckRejected') }}
             </a-tag>
+            <a-button
+              data-testid="sql-editor-run-current"
+              :disabled="!dsId || !currentStatement?.trim()"
+              @click="runCurrent"
+            >
+              {{ $t('mcp.runCurrent') }}
+            </a-button>
             <a-button
               type="primary"
               data-testid="sql-editor-run"
@@ -135,6 +179,14 @@ import { useSqlSchema } from '@/composables/useSqlSchema'
 import { useAppStore } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
 import { clearSqlHistory, listSqlHistory, recordSqlHistory, type SqlHistoryEntry } from '@/utils/sqlHistory'
+import {
+  loadSqlTabs,
+  newSqlTab,
+  normalizeSqlTabTitle,
+  saveSqlTabs,
+  SQL_TABS_LIMIT,
+  type SqlTab,
+} from '@/utils/sqlTabs'
 import { errorMessage } from '@/utils/errorMessage'
 import type { DataSource, DataSourceType } from '@/types/datasource'
 import type { ToolCallResult } from '@/types/mcp'
@@ -158,8 +210,14 @@ const precheck = reactive<{ allowed: boolean | null; reason: string }>({
   reason: '',
 })
 const history = ref<SqlHistoryEntry[]>([])
+const tabs = ref<SqlTab[]>([])
+const activeTabId = ref('')
+const renamingId = ref('')
+const renameDraft = ref('')
+const currentStatement = ref<string | null>(null)
 let precheckTimer: ReturnType<typeof setTimeout> | undefined
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
+let saveTabsTimer: ReturnType<typeof setTimeout> | undefined
 
 const themeMode = computed(() => appStore.themeMode)
 const current = computed(() => sources.value.find((s) => s.id === dsId.value) ?? null)
@@ -251,11 +309,80 @@ async function onDsChange(value: unknown) {
   error.value = ''
   precheck.allowed = null
   precheck.reason = ''
+  loadTabs(id)
   void openSchema(id)
   refreshHistory()
   if (route.query.ds !== id) {
     await router.replace({ query: { ...route.query, ds: id } })
   }
+}
+
+function loadTabs(id: string) {
+  const snapshot = loadSqlTabs(historyScope.value, id)
+  tabs.value = snapshot.tabs
+  activeTabId.value = snapshot.activeId
+  sql.value = snapshot.tabs.find((tab) => tab.id === snapshot.activeId)?.sql ?? ''
+  currentStatement.value = null
+}
+
+function persistTabs() {
+  if (!dsId.value) return
+  saveSqlTabs(historyScope.value, dsId.value, tabs.value, activeTabId.value)
+}
+
+function schedulePersistTabs() {
+  if (saveTabsTimer) clearTimeout(saveTabsTimer)
+  saveTabsTimer = setTimeout(persistTabs, 300)
+}
+
+function activateTab(id: string) {
+  if (renamingId.value) return
+  activeTabId.value = id
+  sql.value = tabs.value.find((tab) => tab.id === id)?.sql ?? ''
+  persistTabs()
+}
+
+function addTab() {
+  if (tabs.value.length >= SQL_TABS_LIMIT) return
+  const tab = newSqlTab(tabs.value)
+  tabs.value.push(tab)
+  activeTabId.value = tab.id
+  sql.value = ''
+  persistTabs()
+}
+
+function closeTab(id: string) {
+  if (tabs.value.length <= 1) return
+  const index = tabs.value.findIndex((tab) => tab.id === id)
+  tabs.value = tabs.value.filter((tab) => tab.id !== id)
+  if (activeTabId.value === id) {
+    const next = tabs.value[Math.max(0, index - 1)]
+    activeTabId.value = next.id
+    sql.value = next.sql
+  }
+  persistTabs()
+}
+
+function startRename(tab: SqlTab) {
+  renamingId.value = tab.id
+  renameDraft.value = tab.title
+}
+
+function commitRename(tab: SqlTab) {
+  const target = tabs.value.find((item) => item.id === tab.id)
+  if (target) target.title = normalizeSqlTabTitle(renameDraft.value, target.title)
+  renamingId.value = ''
+  persistTabs()
+}
+
+function cancelRename() {
+  renamingId.value = ''
+}
+
+async function runCurrent() {
+  if (!currentStatement.value?.trim()) return
+  sql.value = currentStatement.value
+  await execute()
 }
 
 function refreshHistory() {
@@ -294,9 +421,14 @@ function schedulePrecheck() {
   }, 400)
 }
 
-watch(sql, () => {
+watch(sql, (value) => {
+  const activeTab = tabs.value.find((tab) => tab.id === activeTabId.value)
+  if (activeTab) {
+    activeTab.sql = value
+    schedulePersistTabs()
+  }
   schedulePrecheck()
-  if (dsId.value) requestColumns(sql.value)
+  if (dsId.value) requestColumns(value)
 })
 
 async function execute() {
@@ -340,6 +472,8 @@ onMounted(loadSources)
 onBeforeUnmount(() => {
   if (precheckTimer) clearTimeout(precheckTimer)
   if (copiedTimer) clearTimeout(copiedTimer)
+  if (saveTabsTimer) clearTimeout(saveTabsTimer)
+  persistTabs()
 })
 </script>
 
@@ -353,6 +487,41 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   margin-top: 12px;
+}
+
+.sql-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sql-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--app-border, rgb(0 0 0 / 10%));
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.sql-tab.active {
+  border-color: var(--app-primary, #1677ff);
+  color: var(--app-primary, #1677ff);
+}
+
+.sql-tab-title {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sql-tab-close {
+  color: var(--app-text-tertiary, rgb(0 0 0 / 45%));
 }
 
 .meta {
