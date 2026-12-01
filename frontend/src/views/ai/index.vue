@@ -59,10 +59,16 @@
               <a-checkbox v-model:checked="useTools" data-testid="ai-use-tools">
                 {{ $t('ai.useTools') }}
               </a-checkbox>
+              <a-button size="small" data-testid="ai-manage-templates" @click="openTemplates">
+                {{ $t('ai.manageTemplates') }}
+              </a-button>
             </a-space>
           </template>
 
           <div class="messages" data-testid="ai-messages">
+            <div v-if="contextTags.length" class="context-tags">
+              <a-tag v-for="tag in contextTags" :key="tag">{{ tag }}</a-tag>
+            </div>
             <div v-for="(msg, i) in displayMessages" :key="i" :class="['msg', msg.role]">
               <div class="msg-role">{{ msg.role === 'user' ? $t('ai.you') : $t('ai.assistant') }}</div>
               <pre class="msg-content">{{ msg.content }}</pre>
@@ -136,20 +142,97 @@
           data-testid="ai-new-datasources"
           :placeholder="$t('ai.pickDatasources')"
         />
+        <a-select
+          v-model:value="newTableKeys"
+          mode="multiple"
+          :options="tableOptions"
+          :loading="tableLoading"
+          style="width: 100%"
+          data-testid="ai-new-tables"
+          :placeholder="$t('ai.pickTables')"
+        />
         <span class="hint">{{ $t('ai.contextHint') }}</span>
+      </a-space>
+    </a-modal>
+
+    <a-drawer v-model:open="tplOpen" :title="$t('ai.templates')" width="520">
+      <div class="tpl-bar">
+        <a-button size="small" data-testid="ai-template-new" @click="editTemplate(null)">
+          {{ $t('ai.newTemplate') }}
+        </a-button>
+      </div>
+      <a-list
+        :data-source="templates"
+        size="small"
+        data-testid="ai-template-list"
+        :locale="{ emptyText: $t('ai.noTemplates') }"
+      >
+        <template #renderItem="{ item }">
+          <a-list-item>
+            <div class="tpl-row">
+              <span>
+                {{ item.name }}
+                <a-tag v-if="item.builtin">{{ $t('ai.builtin') }}</a-tag>
+              </span>
+              <a-space>
+                <a-button
+                  size="small"
+                  :disabled="item.builtin"
+                  data-testid="ai-template-edit"
+                  @click="editTemplate(item)"
+                >
+                  {{ $t('common.edit') }}
+                </a-button>
+                <a-popconfirm
+                  v-if="!item.builtin"
+                  :title="$t('ai.deleteConfirm')"
+                  :ok-text="$t('common.delete')"
+                  :cancel-text="$t('common.cancel')"
+                  @confirm="removeTemplate(item)"
+                >
+                  <a-button size="small" danger>{{ $t('common.delete') }}</a-button>
+                </a-popconfirm>
+              </a-space>
+            </div>
+          </a-list-item>
+        </template>
+      </a-list>
+    </a-drawer>
+
+    <a-modal
+      v-model:open="tplEditOpen"
+      :title="tplEditingId ? $t('ai.editTemplate') : $t('ai.newTemplate')"
+      :confirm-loading="tplSaving"
+      @ok="saveTemplate"
+    >
+      <a-space direction="vertical" style="width: 100%" :size="12">
+        <a-input
+          v-model:value="tplName"
+          data-testid="ai-template-name"
+          :placeholder="$t('ai.templateName')"
+        />
+        <a-textarea
+          v-model:value="tplPrompt"
+          :rows="8"
+          data-testid="ai-template-prompt"
+          :placeholder="$t('ai.systemPrompt')"
+        />
       </a-space>
     </a-modal>
   </PageContainer>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
 import PageContainer from '@/layout/PageContainer.vue'
 import * as aiApi from '@/api/ai'
 import * as dsApi from '@/api/datasource'
 import { errorMessage } from '@/utils/errorMessage'
-import type { AiMessage, AiSessionDetail, AiSessionSummary } from '@/api/ai'
+import type { AiMessage, AiPromptTemplate, AiSessionDetail, AiSessionSummary } from '@/api/ai'
+
+const { t } = useI18n()
 
 const sessions = ref<AiSessionSummary[]>([])
 const activeId = ref('')
@@ -167,7 +250,18 @@ const createOpen = ref(false)
 const creating = ref(false)
 const newTitle = ref('')
 const newDatasourceIds = ref<string[]>([])
+const newTableKeys = ref<string[]>([])
 const datasourceOptions = ref<{ label: string; value: string }[]>([])
+const tableOptions = ref<{ label: string; value: string }[]>([])
+const tableLoading = ref(false)
+const tableCache = new Set<string>()
+
+const tplOpen = ref(false)
+const tplEditOpen = ref(false)
+const tplEditingId = ref('')
+const tplName = ref('')
+const tplPrompt = ref('')
+const tplSaving = ref(false)
 
 const displayMessages = computed<AiMessage[]>(() => active.value?.messages ?? [])
 const templateOptions = computed(() =>
@@ -176,6 +270,13 @@ const templateOptions = computed(() =>
     value: template.id,
   })),
 )
+const contextTags = computed(() => {
+  const context = active.value?.context
+  if (!context) return []
+  const tags: string[] = [...(context.datasource_ids ?? [])]
+  for (const table of context.tables ?? []) tags.push(`${table.schema}.${table.table}`)
+  return tags.slice(0, 8)
+})
 
 async function loadSessions() {
   try {
@@ -225,19 +326,98 @@ async function selectSession(id: string) {
   await refreshActive()
 }
 
+async function loadTablesFor(ids: string[]) {
+  tableLoading.value = true
+  try {
+    for (const id of ids) {
+      if (tableCache.has(id)) continue
+      tableCache.add(id)
+      try {
+        const catalog = await dsApi.getTables(id)
+        for (const table of catalog.tables) {
+          tableOptions.value.push({
+            label: `${id} · ${table.schema}.${table.name}`,
+            value: `${id}::${table.schema}::${table.name}`,
+          })
+        }
+      } catch {
+        /* a source without metadata simply contributes no table options */
+      }
+    }
+  } finally {
+    tableLoading.value = false
+  }
+}
+
+watch(newDatasourceIds, (ids) => {
+  newTableKeys.value = newTableKeys.value.filter((key) => ids.includes(key.split('::')[0]))
+  void loadTablesFor(ids)
+})
+
 function openCreate() {
   newTitle.value = ''
   newDatasourceIds.value = []
+  newTableKeys.value = []
   createOpen.value = true
   void loadDatasources()
+}
+
+function openTemplates() {
+  tplOpen.value = true
+  void loadTemplates()
+}
+
+function editTemplate(item: AiPromptTemplate | null) {
+  tplEditingId.value = item?.id ?? ''
+  tplName.value = item?.name ?? ''
+  tplPrompt.value = item?.system_prompt ?? ''
+  tplEditOpen.value = true
+}
+
+async function saveTemplate() {
+  const name = tplName.value.trim()
+  const prompt = tplPrompt.value.trim()
+  if (!name || !prompt) {
+    message.warning(t('ai.templateRequired'))
+    return
+  }
+  tplSaving.value = true
+  try {
+    if (tplEditingId.value) {
+      await aiApi.updateTemplate(tplEditingId.value, { name, system_prompt: prompt })
+    } else {
+      await aiApi.createTemplate({ name, system_prompt: prompt })
+    }
+    tplEditOpen.value = false
+    await loadTemplates()
+    message.success(t('ai.templateSaved'))
+  } catch (e) {
+    message.error(errorMessage(e))
+  } finally {
+    tplSaving.value = false
+  }
+}
+
+async function removeTemplate(item: AiPromptTemplate) {
+  try {
+    await aiApi.deleteTemplate(item.id)
+    await loadTemplates()
+    if (templateId.value === item.id) templateId.value = undefined
+  } catch (e) {
+    message.error(errorMessage(e))
+  }
 }
 
 async function createSession() {
   creating.value = true
   try {
+    const tables = newTableKeys.value.map((key) => {
+      const [, schema, table] = key.split('::')
+      return { schema, table }
+    })
     const created = await aiApi.createSession({
       title: newTitle.value.trim() || undefined,
-      context: { datasource_ids: newDatasourceIds.value },
+      context: { datasource_ids: newDatasourceIds.value, tables },
     })
     createOpen.value = false
     await loadSessions()
@@ -343,6 +523,24 @@ onMounted(() => {
 }
 
 .session-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+
+.context-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tpl-bar {
+  margin-bottom: 12px;
+}
+
+.tpl-row {
   display: flex;
   align-items: center;
   justify-content: space-between;

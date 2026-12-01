@@ -34,3 +34,23 @@ test('AI 会话：新建 → 选中 → 删除', async ({ page }) => {
   await page.locator('.ant-popconfirm .ant-btn-primary').click()
   await expect(list.getByText(title)).toHaveCount(0, { timeout: 10_000 })
 })
+
+test('AI 提示词模板：新建 → 列表可见 → 删除', async ({ page }) => {
+  await uiLogin(page)
+  await page.goto('/ai')
+
+  await page.getByTestId('ai-manage-templates').click()
+  await page.getByTestId('ai-template-new').click()
+  const name = uniqueId('e2e-tpl')
+  await page.getByTestId('ai-template-name').fill(name)
+  await page.getByTestId('ai-template-prompt').fill('be concise')
+  await page.locator('.ant-modal-footer .ant-btn-primary').click()
+
+  const list = page.getByTestId('ai-template-list')
+  await expect(list.getByText(name)).toBeVisible({ timeout: 10_000 })
+
+  const row = list.getByText(name).locator('xpath=ancestor::li')
+  await row.getByRole('button', { name: /删\s*除/ }).click()
+  await page.locator('.ant-popconfirm .ant-btn-primary').click()
+  await expect(list.getByText(name)).toHaveCount(0, { timeout: 10_000 })
+})

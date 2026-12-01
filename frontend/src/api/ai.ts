@@ -84,6 +84,29 @@ export function listTemplates() {
   })
 }
 
+export function createTemplate(body: { name: string; system_prompt: string }) {
+  return request<AiPromptTemplate>({
+    url: '/ai/prompt-templates',
+    method: 'post',
+    data: body,
+  })
+}
+
+export function updateTemplate(id: string, body: { name: string; system_prompt: string }) {
+  return request<AiPromptTemplate>({
+    url: `/ai/prompt-templates/${encodeURIComponent(id)}`,
+    method: 'put',
+    data: body,
+  })
+}
+
+export function deleteTemplate(id: string) {
+  return request<void>({
+    url: `/ai/prompt-templates/${encodeURIComponent(id)}`,
+    method: 'delete',
+  })
+}
+
 export interface AiStreamHandlers {
   onDelta?: (text: string) => void
   onToolCall?: (payload: { call_index: number; tool: string; arguments: Record<string, unknown> }) => void
