@@ -418,6 +418,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.ai.session_enabled,
         cfg.ai.allow_data_tools,
     )
+    // §57.5.1: deployment gate for the write tool (also needs per-message approval).
+    .with_ai_write_tools(cfg.ai.allow_write_tools)
     // §57: model client; `None` ⇒ message endpoint answers 409 ai_not_configured.
     .with_ai_backend(
         platform_admin::ai::AiClient::from_env()

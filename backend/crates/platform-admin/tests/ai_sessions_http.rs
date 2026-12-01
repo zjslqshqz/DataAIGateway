@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use support::{build_state, build_state_with_ai, live_pool, TEST_TENANT};
+use support::{build_state, build_state_with_ai, build_state_with_ai_full, live_pool, TEST_TENANT};
 
 async fn call(
     app: &Router,
@@ -375,6 +375,7 @@ use support::build_state_with_ai_backend;
 struct ScriptedBackend {
     replies: Mutex<VecDeque<AiChatReply>>,
     seen: Mutex<Vec<Vec<Value>>>,
+    seen_tools: Mutex<Vec<Vec<Value>>>,
 }
 
 impl ScriptedBackend {
@@ -382,6 +383,7 @@ impl ScriptedBackend {
         Self {
             replies: Mutex::new(replies),
             seen: Mutex::new(Vec::new()),
+            seen_tools: Mutex::new(Vec::new()),
         }
     }
 }
@@ -391,9 +393,10 @@ impl AiChatBackend for ScriptedBackend {
     async fn complete(
         &self,
         messages: Vec<Value>,
-        _tools: Vec<Value>,
+        tools: Vec<Value>,
     ) -> Result<AiChatReply, AiError> {
         self.seen.lock().unwrap().push(messages);
+        self.seen_tools.lock().unwrap().push(tools);
         Ok(self.replies.lock().unwrap().pop_front().unwrap_or_default())
     }
 }
@@ -817,4 +820,116 @@ async fn sse_forwards_provider_token_deltas() {
         None,
     )
     .await;
+}
+
+#[tokio::test]
+async fn write_tool_requires_deployment_switch_and_message_approval() {
+    use platform_gateway::ToolDescriptor;
+
+    let Some(pool) = live_pool().await else {
+        return;
+    };
+    ensure_tenant(&pool).await;
+
+    let tools = vec![ToolDescriptor {
+        name: "ds_execute_statement".into(),
+        description: "write".into(),
+        input_schema: json!({ "type": "object" }),
+        output_schema: None,
+    }];
+    let tool_backend: Arc<dyn platform_gateway::ToolBackend> =
+        Arc::new(support::StubBackend { tools });
+
+    let mut replies = VecDeque::new();
+    for _ in 0..4 {
+        replies.push_back(AiChatReply {
+            content: Some("ok".into()),
+            tool_calls: Vec::new(),
+        });
+    }
+    let model = Arc::new(ScriptedBackend::new(replies));
+    let model_trait: Arc<dyn AiChatBackend> = model.clone();
+
+    // Deployment switch ON: approval alone decides visibility.
+    let harness = build_state_with_ai_full(
+        pool.clone(),
+        GrantStore::new(),
+        false,
+        true,
+        Some(model_trait),
+        Some(tool_backend.clone()),
+    );
+    let token = token_for(&harness, &format!("ai-write-{}", &uid()[..8]));
+    let (status, body) = call(
+        &harness.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token,
+        Some(json!({ "title": "write" })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 201, "{body}");
+    let id = body["data"]["id"].as_str().unwrap().to_string();
+
+    for approve in [false, true] {
+        let (status, stream) = {
+            let (status, _ct, stream) = call_raw(
+                &harness.app,
+                "POST",
+                &format!("/api/v1/ai/sessions/{id}/messages"),
+                &token,
+                Some(json!({ "content": "go", "approve_write_tools": approve })),
+            )
+            .await;
+            (status, stream)
+        };
+        assert_eq!(status.as_u16(), 200, "{stream}");
+    }
+    {
+        let seen = model.seen_tools.lock().unwrap();
+        assert!(seen[0].is_empty(), "approval off must hide the write tool");
+        let names: Vec<String> = seen[1]
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(names, vec!["ds_execute_statement"]);
+    }
+
+    // Deployment switch OFF: approval cannot expose the write tool.
+    let model2 = Arc::new(ScriptedBackend::new(VecDeque::from(vec![AiChatReply {
+        content: Some("ok".into()),
+        tool_calls: Vec::new(),
+    }])));
+    let model2_trait: Arc<dyn AiChatBackend> = model2.clone();
+    let harness2 = build_state_with_ai_full(
+        pool.clone(),
+        GrantStore::new(),
+        false,
+        false,
+        Some(model2_trait),
+        Some(tool_backend),
+    );
+    let token2 = token_for(&harness2, &format!("ai-write2-{}", &uid()[..8]));
+    let (_, body) = call(
+        &harness2.app,
+        "POST",
+        "/api/v1/ai/sessions",
+        &token2,
+        Some(json!({ "title": "write2" })),
+    )
+    .await;
+    let id2 = body["data"]["id"].as_str().unwrap().to_string();
+    let (status, _ct, stream) = call_raw(
+        &harness2.app,
+        "POST",
+        &format!("/api/v1/ai/sessions/{id2}/messages"),
+        &token2,
+        Some(json!({ "content": "go", "approve_write_tools": true })),
+    )
+    .await;
+    assert_eq!(status.as_u16(), 200, "{stream}");
+    assert!(
+        model2.seen_tools.lock().unwrap()[0].is_empty(),
+        "deployment switch off must hide the write tool"
+    );
 }

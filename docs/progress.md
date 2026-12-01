@@ -1363,6 +1363,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`30-ai-sessions` **3 passed（10.0s）**（会话 CRUD、模板 CRUD、SSE 渲染）。
     - **说明**：该用例覆盖浏览器解析与渲染；真实上游 token 流式由后端真库用例（#374）覆盖。
 
+161. **AI 写工具审批（后端，2026-12-01，Issue #359 / §57.5.1）**：新增部署开关 `ai.allow_write_tools`（YAML + `PLATFORM_AI_ALLOW_WRITE_TOOLS`，缺省 false）与消息字段 `approve_write_tools`；两者同时为 true 才把 `<ds>_execute_statement` 加入 AI 工具集，执行时仍逐一复核 §20 四重门。`select_tools` 增加写工具参数、`AiMessageRequest` 增加审批字段、`AdminState::with_ai_write_tools` 接线。
+    - **验证**：fmt/clippy/check 全绿；`cargo test --workspace` **65 suites / 668 passed / 0 failed / 20 ignored**；真 PG16 `ai_sessions_http` **11/11**（新增：部署开 + 审批关 ⇒ 工具不可见；两者开 ⇒ 出现；部署关 + 审批开 ⇒ 仍不可见）；`select_tools` 单测新增双层门用例。
+    - **未覆盖**：真实写执行端到端（需全局写开关 + 可写数据源 + 策略，留给部署侧演练）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

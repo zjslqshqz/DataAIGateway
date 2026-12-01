@@ -111,6 +111,10 @@ pub struct AiMessageRequest {
     pub prompt_template_id: Option<String>,
     #[serde(default)]
     pub use_tools: Option<bool>,
+    /// §57.5.1: per-message approval for the write tool (needs the deployment
+    /// switch and the §20 gates as well).
+    #[serde(default)]
+    pub approve_write_tools: Option<bool>,
 }
 
 /// `GET /api/v1/ai/sessions` query.

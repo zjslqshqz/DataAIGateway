@@ -481,11 +481,13 @@ fn base_tool_of(name: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Keep only the §57.5 allow-list. The write tool is never offered.
+/// Keep only the §57.5 allow-list. The write tool appears only with
+/// `allow_write_tools` (deployment switch **and** per-message approval).
 fn select_tools(
     descriptors: Vec<ToolDescriptor>,
     datasource_ids: &[String],
     allow_data_tools: bool,
+    allow_write_tools: bool,
 ) -> Vec<ToolDescriptor> {
     descriptors
         .into_iter()
@@ -493,11 +495,14 @@ fn select_tools(
             let Some((id, base)) = base_tool_of(&descriptor.name) else {
                 return false;
             };
-            if base == platform_mcp_server::WRITE_TOOL {
-                return false;
-            }
-            let permitted = AI_METADATA_TOOLS.contains(&base)
-                || (allow_data_tools && AI_DATA_TOOLS.contains(&base));
+            // §57.5.1: the write tool needs both the deployment switch and the
+            // per-message approval; the §20 gates still run at dispatch time.
+            let permitted = if base == platform_mcp_server::WRITE_TOOL {
+                allow_write_tools
+            } else {
+                AI_METADATA_TOOLS.contains(&base)
+                    || (allow_data_tools && AI_DATA_TOOLS.contains(&base))
+            };
             if !permitted {
                 return false;
             }
@@ -773,11 +778,13 @@ pub async fn post_message(
                 .collect()
         })
         .unwrap_or_default();
+    let allow_write_tools = req.approve_write_tools.unwrap_or(false) && state.ai_allow_write_tools;
     let tools = if req.use_tools.unwrap_or(true) {
         let selected = select_tools(
             state.mcp.list_tools(&ctx),
             &datasource_ids,
             state.ai_allow_data_tools,
+            allow_write_tools,
         );
         openai_tools(&selected)
     } else {
@@ -838,7 +845,7 @@ mod tests {
             descriptor("ds_execute_statement"),
             descriptor("other_list_tables"),
         ];
-        let selected = select_tools(descriptors, &["ds".to_string()], false);
+        let selected = select_tools(descriptors, &["ds".to_string()], false, false);
         let names: Vec<&str> = selected.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(
             names,
@@ -857,15 +864,31 @@ mod tests {
             descriptor("ds_sample_data"),
             descriptor("ds_execute_statement"),
         ];
-        let selected = select_tools(descriptors, &[], true);
+        let selected = select_tools(descriptors, &[], true, false);
         let names: Vec<&str> = selected.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, vec!["ds_execute_query", "ds_sample_data"]);
     }
 
     #[test]
+    fn write_tool_needs_both_gates() {
+        let descriptors = vec![
+            descriptor("ds_execute_statement"),
+            descriptor("ds_list_tables"),
+        ];
+        // Deployment switch off (or approval off) ⇒ no write tool.
+        let selected = select_tools(descriptors.clone(), &[], false, false);
+        let names: Vec<&str> = selected.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["ds_list_tables"]);
+        // Both gates on ⇒ the write tool is offered (dispatch still applies §20).
+        let selected = select_tools(descriptors, &[], false, true);
+        let names: Vec<&str> = selected.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["ds_execute_statement", "ds_list_tables"]);
+    }
+
+    #[test]
     fn empty_selection_means_all_datasources() {
         let descriptors = vec![descriptor("a_list_tables"), descriptor("b_list_tables")];
-        let selected = select_tools(descriptors, &[], false);
+        let selected = select_tools(descriptors, &[], false, false);
         assert_eq!(selected.len(), 2);
     }
 }

@@ -88,6 +88,8 @@ pub struct AdminState {
     pub ai_sessions: Option<AiSessionRepo>,
     pub ai_session_enabled: bool,
     pub ai_allow_data_tools: bool,
+    /// §57.5.1: deployment gate for `execute_statement` in AI sessions.
+    pub ai_allow_write_tools: bool,
     /// §57: model client. `None` = unconfigured; the message endpoint answers
     /// `409 ai_not_configured`.
     pub ai_backend: Option<Arc<dyn crate::ai::AiChatBackend>>,
@@ -165,8 +167,16 @@ impl AdminState {
             ai_sessions: None,
             ai_session_enabled: false,
             ai_allow_data_tools: false,
+            ai_allow_write_tools: false,
             ai_backend: None,
         }
+    }
+
+    /// §57.5.1: allow `execute_statement` to enter the AI tool set (still
+    /// requires the per-message `approve_write_tools` and §20 gates).
+    pub fn with_ai_write_tools(mut self, allowed: bool) -> Self {
+        self.ai_allow_write_tools = allowed;
+        self
     }
 
     /// Attach the §57 model client (production: `AiClient::from_env`). Without

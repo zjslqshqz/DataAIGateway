@@ -57,8 +57,11 @@ ai:
   # §57：AI 会话工作台（默认关闭；关闭时 /api/v1/ai/* 一律 404）。
   # 需同时配置 §56 的 PLATFORM_AI_ENABLED / BASE_URL / MODEL / API_KEY。
   session_enabled: false
-  # 允许数据类工具（execute_query / sample_data）进入 AI 工具集；写工具永不开放。
+  # 允许数据类工具（execute_query / sample_data）进入 AI 工具集。
   allow_data_tools: false
+  # 写工具（execute_statement）部署级开关（§57.5.1）：还需消息级 approve_write_tools
+  # 与 §20 四重门同时成立；缺省关闭。
+  allow_write_tools: false
 
 runtime:
   # 进程角色（interfaces §35.1）：all = 3000 + 3001 + 指标（缺省，单容器部署）；

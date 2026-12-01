@@ -60,6 +60,28 @@ const MASTER_KEY_B64: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
 /// a tool, but `AdminState` still carries a router.
 struct NoopBackend;
 
+/// A tool backend that advertises the given descriptors (used by the §57.5.1
+/// write-tool tests); calls are echoed without touching a database.
+pub struct StubBackend {
+    pub tools: Vec<ToolDescriptor>,
+}
+
+#[async_trait::async_trait]
+impl ToolBackend for StubBackend {
+    fn list_tools(&self, _ctx: &platform_core::TenantContext) -> Vec<ToolDescriptor> {
+        self.tools.clone()
+    }
+
+    async fn call(
+        &self,
+        _ctx: &platform_core::TenantContext,
+        tool_name: &str,
+        args: Value,
+    ) -> Result<Value, GatewayError> {
+        Ok(serde_json::json!({ "called": tool_name, "args": args }))
+    }
+}
+
 #[async_trait::async_trait]
 impl ToolBackend for NoopBackend {
     fn list_tools(&self, _ctx: &platform_core::TenantContext) -> Vec<ToolDescriptor> {
@@ -134,7 +156,7 @@ pub fn build_state_with_identity(
     grants: GrantStore,
     identity: Arc<dyn IdentityGuard>,
 ) -> Harness {
-    build_state_inner(pool, grants, identity, None, None)
+    build_state_inner(pool, grants, identity, None, None, None)
 }
 
 /// §57: the same harness with the AI session workspace switched on.
@@ -143,7 +165,8 @@ pub fn build_state_with_ai(pool: PgPool, grants: GrantStore, enabled: bool) -> H
         pool,
         grants,
         Arc::new(NoopIdentity),
-        Some((enabled, false)),
+        Some((enabled, false, false)),
+        None,
         None,
     )
 }
@@ -160,8 +183,28 @@ pub fn build_state_with_ai_backend(
         pool,
         grants,
         Arc::new(NoopIdentity),
-        Some((enabled, allow_data_tools)),
+        Some((enabled, allow_data_tools, false)),
         backend,
+        None,
+    )
+}
+
+/// §57.5.1: full AI harness — switches, tool backend and model backend.
+pub fn build_state_with_ai_full(
+    pool: PgPool,
+    grants: GrantStore,
+    allow_data_tools: bool,
+    allow_write_tools: bool,
+    backend: Option<Arc<dyn platform_admin::ai::AiChatBackend>>,
+    tool_backend: Option<Arc<dyn ToolBackend>>,
+) -> Harness {
+    build_state_inner(
+        pool,
+        grants,
+        Arc::new(NoopIdentity),
+        Some((true, allow_data_tools, allow_write_tools)),
+        backend,
+        tool_backend,
     )
 }
 
@@ -169,8 +212,9 @@ fn build_state_inner(
     pool: PgPool,
     grants: GrantStore,
     identity: Arc<dyn IdentityGuard>,
-    ai: Option<(bool, bool)>,
+    ai: Option<(bool, bool, bool)>,
     ai_backend: Option<Arc<dyn platform_admin::ai::AiChatBackend>>,
+    tool_backend: Option<Arc<dyn ToolBackend>>,
 ) -> Harness {
     let auth = AuthService::new(JWT_SECRET, 3600);
     let registry = Arc::new(DataSourceRegistry::new());
@@ -181,7 +225,8 @@ fn build_state_inner(
         CompositeResolver::new(EnvResolver, None, None, false)
             .with_encrypted(EncryptedResolver::new((*cipher).clone())),
     );
-    let mcp = Arc::new(McpRouter::with_backend(Vec::new(), Arc::new(NoopBackend)));
+    let tool_backend: Arc<dyn ToolBackend> = tool_backend.unwrap_or_else(|| Arc::new(NoopBackend));
+    let mcp = Arc::new(McpRouter::with_backend(Vec::new(), tool_backend));
     let catalog = McpCatalog::new(registry.clone(), grants.clone()).with_docs(Arc::new(
         platform_storage::DatasourceDocRepo::new(pool.clone()),
     ));
@@ -216,13 +261,14 @@ fn build_state_inner(
     // exercised for real (the pool may be lazy on tests that never read).
     .with_support_sessions(platform_storage::SupportSessionRepo::new(pool.clone()));
 
-    if let Some((enabled, allow_data_tools)) = ai {
+    if let Some((enabled, allow_data_tools, allow_write_tools)) = ai {
         state = state
             .with_ai_sessions(
                 platform_storage::AiSessionRepo::new(pool.clone()),
                 enabled,
                 allow_data_tools,
             )
+            .with_ai_write_tools(allow_write_tools)
             .with_ai_backend(ai_backend);
     }
 

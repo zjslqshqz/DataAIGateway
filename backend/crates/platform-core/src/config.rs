@@ -43,9 +43,11 @@ pub struct AppConfig {
 pub struct AiConfig {
     /// 会话工作台总开关；false 时 `/api/v1/ai/*` 一律 404。
     pub session_enabled: bool,
-    /// 是否允许数据类工具（`execute_query` / `sample_data`）进入 AI 工具集；
-    /// 写工具（`execute_statement`）永不开放。
+    /// 是否允许数据类工具（`execute_query` / `sample_data`）进入 AI 工具集。
     pub allow_data_tools: bool,
+    /// 写入类工具（`execute_statement`）的部署级开关（§57.5.1）；仍需消息级
+    /// `approve_write_tools` 与 §20 四重门同时成立。
+    pub allow_write_tools: bool,
 }
 
 /// Process-wide presentation settings (§39).
