@@ -1321,6 +1321,11 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证（文档 PR）**：`git diff --check` 无空白错误；新增小节 `§57.1–§57.8` 齐全；§56 `use_ai` 契约未改；引用路径（计划书 §3）存在。
     - **下一步**：迁移 + 后端骨架（会话存储 / SSE / 工具编排）→ 前端会话工作台。
 
+151. **AI 会话后端切片 1：配置 + 迁移 + 存储（2026-12-01，Issue #359 / §57）**：新增 `AiConfig`（`session_enabled` / `allow_data_tools`，缺省 false；env `PLATFORM_AI_SESSION_ENABLED` / `PLATFORM_AI_ALLOW_DATA_TOOLS`，拼错拒绝启动），`config/default.yaml` 增加 `ai:` 段；迁移 `024_ai_sessions.sql` 四表（sessions / messages / tool_calls / prompt_templates，含 CHECK 与唯一约束）；`platform-storage::AiSessionRepo`（会话按 `tenant_id + user_id` 归属、消息 `seq` 递增、工具调用记录、模板 CRUD + 同名 409 + `version+1`），`Storage::ai_sessions()` 暴露。
+    - **验证**：`cargo fmt/clippy --all-targets -D warnings/check` 全绿；`cargo test --workspace` **64 suites / 652 passed / 0 failed / 20 ignored**；真 PG16 `platform-storage --test ai_sessions_repo` **4/4**（他人不可见、消息序号、工具调用回读、模板租户隔离/唯一/版本）；`deploy/ci/db-tests.sh` 增加该套件，`bash -n` 通过。
+    - **反向**：去掉 `get` 的 `user_id` 过滤 ⇒ 归属用例 FAILED（他人可见），恢复后通过。
+    - **未覆盖**：HTTP 端点、SSE、工具编排、前端工作台（后续 PR）。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

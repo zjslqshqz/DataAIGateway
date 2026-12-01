@@ -114,6 +114,7 @@ launch run_suite dashboard cargo test -p platform-admin --test dashboard_http --
 launch run_suite datasource cargo test -p platform-admin --test datasource_http -- --test-threads=1
 launch run_suite datasource_schema cargo test -p platform-admin --test datasource_schema_http -- --test-threads=1
 launch run_suite datasource_docs_repo cargo test -p platform-storage --test datasource_docs_repo -- --test-threads=1
+launch run_suite ai_sessions_repo cargo test -p platform-storage --test ai_sessions_repo -- --test-threads=1
 launch run_suite datasource_docs_http cargo test -p platform-admin --test datasource_docs_http -- --test-threads=1
 launch run_suite mask_suggestions cargo test -p platform-admin --test mask_suggestions_http -- --test-threads=1
 launch run_suite ai_enhancement cargo test -p platform-admin --test ai_enhancement_http -- --test-threads=1

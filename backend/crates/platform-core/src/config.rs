@@ -33,6 +33,19 @@ pub struct AppConfig {
     pub runtime: RuntimeConfig,
     #[serde(default)]
     pub platform: PlatformConfig,
+    #[serde(default)]
+    pub ai: AiConfig,
+}
+
+/// AI 会话工作台开关（`interfaces.md §57`，2026-12-01）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    /// 会话工作台总开关；false 时 `/api/v1/ai/*` 一律 404。
+    pub session_enabled: bool,
+    /// 是否允许数据类工具（`execute_query` / `sample_data`）进入 AI 工具集；
+    /// 写工具（`execute_statement`）永不开放。
+    pub allow_data_tools: bool,
 }
 
 /// Process-wide presentation settings (§39).

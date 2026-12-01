@@ -42,6 +42,9 @@ fn apply_env_overrides(cfg: &mut AppConfig) -> anyhow::Result<()> {
         "PLATFORM_MCP_SESSION_TRANSACTIONS_ENABLED",
         &mut cfg.mcp.session_transactions_enabled,
     )?;
+    // §57（2026-12-01）：AI 会话工作台两个开关，拼错即拒绝启动。
+    apply_bool("PLATFORM_AI_SESSION_ENABLED", &mut cfg.ai.session_enabled)?;
+    apply_bool("PLATFORM_AI_ALLOW_DATA_TOOLS", &mut cfg.ai.allow_data_tools)?;
 
     // §6.1/§7（2026-11-04）：反代 / 自定义域名部署需把真实 Host 加入白名单，
     // 否则 rmcp 的 DNS-rebinding 防护会返回 403（与令牌无关）。

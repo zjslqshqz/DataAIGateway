@@ -17,6 +17,7 @@
 //! mutations that target a row return `bool` (`false` = no row matched).
 
 pub mod admin_change;
+pub mod ai_session;
 pub mod api_key;
 pub mod archive;
 pub mod audit;
@@ -43,6 +44,10 @@ use platform_core::PlatformError;
 use sqlx::PgPool;
 
 pub use admin_change::{AdminChange, AdminChangeQuery, AdminChangeRepo, NewAdminChange};
+pub use ai_session::{
+    AiMessage, AiPromptTemplate, AiSession, AiSessionRepo, AiSessionSummary, AiToolCall,
+    NewAiPromptTemplate, NewAiSession, NewToolCall,
+};
 pub use api_key::{hash_api_key, ApiKey, ApiKeyRepo, NewApiKey, NewApiKeyResult};
 pub use archive::{ArchiveWriter, CSV_HEADER};
 pub use audit::{AuditDaySummary, AuditLog, AuditQuery, AuditRepo, AuditSort, NewAuditLog};
@@ -135,6 +140,11 @@ impl Storage {
     /// Append-only admin change log (A1, `interfaces.md §22`).
     pub fn admin_changes(&self) -> AdminChangeRepo {
         AdminChangeRepo::new(self.pool.clone())
+    }
+
+    /// AI session workspace (§57): sessions, messages, tool calls, templates.
+    pub fn ai_sessions(&self) -> AiSessionRepo {
+        AiSessionRepo::new(self.pool.clone())
     }
 
     pub fn settings(&self) -> SettingsRepo {
