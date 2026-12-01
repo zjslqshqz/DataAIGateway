@@ -35,7 +35,12 @@
           </AsyncState>
         </a-card>
 
-        <SchemaBrowser class="schema-browser" :datasource-id="selectedGroup" />
+        <SchemaBrowser
+          class="schema-browser"
+          :datasource-id="selectedGroup"
+          table-modal
+          tree-max-height="420px"
+        />
       </a-col>
 
       <a-col :xs="24" :md="16">

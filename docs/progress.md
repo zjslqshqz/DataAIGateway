@@ -1432,6 +1432,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **修复**：`SchemaBrowser` 新增可选属性 `tree-max-height`（树/搜索结果区域内部滚动）与 `table-modal`（表结构改弹窗查看），默认行为不变（MCP 工具页保持卡片内展开）；结构区抽为 `SchemaBrowser/TableStructure.vue` 复用。SQL 编辑器传入 `table-modal` + `tree-max-height="calc(100vh - 360px)"`；弹窗 `body` `maxHeight: 60vh; overflow: auto`，列多时在弹窗内滚动。
     - **验证**：反向用例临时去掉两个属性即 FAIL（内部滚动高度 `0`，弹窗不出现）；恢复后 e2e `29-sql-editor` **2 passed**；`pnpm verify` **EXIT=0**；截图确认 40 表时树内滚动、40 列时弹窗内滚动。后端与契约无变更。
 
+176. **MCP 工具页 Schema 浏览器与 SQL 编辑器对齐（2026-12-01）**：MCP 工具页仍为「表多撑长页面 + 表结构窄列内展开」。
+    - **修复**：`frontend/src/views/mcp-tools/index.vue` 同样启用 `table-modal` 与 `tree-max-height="420px"`，两处 Schema 浏览器体验一致；共享组件本身无改动。
+    - **验证**：反向用例先在未启用属性的页面上 FAIL（内部滚动高度 `0`），恢复后 e2e `04-mcp-tools` **2 passed**；`pnpm verify` **EXIT=0**；截图确认树内滚动与结构弹窗。后端与契约无变更。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：
