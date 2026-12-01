@@ -1313,6 +1313,10 @@ docker compose up -d          # 界面 http://<host>:8080
     - **验证**：`pnpm verify` 五项全绿（format/lint/stylelint/type-check/build）；e2e `29-sql-editor` **1 passed（3.6s）**（选源 → 预检通过 → 执行 → 结果 alpha/beta → 历史记录）。
     - **未覆盖**：多标签草稿与「执行选中语句」（P1b）；写工具模式（P2，需 §20 四重门）；表结构交互沿用 SchemaBrowser 的单击选择（未单独做双击手势）。
 
+149. **掩码建议增强 + 策略集保存（2026-12-01，Issue #359 第 3 条）**：建议弹窗按**置信度排序**（high → medium，同级按列名）；每行策略**可编辑**，应用到本地 `column_masks` 与保存策略集均以编辑后的策略为准；新增「**保存为策略集**」：命名 → `POST /mask-policies`，可选立即绑定（默认勾选，`PUT /datasources/{id}/mask-policy`）。复用 §37/§55，**无新契约**。
+    - **验证**：`pnpm verify` 五项全绿；e2e `28-mask-suggestions` **2 passed（9.2s）**：UI 顺序与 API 期望排序一致；email 改为「置空」后策略集规则为 `null`；策略集创建成功并完成绑定；原有「勾选应用」用例不回归。
+    - **未覆盖**：策略集独立管理页（沿用 §37 API，现有绑定下拉）；同名策略集 409 仅由后端返回提示。
+
 ## 8. 配置与环境变量
 
 `config/default.yaml` 为默认配置；支持环境变量覆盖（详见 `docs/interfaces.md §7`）：

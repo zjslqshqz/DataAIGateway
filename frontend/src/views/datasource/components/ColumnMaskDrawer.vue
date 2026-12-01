@@ -129,7 +129,7 @@
       <!-- Issue #359: fixed width/height — the body scrolls inside the modal
            instead of growing with the suggestion count. -->
       <a-table
-        :data-source="suggestions"
+        :data-source="sortedSuggestions"
         row-key="column"
         size="small"
         :pagination="false"
@@ -157,9 +157,18 @@
             </span>
           </template>
         </a-table-column>
-        <a-table-column key="suggested" :title="$t('masks.strategy')" :width="110">
+        <a-table-column key="suggested" :title="$t('masks.strategy')" :width="130">
           <template #default="{ record }">
-            {{ $t(`masks.strategies.${record.suggested_strategy}`) }}
+            <a-select
+              v-model:value="strategyDraft[record.column]"
+              size="small"
+              style="width: 110px"
+              :data-testid="`mask-suggest-strategy-${record.column}`"
+            >
+              <a-select-option v-for="item in STRATEGIES" :key="item" :value="item">
+                {{ $t(`masks.strategies.${item}`) }}
+              </a-select-option>
+            </a-select>
           </template>
         </a-table-column>
         <a-table-column key="current" :title="$t('masks.suggestCurrent')" :width="110">
@@ -197,8 +206,36 @@
         >
           {{ $t('masks.suggestApply', { n: selectedSuggestionKeys.length }) }}
         </a-button>
+        <a-button
+          data-testid="mask-suggest-save-policy"
+          :disabled="!selectedSuggestionKeys.length"
+          @click="openPolicySave"
+        >
+          {{ $t('masks.suggestSavePolicy') }}
+        </a-button>
         <span class="more">{{ $t('masks.suggestSelectHint') }}</span>
       </a-space>
+    </a-space>
+  </a-modal>
+
+  <a-modal
+    v-model:open="policySaveOpen"
+    :title="$t('masks.policySetTitle')"
+    :confirm-loading="policySaving"
+    :ok-text="$t('common.save')"
+    :cancel-text="$t('common.cancel')"
+    @ok="saveAsPolicySet"
+  >
+    <a-space direction="vertical" style="width: 100%" :size="12">
+      <a-input
+        v-model:value="policyNameDraft"
+        data-testid="mask-policy-set-name"
+        :placeholder="$t('masks.policySetNamePh')"
+        @press-enter="saveAsPolicySet"
+      />
+      <a-checkbox v-model:checked="bindAfterSave" data-testid="mask-policy-set-bind">
+        {{ $t('masks.policySetBind') }}
+      </a-checkbox>
     </a-space>
   </a-modal>
 </template>
@@ -211,7 +248,14 @@ import * as maskApi from '@/api/columnMasks'
 import * as suggestionApi from '@/api/maskSuggestions'
 import type { ColumnMask, MaskStrategy } from '@/api/columnMasks'
 import type { MaskSuggestion } from '@/api/maskSuggestions'
-import { getBinding, getPolicy, listPolicies, setBinding, type MaskRule } from '@/api/maskPolicies'
+import {
+  createPolicy,
+  getBinding,
+  getPolicy,
+  listPolicies,
+  setBinding,
+  type MaskRule,
+} from '@/api/maskPolicies'
 import { errorMessage } from '@/utils/errorMessage'
 
 const props = defineProps<{
@@ -246,8 +290,31 @@ const suggestLoading = ref(false)
 const applying = ref(false)
 const suggestions = ref<MaskSuggestion[]>([])
 const selectedSuggestionKeys = ref<string[]>([])
+const strategyDraft = ref<Record<string, MaskStrategy>>({})
 const useAi = ref(false)
 const suggestAiError = ref('')
+const policySaveOpen = ref(false)
+const policyNameDraft = ref('')
+const bindAfterSave = ref(true)
+const policySaving = ref(false)
+
+const CONFIDENCE_RANK: Record<string, number> = { high: 0, medium: 1 }
+/** Issue #359: highest confidence first, then column name for a stable order. */
+const sortedSuggestions = computed(() =>
+  [...suggestions.value].sort((a, b) => {
+    const rank = (CONFIDENCE_RANK[a.confidence] ?? 9) - (CONFIDENCE_RANK[b.confidence] ?? 9)
+    return rank !== 0 ? rank : a.column.localeCompare(b.column)
+  }),
+)
+
+function selectedRules(): { column: string; strategy: MaskStrategy }[] {
+  return sortedSuggestions.value
+    .filter((item) => selectedSuggestionKeys.value.includes(item.column))
+    .map((item) => ({
+      column: item.column,
+      strategy: strategyDraft.value[item.column] ?? item.suggested_strategy,
+    }))
+}
 
 async function load() {
   if (!props.sourceId) return
@@ -357,6 +424,9 @@ async function openSuggestions() {
     const result = await suggestionApi.suggest(props.sourceId, { use_ai: useAi.value })
     suggestions.value = result.items
     selectedSuggestionKeys.value = []
+    strategyDraft.value = Object.fromEntries(
+      result.items.map((item) => [item.column, item.suggested_strategy]),
+    )
     suggestAiError.value = result.ai_error ?? ''
     if (!result.items.length) {
       if (result.ai_error) message.warning(t('masks.suggestAiError', { code: result.ai_error }))
@@ -374,9 +444,7 @@ async function openSuggestions() {
 
 async function applySuggestions() {
   if (!selectedSuggestionKeys.value.length) return
-  const selected = suggestions.value
-    .filter((item) => selectedSuggestionKeys.value.includes(item.column))
-    .map((item) => ({ column: item.column, strategy: item.suggested_strategy }))
+  const selected = selectedRules()
   applying.value = true
   try {
     const result = await suggestionApi.apply(props.sourceId, selected)
@@ -389,6 +457,34 @@ async function applySuggestions() {
     message.error(errorMessage(e))
   } finally {
     applying.value = false
+  }
+}
+
+function openPolicySave() {
+  if (!selectedSuggestionKeys.value.length) return
+  policyNameDraft.value = ''
+  bindAfterSave.value = true
+  policySaveOpen.value = true
+}
+
+async function saveAsPolicySet() {
+  const name = policyNameDraft.value.trim()
+  if (!name) {
+    message.warning(t('masks.policySetNameRequired'))
+    return
+  }
+  const rules = selectedRules()
+  policySaving.value = true
+  try {
+    const created = await createPolicy({ name, rules })
+    if (bindAfterSave.value) await setBinding(props.sourceId, created.id)
+    message.success(t('masks.policySetSaved', { name }))
+    policySaveOpen.value = false
+    await loadBinding()
+  } catch (e) {
+    message.error(errorMessage(e))
+  } finally {
+    policySaving.value = false
   }
 }
 

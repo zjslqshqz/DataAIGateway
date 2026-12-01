@@ -87,3 +87,98 @@ test('智能建议：勾选 email/password 后应用并落库', async ({ page, r
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+/**
+ * Issue #359 第 3 条：按置信度排序、应用前可改策略、保存为策略集并可绑定。
+ */
+test('智能建议：按置信度排序、可改策略、保存为策略集并绑定', async ({ page, request }) => {
+  const token = await apiLogin(request)
+  expect(token, 'admin 登录必须成功').toBeTruthy()
+  const auth = { authorization: `Bearer ${token}` }
+
+  const dir = mkdtempSync(join(tmpdir(), 'dai-mask-policy-'))
+  const file = join(dir, 'masks.db')
+  const db = new DatabaseSync(file)
+  db.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password TEXT, note TEXT);`)
+  db.close()
+
+  const id = uniqueId('e2e-mask-policy')
+  const status = await createDatasource(request, token!, {
+    id,
+    name: id,
+    db_type: 'sqlite',
+    database: file,
+    credential_ref: { type: 'env', var: 'E2E_UNUSED' },
+    readonly: true,
+  })
+  expect(status, '创建 SQLite 数据源').toBe(200)
+
+  const policyName = uniqueId('e2e-policy')
+  let policyId = ''
+  try {
+    const suggestRes = await request.post(`/api/v1/datasources/${id}/mask-suggestions`, {
+      headers: auth,
+      data: {},
+    })
+    expect(suggestRes.ok()).toBeTruthy()
+    const suggestBody = (await suggestRes.json()) as {
+      data: { items: { column: string; confidence: string }[] }
+    }
+    const rank: Record<string, number> = { high: 0, medium: 1 }
+    const expected = [...suggestBody.data.items]
+      .sort(
+        (a, b) => (rank[a.confidence] ?? 9) - (rank[b.confidence] ?? 9) || a.column.localeCompare(b.column),
+      )
+      .map((item) => item.column)
+
+    await uiLogin(page)
+    await page.goto('/datasource')
+    const row = page.getByText(id, { exact: false }).first().locator('xpath=ancestor::tr')
+    await row.getByTestId('ds-mask').click()
+    await page.getByTestId('mask-suggest').click()
+
+    const table = page.getByTestId('mask-suggestion-table')
+    await expect(table).toBeVisible({ timeout: 15_000 })
+    const uiColumns = (await table.locator('tbody tr td:nth-child(2)').allInnerTexts())
+      .map((text) => text.trim())
+      .filter(Boolean)
+    expect(uiColumns, '建议列表按置信度排序').toEqual(expected)
+
+    // 应用前修改 email 的策略为置空。
+    await page.getByTestId('mask-suggest-strategy-email').click()
+    await page
+      .locator('.ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option')
+      .filter({ hasText: '置空' })
+      .first()
+      .click()
+
+    await page.getByTestId('mask-suggest-check-email').click()
+    await page.getByTestId('mask-suggest-check-password').click()
+    await page.getByTestId('mask-suggest-save-policy').click()
+    await page.getByTestId('mask-policy-set-name').fill(policyName)
+    await page.getByTestId('mask-policy-set-name').press('Enter')
+    await expect(page.getByText(`已保存策略集「${policyName}」`)).toBeVisible({ timeout: 10_000 })
+
+    const listRes = await request.get('/api/v1/mask-policies', { headers: auth })
+    const listBody = (await listRes.json()) as { data: { items: { id: string; name: string }[] } }
+    const created = listBody.data.items.find((item) => item.name === policyName)
+    expect(created, '策略集应已创建').toBeTruthy()
+    policyId = created!.id
+
+    const detailRes = await request.get(`/api/v1/mask-policies/${policyId}`, { headers: auth })
+    const detail = (await detailRes.json()) as {
+      data: { rules: { column: string; strategy: string }[] }
+    }
+    expect(detail.data.rules.find((rule) => rule.column === 'email')?.strategy).toBe('null')
+
+    const bindRes = await request.get(`/api/v1/datasources/${id}/mask-policy`, { headers: auth })
+    const bind = (await bindRes.json()) as { data: { policy_id: string | null } }
+    expect(bind.data.policy_id).toBe(policyId)
+  } finally {
+    await deleteDatasource(request, token!, id)
+    if (policyId) {
+      await request.delete(`/api/v1/mask-policies/${policyId}`, { headers: auth })
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
